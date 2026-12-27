@@ -1,0 +1,693 @@
+<?php
+
+namespace App\Services;
+
+use App\Exceptions\ApiException;
+use App\Models\AttemptQuestion;
+use App\Models\Chapter;
+use App\Models\Exam;
+use App\Models\ExamAttempt;
+use App\Models\Question;
+use App\Models\QuestionOption;
+use App\Models\Subject;
+use App\Models\Subscription;
+use App\Models\User;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Exam attempt lifecycle: start (server-side question selection with
+ * entitlement checks), autosave, submit/grade, abandon, retry-incorrect.
+ *
+ * Invariants:
+ *  - One in-progress attempt per user. An expired one is auto-graded
+ *    before a new attempt may start; a live one yields
+ *    409 active_attempt_exists with its id.
+ *  - Question selection is server-side and random; subscription-scope
+ *    questions are only included when an active subscription covers the
+ *    question's level (level_id null covers all levels).
+ *  - Option order is shuffled per attempt and snapshotted in
+ *    attempt_questions.option_order.
+ *  - Safe serialization never contains is_correct, explanations, or the
+ *    correct numeric answer before grading.
+ */
+class ExamService
+{
+    public function __construct(private readonly ScoringService $scoring) {}
+
+    /**
+     * Start an attempt.
+     *
+     * @param  array{mode?: string, exam_id?: int|null, level_id?: int|null, subject_id?: int|null, chapter_id?: int|null, difficulty?: string|null, question_count?: int, duration_minutes?: int|null}  $config
+     */
+    public function startAttempt(User $user, array $config): ExamAttempt
+    {
+        return DB::transaction(function () use ($user, $config): ExamAttempt {
+            $this->lockUserAndClearExpired((int) $user->id);
+
+            $exam = null;
+            $mode = $config['mode'] ?? 'practice';
+            $questionCount = (int) ($config['question_count'] ?? 10);
+            $duration = isset($config['duration_minutes']) && $config['duration_minutes'] !== null
+                ? (int) $config['duration_minutes']
+                : null;
+            $levelId = isset($config['level_id']) ? (int) $config['level_id'] : null;
+
+            if (! empty($config['exam_id'])) {
+                $exam = Exam::query()->find((int) $config['exam_id']);
+                if ($exam === null || $exam->status !== 'active') {
+                    throw new ApiException('exam_not_found', 404, 'Exam not found.', 'পরীক্ষাটি পাওয়া যায়নি।');
+                }
+
+                if (in_array($exam->mode, ['scheduled', 'model_test'], true)) {
+                    if ($exam->starts_at !== null && now()->lessThan($exam->starts_at)) {
+                        throw new ApiException(
+                            'exam_not_started',
+                            422,
+                            'This exam has not started yet.',
+                            'এই পরীক্ষা এখনো শুরু হয়নি।',
+                            ['starts_at' => $exam->starts_at->toIso8601String()],
+                        );
+                    }
+                    if ($exam->ends_at !== null && now()->greaterThan($exam->ends_at)) {
+                        throw new ApiException(
+                            'exam_ended',
+                            422,
+                            'This exam has ended.',
+                            'এই পরীক্ষা শেষ হয়ে গেছে।',
+                            ['ends_at' => $exam->ends_at->toIso8601String()],
+                        );
+                    }
+                }
+
+                $attemptLimit = (int) ($exam->attempt_limit ?? 0);
+                if ($attemptLimit > 0) {
+                    $used = ExamAttempt::query()
+                        ->where('user_id', $user->id)
+                        ->where('exam_id', $exam->id)
+                        ->where('status', '!=', 'abandoned')
+                        ->count();
+                    if ($used >= $attemptLimit) {
+                        throw new ApiException(
+                            'attempt_limit_reached',
+                            422,
+                            'You have used all attempts for this exam.',
+                            'এই পরীক্ষার সব প্রচেষ্টা শেষ হয়ে গেছে।',
+                            ['attempt_limit' => $attemptLimit],
+                        );
+                    }
+                }
+
+                // Exam-defined shape wins over client input.
+                $mode = $exam->mode;
+                $questionCount = (int) $exam->question_count;
+                $duration = (int) $exam->duration_minutes;
+                $levelId = $exam->level_id !== null ? (int) $exam->level_id : $levelId;
+            }
+
+            $questionCount = max(1, min($questionCount, 200));
+            $duration ??= max(1, $questionCount); // default: ~1 minute per question
+            $duration = max(1, min($duration, 600));
+
+            $questions = $this->selectQuestions($user, $config, $levelId, $exam, $questionCount);
+            if ($questions->isEmpty()) {
+                throw new ApiException(
+                    'no_questions_available',
+                    422,
+                    'No questions are available for this selection.',
+                    'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।',
+                );
+            }
+
+            return $this->createAttempt($user, $questions, $mode, $duration, $exam?->id, [
+                'requested' => [
+                    'mode' => $config['mode'] ?? null,
+                    'exam_id' => $config['exam_id'] ?? null,
+                    'level_id' => $config['level_id'] ?? null,
+                    'subject_id' => $config['subject_id'] ?? null,
+                    'chapter_id' => $config['chapter_id'] ?? null,
+                    'difficulty' => $config['difficulty'] ?? null,
+                    'question_count' => $config['question_count'] ?? null,
+                    'duration_minutes' => $config['duration_minutes'] ?? null,
+                ],
+                'question_count_requested' => $questionCount,
+                'question_count_actual' => $questions->count(),
+                'duration_minutes' => $duration,
+                'question_ids' => $questions->pluck('id')->all(),
+            ]);
+        });
+    }
+
+    /**
+     * New practice attempt containing only the questions answered wrong
+     * (or skipped? no — wrong only) in a graded attempt.
+     */
+    public function retryIncorrect(User $user, ExamAttempt $source): ExamAttempt
+    {
+        return DB::transaction(function () use ($user, $source): ExamAttempt {
+            $this->lockUserAndClearExpired((int) $user->id);
+
+            if ($source->status !== 'graded') {
+                throw new ApiException(
+                    'attempt_not_graded',
+                    422,
+                    'Only a graded attempt can be retried.',
+                    'শুধু মূল্যায়ন করা প্রচেষ্টা আবার দেওয়া যাবে।',
+                );
+            }
+
+            $wrongIds = AttemptQuestion::query()
+                ->where('attempt_id', $source->id)
+                ->where('is_correct', false)
+                ->orderBy('position')
+                ->pluck('question_id')
+                ->all();
+
+            $questions = Question::query()
+                ->whereIn('id', $wrongIds)
+                ->where('status', 'active')
+                ->get()
+                ->sortBy(fn (Question $q) => array_search($q->id, $wrongIds, true))
+                ->values();
+
+            if ($questions->isEmpty()) {
+                throw new ApiException(
+                    'no_incorrect_questions',
+                    422,
+                    'There are no incorrect questions to retry.',
+                    'আবার দেওয়ার মতো ভুল প্রশ্ন নেই।',
+                );
+            }
+
+            $duration = max(1, $questions->count());
+
+            return $this->createAttempt($user, $questions, 'practice', $duration, null, [
+                'retry_of_attempt_id' => $source->id,
+                'question_count_actual' => $questions->count(),
+                'duration_minutes' => $duration,
+                'question_ids' => $questions->pluck('id')->all(),
+            ]);
+        });
+    }
+
+    /**
+     * Save answers. Rejects after the deadline (auto-grading first).
+     *
+     * @param  list<array{question_id: int, selected_option_ids?: list<int>|null, numeric_answer?: float|int|string|null, flagged?: bool|null}>  $answers
+     */
+    public function autosave(ExamAttempt $attempt, array $answers, ?int $currentIndex = null): ExamAttempt
+    {
+        // Grade outside the autosave transaction so the expiry grading
+        // persists even though we then throw.
+        if ($attempt->isExpired()) {
+            $this->scoring->grade($attempt);
+            throw new ApiException(
+                'attempt_expired',
+                422,
+                'Time is up. Your attempt was submitted automatically.',
+                'সময় শেষ। আপনার প্রচেষ্টা স্বয়ংক্রিয়ভাবে জমা দেওয়া হয়েছে।',
+                ['attempt_id' => $attempt->id],
+            );
+        }
+
+        return DB::transaction(function () use ($attempt, $answers, $currentIndex): ExamAttempt {
+            /** @var ExamAttempt $locked */
+            $locked = ExamAttempt::query()->lockForUpdate()->findOrFail($attempt->id);
+            $this->assertInProgress($locked);
+
+            if ($locked->deadline_at !== null && now()->greaterThan($locked->deadline_at)) {
+                // Raced past the deadline between check and lock: grade in
+                // this transaction, then report expiry via a marker the
+                // caller converts — simplest correct path is to grade and
+                // throw after commit, handled by the pre-check above in
+                // practice. Here we grade and return the graded attempt.
+                $this->scoring->grade($locked);
+
+                return $locked->refresh();
+            }
+
+            $attemptQuestions = AttemptQuestion::query()
+                ->where('attempt_id', $locked->id)
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('question_id');
+
+            $questionIds = $attemptQuestions->keys()->all();
+            $questions = Question::query()->whereIn('id', $questionIds)->get()->keyBy('id');
+            $optionIdsByQuestion = QuestionOption::query()
+                ->whereIn('question_id', $questionIds)
+                ->get()
+                ->groupBy('question_id')
+                ->map(fn ($options) => $options->pluck('id')->map(fn ($id) => (int) $id)->all());
+
+            foreach ($answers as $index => $answer) {
+                $questionId = (int) ($answer['question_id'] ?? 0);
+                $attemptQuestion = $attemptQuestions->get($questionId);
+                if ($attemptQuestion === null) {
+                    throw ValidationException::withMessages([
+                        "answers.{$index}.question_id" => 'This question is not part of the attempt.',
+                    ]);
+                }
+
+                $question = $questions->get($questionId);
+                $updates = [];
+
+                if (array_key_exists('selected_option_ids', $answer) && $answer['selected_option_ids'] !== null) {
+                    $selected = array_values(array_unique(array_map('intval', (array) $answer['selected_option_ids'])));
+                    $validIds = $optionIdsByQuestion->get($questionId, []);
+                    if (array_diff($selected, $validIds) !== []) {
+                        throw ValidationException::withMessages([
+                            "answers.{$index}.selected_option_ids" => 'Selected options do not belong to this question.',
+                        ]);
+                    }
+                    if ($question !== null
+                        && in_array($question->type, ['single_choice', 'true_false'], true)
+                        && count($selected) > 1) {
+                        throw ValidationException::withMessages([
+                            "answers.{$index}.selected_option_ids" => 'Only one option can be selected for this question.',
+                        ]);
+                    }
+                    $updates['selected_option_ids'] = $selected;
+                }
+
+                if (array_key_exists('numeric_answer', $answer)) {
+                    $updates['numeric_answer'] = $answer['numeric_answer'] === null || $answer['numeric_answer'] === ''
+                        ? null
+                        : (float) $answer['numeric_answer'];
+                }
+
+                if (array_key_exists('flagged', $answer) && $answer['flagged'] !== null) {
+                    $updates['flagged'] = (bool) $answer['flagged'];
+                }
+
+                $hasAnswer = ! empty($updates['selected_option_ids'] ?? null)
+                    || ($updates['numeric_answer'] ?? null) !== null;
+                if ($hasAnswer) {
+                    $updates['answered_at'] = now();
+                }
+
+                if ($updates !== []) {
+                    $attemptQuestion->forceFill($updates)->save();
+                }
+            }
+
+            if ($currentIndex !== null) {
+                $maxIndex = max(0, $attemptQuestions->count() - 1);
+                $locked->forceFill(['current_index' => max(0, min($currentIndex, $maxIndex))])->save();
+            }
+
+            return $locked->refresh();
+        });
+    }
+
+    /**
+     * Submit and grade. Idempotent: resubmitting a graded attempt (with
+     * any key) returns the same result. Submitting after the deadline
+     * still grades whatever was autosaved.
+     */
+    public function submit(ExamAttempt $attempt, ?string $idempotencyKey = null): ExamAttempt
+    {
+        return DB::transaction(function () use ($attempt, $idempotencyKey): ExamAttempt {
+            /** @var ExamAttempt $locked */
+            $locked = ExamAttempt::query()->lockForUpdate()->findOrFail($attempt->id);
+
+            if ($locked->status === 'graded') {
+                return $locked;
+            }
+            if ($locked->status === 'abandoned') {
+                throw new ApiException(
+                    'attempt_abandoned',
+                    422,
+                    'This attempt was abandoned.',
+                    'এই প্রচেষ্টা বাতিল করা হয়েছে।',
+                );
+            }
+
+            if ($idempotencyKey !== null && $idempotencyKey !== '') {
+                $other = ExamAttempt::query()
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->where('id', '!=', $locked->id)
+                    ->first();
+                if ($other !== null) {
+                    if ((int) $other->user_id === (int) $locked->user_id && $other->status === 'graded') {
+                        // Same user retrying with the same key: return the
+                        // original graded result instead of double-grading.
+                        return $other;
+                    }
+                    throw new ApiException(
+                        'idempotency_conflict',
+                        409,
+                        'This idempotency key was already used.',
+                        'এই আইডেমপোটেন্সি কী ইতিমধ্যে ব্যবহার করা হয়েছে।',
+                    );
+                }
+                $locked->forceFill(['idempotency_key' => $idempotencyKey]);
+            }
+
+            $locked->forceFill([
+                'status' => 'submitted',
+                'submitted_at' => $locked->submitted_at ?? now(),
+            ])->save();
+
+            $this->scoring->grade($locked);
+
+            return $locked->refresh();
+        });
+    }
+
+    public function abandon(ExamAttempt $attempt): ExamAttempt
+    {
+        return DB::transaction(function () use ($attempt): ExamAttempt {
+            /** @var ExamAttempt $locked */
+            $locked = ExamAttempt::query()->lockForUpdate()->findOrFail($attempt->id);
+
+            if ($locked->status === 'abandoned') {
+                return $locked;
+            }
+            if ($locked->status !== 'in_progress') {
+                throw new ApiException(
+                    'attempt_not_in_progress',
+                    422,
+                    'Only an in-progress attempt can be abandoned.',
+                    'শুধু চলমান প্রচেষ্টা বাতিল করা যাবে।',
+                );
+            }
+
+            $locked->forceFill(['status' => 'abandoned'])->save();
+
+            return $locked;
+        });
+    }
+
+    /** Auto-grade an in-progress attempt whose deadline has passed. */
+    public function expireIfNeeded(ExamAttempt $attempt): ExamAttempt
+    {
+        if ($attempt->isExpired()) {
+            $this->scoring->grade($attempt);
+            $attempt->refresh();
+        }
+
+        return $attempt;
+    }
+
+    /**
+     * Safe attempt serialization. Review fields (correct options,
+     * explanations, correct numeric answer, per-question result) are only
+     * included once the attempt is graded.
+     *
+     * @return array<string, mixed>
+     */
+    public function serializeAttempt(ExamAttempt $attempt): array
+    {
+        $graded = $attempt->status === 'graded';
+
+        $attemptQuestions = AttemptQuestion::query()
+            ->where('attempt_id', $attempt->id)
+            ->orderBy('position')
+            ->get();
+        $questionIds = $attemptQuestions->pluck('question_id')->all();
+        $questions = Question::query()->whereIn('id', $questionIds)->get()->keyBy('id');
+        $optionsByQuestion = QuestionOption::query()
+            ->whereIn('question_id', $questionIds)
+            ->get()
+            ->groupBy('question_id');
+
+        $serializedQuestions = $attemptQuestions->map(function (AttemptQuestion $aq) use ($questions, $optionsByQuestion, $graded): array {
+            $question = $questions->get($aq->question_id);
+            $options = $optionsByQuestion->get($aq->question_id, collect())->keyBy('id');
+            $order = is_array($aq->option_order) ? $aq->option_order : [];
+            if ($order === []) {
+                $order = $options->keys()->all();
+            }
+
+            $serializedOptions = [];
+            foreach ($order as $optionId) {
+                $option = $options->get((int) $optionId);
+                if ($option === null) {
+                    continue;
+                }
+                $serialized = [
+                    'id' => (int) $option->id,
+                    'body_en' => $option->body_en,
+                    'body_bn' => $option->body_bn,
+                ];
+                if ($graded) {
+                    $serialized['is_correct'] = (bool) $option->is_correct;
+                }
+                $serializedOptions[] = $serialized;
+            }
+
+            $data = [
+                'id' => (int) $aq->question_id,
+                'attempt_question_id' => (int) $aq->id,
+                'position' => (int) $aq->position,
+                'type' => $question?->type,
+                'difficulty' => $question?->difficulty,
+                'subject_id' => $question?->subject_id !== null ? (int) $question->subject_id : null,
+                'chapter_id' => $question?->chapter_id !== null ? (int) $question->chapter_id : null,
+                'body_en' => $question?->body_en,
+                'body_bn' => $question?->body_bn,
+                'marks' => $question !== null ? (float) $question->marks : null,
+                'negative_marks' => $question !== null ? (float) $question->negative_marks : null,
+                'options' => $serializedOptions,
+                'selected_option_ids' => array_map('intval', is_array($aq->selected_option_ids) ? $aq->selected_option_ids : []),
+                'selected_numeric_answer' => $aq->numeric_answer !== null ? (float) $aq->numeric_answer : null,
+                'flagged' => (bool) $aq->flagged,
+            ];
+
+            if ($graded) {
+                $data['is_correct'] = $aq->is_correct === null ? null : (bool) $aq->is_correct;
+                $data['awarded_marks'] = $aq->awarded_marks !== null ? (float) $aq->awarded_marks : null;
+                $data['correct_option_ids'] = $options
+                    ->filter(fn (QuestionOption $o) => (bool) $o->is_correct)
+                    ->keys()
+                    ->map(fn ($id) => (int) $id)
+                    ->values()
+                    ->all();
+                $data['correct_numeric_answer'] = $question?->numeric_answer !== null
+                    ? (float) $question->numeric_answer
+                    : null;
+                $data['explanation_en'] = $question?->explanation_en;
+                $data['explanation_bn'] = $question?->explanation_bn;
+            }
+
+            return $data;
+        })->all();
+
+        $data = [
+            'id' => (int) $attempt->id,
+            'exam_id' => $attempt->exam_id !== null ? (int) $attempt->exam_id : null,
+            'mode' => $attempt->mode,
+            'status' => $attempt->status,
+            'started_at' => $attempt->started_at?->toIso8601String(),
+            'deadline_at' => $attempt->deadline_at?->toIso8601String(),
+            'submitted_at' => $attempt->submitted_at?->toIso8601String(),
+            'question_count' => count($serializedQuestions),
+            'current_index' => (int) ($attempt->current_index ?? 0),
+            'server_now' => now()->toIso8601String(),
+            'questions' => $serializedQuestions,
+        ];
+
+        if ($graded) {
+            $data['result'] = $this->scoring->summary($attempt);
+            $data['score'] = (float) ($attempt->score ?? 0);
+            $data['max_score'] = (float) ($attempt->max_score ?? 0);
+            $data['correct_count'] = (int) $attempt->correct_count;
+            $data['wrong_count'] = (int) $attempt->wrong_count;
+            $data['skipped_count'] = (int) $attempt->skipped_count;
+        }
+
+        return $data;
+    }
+
+    /** @return array<string, mixed> */
+    public function serializeSummary(ExamAttempt $attempt): array
+    {
+        return [
+            'id' => (int) $attempt->id,
+            'exam_id' => $attempt->exam_id !== null ? (int) $attempt->exam_id : null,
+            'mode' => $attempt->mode,
+            'status' => $attempt->status,
+            'started_at' => $attempt->started_at?->toIso8601String(),
+            'deadline_at' => $attempt->deadline_at?->toIso8601String(),
+            'submitted_at' => $attempt->submitted_at?->toIso8601String(),
+            'score' => $attempt->score !== null ? (float) $attempt->score : null,
+            'max_score' => $attempt->max_score !== null ? (float) $attempt->max_score : null,
+            'correct_count' => (int) $attempt->correct_count,
+            'wrong_count' => (int) $attempt->wrong_count,
+            'skipped_count' => (int) $attempt->skipped_count,
+            'current_index' => (int) ($attempt->current_index ?? 0),
+        ];
+    }
+
+    /**
+     * Lock the user row (serializes attempt creation per user), auto-grade
+     * expired in-progress attempts, and reject if one is still live.
+     */
+    private function lockUserAndClearExpired(int $userId): void
+    {
+        User::query()->lockForUpdate()->findOrFail($userId);
+
+        $inProgress = ExamAttempt::query()
+            ->where('user_id', $userId)
+            ->where('status', 'in_progress')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($inProgress as $existing) {
+            if ($existing->isExpired()) {
+                $this->scoring->grade($existing);
+                continue;
+            }
+
+            throw new ApiException(
+                'active_attempt_exists',
+                409,
+                'You already have an exam in progress.',
+                'আপনার একটি পরীক্ষা ইতিমধ্যে চলমান আছে।',
+                [
+                    'attempt_id' => (int) $existing->id,
+                    'attempt' => [
+                        'id' => (int) $existing->id,
+                        'deadline_at' => $existing->deadline_at?->toIso8601String(),
+                    ],
+                ],
+            );
+        }
+    }
+
+    private function assertInProgress(ExamAttempt $attempt): void
+    {
+        if ($attempt->status === 'in_progress') {
+            return;
+        }
+
+        [$code, $en, $bn] = match ($attempt->status) {
+            'abandoned' => ['attempt_abandoned', 'This attempt was abandoned.', 'এই প্রচেষ্টা বাতিল করা হয়েছে।'],
+            default => ['attempt_already_submitted', 'This attempt was already submitted.', 'এই প্রচেষ্টা ইতিমধ্যে জমা দেওয়া হয়েছে।'],
+        };
+
+        throw new ApiException($code, 422, $en, $bn, ['attempt_id' => (int) $attempt->id]);
+    }
+
+    /**
+     * Random server-side selection of active, entitled questions.
+     *
+     * @param  array<string, mixed>  $config
+     * @return Collection<int, Question>
+     */
+    private function selectQuestions(User $user, array $config, ?int $levelId, ?Exam $exam, int $questionCount): Collection
+    {
+        $subjectId = ! empty($config['subject_id']) ? (int) $config['subject_id'] : null;
+        $chapterId = ! empty($config['chapter_id']) ? (int) $config['chapter_id'] : null;
+
+        // Resolve the target level for entitlement + filtering.
+        if ($levelId === null && $subjectId !== null) {
+            $levelId = Subject::query()->whereKey($subjectId)->value('level_id');
+            $levelId = $levelId !== null ? (int) $levelId : null;
+        }
+        if ($levelId === null && $chapterId !== null) {
+            $chapterSubjectId = Chapter::query()->whereKey($chapterId)->value('subject_id');
+            if ($chapterSubjectId !== null) {
+                $levelId = Subject::query()->whereKey($chapterSubjectId)->value('level_id');
+                $levelId = $levelId !== null ? (int) $levelId : null;
+            }
+        }
+
+        // Active subscription scopes: null level = all levels.
+        $subscriptionLevels = Subscription::query()
+            ->where('user_id', $user->id)
+            ->where('status', 'active')
+            ->where('starts_at', '<=', now())
+            ->where('expires_at', '>', now())
+            ->pluck('level_id');
+        $hasAllAccess = $subscriptionLevels->contains(null);
+        $coveredLevels = $subscriptionLevels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
+
+        $query = Question::query()
+            ->where('questions.status', 'active')
+            ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+            ->select('questions.*')
+            ->where(function ($q) use ($hasAllAccess, $coveredLevels): void {
+                $q->where('questions.access_scope', 'free');
+                if ($hasAllAccess) {
+                    $q->orWhere('questions.access_scope', 'subscription');
+                } elseif ($coveredLevels !== []) {
+                    $q->orWhere(function ($sub) use ($coveredLevels): void {
+                        $sub->where('questions.access_scope', 'subscription')
+                            ->whereIn('subjects.level_id', $coveredLevels);
+                    });
+                }
+            });
+
+        if ($chapterId !== null) {
+            $query->where('questions.chapter_id', $chapterId);
+        }
+        if ($subjectId !== null) {
+            $query->where('questions.subject_id', $subjectId);
+        }
+        if ($levelId !== null && $subjectId === null && $chapterId === null) {
+            $query->where('subjects.level_id', $levelId);
+        }
+        if ($exam !== null && $exam->track_id !== null && $levelId === null && $subjectId === null && $chapterId === null) {
+            $query->join('levels', 'levels.id', '=', 'subjects.level_id')
+                ->where('levels.track_id', $exam->track_id);
+        }
+        if (! empty($config['difficulty'])) {
+            $query->where('questions.difficulty', $config['difficulty']);
+        }
+
+        return $query->inRandomOrder()->limit($questionCount)->get();
+    }
+
+    /**
+     * @param  Collection<int, Question>  $questions
+     * @param  array<string, mixed>  $snapshot
+     */
+    private function createAttempt(
+        User $user,
+        Collection $questions,
+        string $mode,
+        int $durationMinutes,
+        ?int $examId,
+        array $snapshot,
+    ): ExamAttempt {
+        $now = now();
+        $attempt = ExamAttempt::create([
+            'user_id' => $user->id,
+            'exam_id' => $examId,
+            'mode' => $mode,
+            'status' => 'in_progress',
+            'started_at' => $now,
+            'deadline_at' => $now->copy()->addMinutes($durationMinutes),
+            'config_snapshot' => $snapshot,
+        ]);
+
+        $optionsByQuestion = QuestionOption::query()
+            ->whereIn('question_id', $questions->pluck('id')->all())
+            ->orderBy('sort_order')
+            ->get()
+            ->groupBy('question_id');
+
+        $position = 1;
+        foreach ($questions as $question) {
+            $optionIds = $optionsByQuestion->get($question->id, collect())
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+            shuffle($optionIds);
+
+            AttemptQuestion::create([
+                'attempt_id' => $attempt->id,
+                'question_id' => $question->id,
+                'position' => $position++,
+                'option_order' => $optionIds,
+                'selected_option_ids' => [],
+                'flagged' => false,
+            ]);
+        }
+
+        return $attempt->refresh();
+    }
+}

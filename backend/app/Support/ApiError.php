@@ -1,0 +1,66 @@
+<?php
+
+namespace App\Support;
+
+use App\Exceptions\ApiException;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+
+/**
+ * Single place that builds the typed API error envelope:
+ * { "error": { "code", "message_en", "message_bn", "request_id", ... } }
+ */
+class ApiError
+{
+    /**
+     * @param  array<string, mixed>  $extra  Extra keys merged into the error object
+     *                                       (e.g. ['errors' => [...]] for validation).
+     */
+    public static function response(
+        string $code,
+        int $status,
+        string $messageEn,
+        string $messageBn,
+        array $extra = [],
+        ?Request $request = null,
+    ): JsonResponse {
+        $error = array_merge([
+            'code' => $code,
+            'message_en' => $messageEn,
+            'message_bn' => $messageBn,
+            'request_id' => self::requestId($request),
+        ], $extra);
+
+        return response()->json(['error' => $error], $status);
+    }
+
+    public static function fromException(ApiException $e, ?Request $request = null): JsonResponse
+    {
+        return self::response($e->errorCode, $e->status, $e->messageEn, $e->messageBn, $e->extra, $request);
+    }
+
+    /** Throw the typed error (abort-style). */
+    public static function abort(string $code, int $status, string $en, string $bn, array $extra = []): never
+    {
+        throw new ApiException($code, $status, $en, $bn, $extra);
+    }
+
+    public static function requestId(?Request $request = null): string
+    {
+        $request ??= request();
+
+        if ($request instanceof Request) {
+            $id = $request->attributes->get('request_id');
+            if (is_string($id) && $id !== '') {
+                return $id;
+            }
+            $header = $request->headers->get('X-Request-Id');
+            if (is_string($header) && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $header)) {
+                return $header;
+            }
+        }
+
+        return (string) Str::uuid();
+    }
+}

@@ -1,0 +1,40 @@
+# Porikkhar Hall — support text-chat relay (Worker + Durable Objects).
+# Audit §11.10. Text chat only: no audio/video, no RealtimeKit.
+#
+# This Worker is NOT in the R2 upload path (Laravel issues presigned URLs
+# directly) and holds no message history (MySQL via Laravel is the store).
+# See README.md for setup, secrets, R2/KV/CDN configuration.
+#
+# Deploy:  npx wrangler deploy
+# Secrets: npx wrangler secret put CHAT_TOKEN_SECRET
+#          npx wrangler secret put CHAT_INTERNAL_SECRET
+# (Names only here — never commit secret values.)
+
+name = "porikkhar-hall-chat"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# SQLite-backed Durable Objects are the kind available on Workers Free.
+[[durable_objects.bindings]]
+name = "SUPPORT_ROOMS"
+class_name = "SupportRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SupportRoom"]
+
+[vars]
+ENVIRONMENT = "production"
+# Browser origins allowed to open chat sockets. Add the staging origin
+# here if one exists; keep this an allowlist, never "*".
+ALLOWED_ORIGINS = "https://porikkharhall.com,https://www.porikkharhall.com"
+
+[observability]
+enabled = true
+
+# No R2 or KV bindings on purpose:
+# - R2 uploads/downloads are presigned by Laravel (S3-compatible API);
+#   the Worker never proxies file bytes.
+# - KV catalog snapshots are optional (audit §11.7) and, if adopted, are
+#   read/written by Laravel via the Cloudflare API — not by this Worker.

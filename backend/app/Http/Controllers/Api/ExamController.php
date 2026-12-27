@@ -1,0 +1,409 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Exceptions\ApiException;
+use App\Http\Controllers\Controller;
+use App\Models\Exam;
+use App\Models\ExamAttempt;
+use App\Models\Favourite;
+use App\Models\Question;
+use App\Models\QuestionOption;
+use App\Models\QuestionReport;
+use App\Services\ExamService;
+use App\Support\ExamSerializer;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+
+/**
+ * Student exam endpoints. Ownership failures are 404 (never 403) so
+ * attempt/question existence is not leaked. Question payloads are the
+ * safe serialization from ExamService: no correct answers or
+ * explanations before grading.
+ */
+class ExamController extends Controller
+{
+    public function __construct(private readonly ExamService $exams) {}
+
+    /** POST /exams/attempts — start an attempt (server picks questions). */
+    public function storeAttempt(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'mode' => ['nullable', Rule::in(['practice', 'adhoc', 'scheduled', 'model_test'])],
+            'exam_id' => ['nullable', 'integer', 'min:1'],
+            'level_id' => ['nullable', 'integer', 'min:1'],
+            'subject_id' => ['nullable', 'integer', 'min:1'],
+            'chapter_id' => ['nullable', 'integer', 'min:1'],
+            'difficulty' => ['nullable', Rule::in(['easy', 'medium', 'hard'])],
+            'question_count' => ['nullable', 'integer', 'min:1', 'max:200'],
+            'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:600'],
+        ]);
+
+        $attempt = $this->exams->startAttempt($request->user(), $validated);
+
+        return response()->json(['attempt' => $this->exams->serializeAttempt($attempt)], 201);
+    }
+
+    /** GET /exams/attempts/{id} — resume, or review once graded. */
+    public function showAttempt(Request $request, int $id): JsonResponse
+    {
+        $attempt = $this->ownAttempt($request, $id);
+        $attempt = $this->exams->expireIfNeeded($attempt);
+
+        return response()->json(['attempt' => $this->exams->serializeAttempt($attempt)]);
+    }
+
+    /** POST /exams/attempts/{id}/autosave */
+    public function autosave(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'answers' => ['required', 'array', 'max:200'],
+            'answers.*.question_id' => ['required', 'integer', 'min:1'],
+            'answers.*.selected_option_ids' => ['nullable', 'array', 'max:20'],
+            'answers.*.selected_option_ids.*' => ['integer', 'min:1'],
+            'answers.*.numeric_answer' => ['nullable', 'numeric'],
+            'answers.*.flagged' => ['nullable', 'boolean'],
+            'current_index' => ['nullable', 'integer', 'min:0', 'max:1000'],
+        ]);
+
+        $attempt = $this->ownAttempt($request, $id);
+        $attempt = $this->exams->autosave($attempt, $validated['answers'], $validated['current_index'] ?? null);
+
+        return response()->json([
+            'attempt' => $this->exams->serializeSummary($attempt),
+            'saved_at' => now()->toIso8601String(),
+            'server_now' => now()->toIso8601String(),
+        ]);
+    }
+
+    /** POST /exams/attempts/{id}/submit — idempotent grading. */
+    public function submit(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'idempotency_key' => ['nullable', 'string', 'max:128'],
+        ]);
+
+        $attempt = $this->ownAttempt($request, $id);
+        $attempt = $this->exams->submit($attempt, $validated['idempotency_key'] ?? null);
+
+        return response()->json(['attempt' => $this->exams->serializeAttempt($attempt)]);
+    }
+
+    /** POST /exams/attempts/{id}/abandon */
+    public function abandon(Request $request, int $id): JsonResponse
+    {
+        $attempt = $this->ownAttempt($request, $id);
+        $attempt = $this->exams->abandon($attempt);
+
+        return response()->json(['attempt' => $this->exams->serializeSummary($attempt)]);
+    }
+
+    /** GET /exams/history — own graded attempts, newest first. */
+    public function history(Request $request): JsonResponse
+    {
+        $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+
+        $paginator = ExamAttempt::query()
+            ->where('user_id', $request->user()->id)
+            ->where('status', 'graded')
+            ->orderByDesc('submitted_at')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        return response()->json([
+            'data' => collect($paginator->items())
+                ->map(fn (ExamAttempt $attempt) => $this->exams->serializeSummary($attempt))
+                ->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ]);
+    }
+
+    /** POST /exams/attempts/{id}/retry-incorrect */
+    public function retryIncorrect(Request $request, int $id): JsonResponse
+    {
+        $source = $this->ownAttempt($request, $id);
+        $attempt = $this->exams->retryIncorrect($request->user(), $source);
+
+        return response()->json(['attempt' => $this->exams->serializeAttempt($attempt)], 201);
+    }
+
+    /**
+     * GET /exams/available — active scheduled/model exams that have not
+     * ended yet (upcoming ones included with is_open=false so the UI can
+     * show the window). Starting is enforced server-side in ExamService.
+     */
+    public function available(Request $request): JsonResponse
+    {
+        $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+        $userId = (int) $request->user()->id;
+
+        $paginator = Exam::query()
+            ->where('status', 'active')
+            ->whereIn('mode', ['scheduled', 'model_test'])
+            ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', now()))
+            ->orderByRaw('starts_at IS NULL, starts_at ASC')
+            ->orderBy('id')
+            ->paginate($perPage);
+
+        $exams = collect($paginator->items());
+        $used = ExamAttempt::query()
+            ->where('user_id', $userId)
+            ->whereIn('exam_id', $exams->pluck('id')->all())
+            ->where('status', '!=', 'abandoned')
+            ->selectRaw('exam_id, COUNT(*) as used')
+            ->groupBy('exam_id')
+            ->pluck('used', 'exam_id');
+
+        return response()->json([
+            'data' => $exams->map(function (Exam $exam) use ($used): array {
+                $attemptsUsed = (int) ($used[$exam->id] ?? 0);
+                $limit = (int) $exam->attempt_limit;
+
+                return array_merge(ExamSerializer::make($exam), [
+                    'attempts_used' => $attemptsUsed,
+                    'attempts_remaining' => $limit > 0 ? max(0, $limit - $attemptsUsed) : null,
+                ]);
+            })->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ]);
+    }
+
+    /**
+     * GET /exams/{id}/leaderboard — best graded attempt per student.
+     * Privacy: display name only (no email, no user id). 403 when the
+     * exam has leaderboards disabled, 404 when missing/not active.
+     */
+    public function leaderboard(Request $request, int $id): JsonResponse
+    {
+        $exam = Exam::query()->find($id);
+        if ($exam === null || $exam->status !== 'active') {
+            throw new ApiException('exam_not_found', 404, 'Exam not found.', 'পরীক্ষাটি পাওয়া যায়নি।');
+        }
+        if (! $exam->leaderboard_enabled) {
+            throw new ApiException(
+                'leaderboard_disabled', 403,
+                'The leaderboard is not enabled for this exam.',
+                'এই পরীক্ষার জন্য লিডারবোর্ড চালু নেই।',
+            );
+        }
+
+        $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+        $page = max(1, (int) $request->query('page', 1));
+
+        // Best graded attempt per student, ranked in SQL (window function,
+        // MySQL 8+/MariaDB 10.2+/SQLite): highest score, then fastest,
+        // then earliest. No PHP-side loading of every attempt.
+        $driver = \Illuminate\Support\Facades\DB::connection()->getDriverName();
+        $duration = $driver === 'mysql'
+            ? 'TIMESTAMPDIFF(SECOND, started_at, submitted_at)'
+            : "(strftime('%s', submitted_at) - strftime('%s', started_at))";
+        $ranked = \Illuminate\Support\Facades\DB::table('exam_attempts')
+            ->where('exam_id', $exam->id)->where('status', 'graded')
+            ->selectRaw("exam_attempts.*, {$duration} as duration_seconds,
+                ROW_NUMBER() OVER (PARTITION BY user_id
+                    ORDER BY score DESC, {$duration} ASC, submitted_at ASC, id ASC) as rn");
+        $bestQuery = \Illuminate\Support\Facades\DB::query()->fromSub($ranked, 'ranked')
+            ->where('rn', 1)
+            ->join('users', 'users.id', '=', 'ranked.user_id')
+            ->select('ranked.*', 'users.name as display_name')
+            ->orderByDesc('ranked.score')->orderBy('ranked.duration_seconds')
+            ->orderBy('ranked.submitted_at')->orderBy('ranked.id');
+        $total = (clone $bestQuery)->count();
+        $rows = $bestQuery->forPage($page, $perPage)->get();
+        $meId = (int) $request->user()->id;
+
+        return response()->json([
+            'exam' => ExamSerializer::make($exam),
+            'data' => $rows->values()->map(fn ($a, int $i): array => [
+                'rank' => ($page - 1) * $perPage + $i + 1,
+                'display_name' => $a->display_name ?? 'Student',
+                'is_me' => (int) $a->user_id === $meId,
+                'score' => (float) ($a->score ?? 0),
+                'max_score' => (float) ($a->max_score ?? 0),
+                'correct_count' => (int) $a->correct_count,
+                'wrong_count' => (int) $a->wrong_count,
+                'skipped_count' => (int) $a->skipped_count,
+                'time_seconds' => $a->duration_seconds !== null ? max(0, (int) $a->duration_seconds) : null,
+                'submitted_at' => $a->submitted_at !== null ? date('c', strtotime((string) $a->submitted_at)) : null,
+            ])->all(),
+            'meta' => [
+                'current_page' => $page,
+                'last_page' => max(1, (int) ceil($total / $perPage)),
+                'per_page' => $perPage,
+                'total' => $total,
+            ],
+        ]);
+    }
+
+
+    /** GET /favourites */
+    public function favouritesIndex(Request $request): JsonResponse
+    {
+        $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+
+        $paginator = Favourite::query()
+            ->where('user_id', $request->user()->id)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        $favourites = collect($paginator->items());
+        $questions = Question::query()
+            ->whereIn('id', $favourites->pluck('question_id')->all())
+            ->get()
+            ->keyBy('id');
+        $options = QuestionOption::query()
+            ->whereIn('question_id', $favourites->pluck('question_id')->all())
+            ->orderBy('sort_order')
+            ->get()
+            ->groupBy('question_id');
+
+        return response()->json([
+            'data' => $favourites->map(function (Favourite $favourite) use ($questions, $options): array {
+                $question = $questions->get($favourite->question_id);
+
+                return [
+                    'id' => (int) $favourite->id,
+                    'question_id' => (int) $favourite->question_id,
+                    'note' => $favourite->note,
+                    'created_at' => $favourite->created_at?->toIso8601String(),
+                    'question' => $question === null ? null : $this->serializeQuestionSafely(
+                        $question,
+                        $options->get($question->id, collect()),
+                    ),
+                ];
+            })->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ]);
+    }
+
+    /** POST /favourites — idempotent. */
+    public function favouritesStore(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'question_id' => ['required', 'integer', 'min:1'],
+            'note' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $question = Question::query()->find($validated['question_id']);
+        if ($question === null) {
+            throw new ApiException('question_not_found', 404, 'Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
+        }
+
+        $favourite = Favourite::query()->firstOrCreate(
+            ['user_id' => $request->user()->id, 'question_id' => $question->id],
+            ['note' => $validated['note'] ?? null],
+        );
+        if (array_key_exists('note', $validated) && ! $favourite->wasRecentlyCreated) {
+            $favourite->forceFill(['note' => $validated['note']])->save();
+        }
+
+        return response()->json([
+            'favourite' => [
+                'id' => (int) $favourite->id,
+                'question_id' => (int) $favourite->question_id,
+                'note' => $favourite->note,
+                'created_at' => $favourite->created_at?->toIso8601String(),
+            ],
+        ], $favourite->wasRecentlyCreated ? 201 : 200);
+    }
+
+    /** DELETE /favourites/{question} — idempotent. */
+    public function favouritesDestroy(Request $request, int $question): JsonResponse
+    {
+        Favourite::query()
+            ->where('user_id', $request->user()->id)
+            ->where('question_id', $question)
+            ->delete();
+
+        return response()->json(['status' => 'ok', 'deleted' => true, 'message_en' => 'Removed from favourites.', 'message_bn' => 'পছন্দের তালিকা থেকে সরানো হয়েছে।']);
+    }
+
+    /** POST /questions/{id}/report */
+    public function reportQuestion(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
+            'details' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $question = Question::query()->find($id);
+        if ($question === null) {
+            throw new ApiException('question_not_found', 404, 'Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
+        }
+
+        $reason = trim($validated['reason']);
+        if (! empty($validated['details'])) {
+            $reason .= "\n\n".trim($validated['details']);
+        }
+
+        $report = QuestionReport::create([
+            'user_id' => $request->user()->id,
+            'question_id' => $question->id,
+            'reason' => $reason,
+            'status' => 'open',
+        ]);
+
+        return response()->json([
+            'report' => [
+                'id' => (int) $report->id,
+                'question_id' => (int) $report->question_id,
+                'status' => $report->status,
+                'created_at' => $report->created_at?->toIso8601String(),
+            ],
+        ], 201);
+    }
+
+    private function ownAttempt(Request $request, int $id): ExamAttempt
+    {
+        $attempt = ExamAttempt::query()
+            ->where('user_id', $request->user()->id)
+            ->find($id);
+
+        if ($attempt === null) {
+            throw new ApiException('attempt_not_found', 404, 'Attempt not found.', 'প্রচেষ্টাটি পাওয়া যায়নি।');
+        }
+
+        return $attempt;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, QuestionOption>  $options
+     * @return array<string, mixed>
+     */
+    private function serializeQuestionSafely(Question $question, $options): array
+    {
+        return [
+            'id' => (int) $question->id,
+            'type' => $question->type,
+            'difficulty' => $question->difficulty,
+            'subject_id' => $question->subject_id !== null ? (int) $question->subject_id : null,
+            'chapter_id' => $question->chapter_id !== null ? (int) $question->chapter_id : null,
+            'body_en' => $question->body_en,
+            'body_bn' => $question->body_bn,
+            'marks' => (float) $question->marks,
+            'negative_marks' => (float) $question->negative_marks,
+            'options' => $options->map(fn (QuestionOption $option): array => [
+                'id' => (int) $option->id,
+                'body_en' => $option->body_en,
+                'body_bn' => $option->body_bn,
+            ])->values()->all(),
+        ];
+    }
+}

@@ -1,0 +1,57 @@
+<?php
+
+namespace Database\Seeders;
+
+use App\Models\Permission;
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Str;
+
+class PermissionSeeder extends Seeder
+{
+    /** @var array<string, string> permission key => Bangla name */
+    private array $permissions = [
+        'manage_tracks' => 'ট্র্যাক ব্যবস্থাপনা',
+        'manage_levels' => 'লেভেল ব্যবস্থাপনা',
+        'manage_subjects' => 'বিষয় ব্যবস্থাপনা',
+        'manage_chapters' => 'অধ্যায় ব্যবস্থাপনা',
+        'manage_questions' => 'প্রশ্ন ব্যবস্থাপনা',
+        'import_questions' => 'প্রশ্ন আমদানি',
+        'manage_exams' => 'পরীক্ষা ব্যবস্থাপনা',
+        'view_results' => 'ফলাফল দেখা',
+        'manage_students' => 'শিক্ষার্থী ব্যবস্থাপনা',
+        'manage_admins' => 'অ্যাডমিন ব্যবস্থাপনা',
+        'manage_permissions' => 'অনুমতি ব্যবস্থাপনা',
+        'manage_plans' => 'প্ল্যান ব্যবস্থাপনা',
+        'view_orders' => 'অর্ডার দেখা',
+        'approve_payments' => 'পেমেন্ট অনুমোদন',
+        'reject_payments' => 'পেমেন্ট প্রত্যাখ্যান',
+        'manage_vouchers' => 'ভাউচার ব্যবস্থাপনা',
+        'manage_announcements' => 'ঘোষণা ব্যবস্থাপনা',
+        'manage_support' => 'সাপোর্ট ব্যবস্থাপনা',
+        'view_analytics' => 'বিশ্লেষণ দেখা',
+        'manage_settings' => 'সেটিংস ব্যবস্থাপনা',
+        'manage_policies' => 'নীতিমালা ব্যবস্থাপনা',
+        'view_audit_logs' => 'অডিট লগ দেখা',
+        'manage_backups' => 'ব্যাকআপ ব্যবস্থাপনা',
+        'manage_email' => 'ইমেইল ব্যবস্থাপনা',
+        'manage_reports' => 'রিপোর্ট ব্যবস্থাপনা',
+        'manage_subscriptions' => 'সাবস্ক্রিপশন ব্যবস্থাপনা',
+        'manage_payment_accounts' => 'পেমেন্ট অ্যাকাউন্ট ব্যবস্থাপনা',
+        'manage_maintenance' => 'রক্ষণাবেক্ষণ ব্যবস্থাপনা',
+        'manage_security' => 'নিরাপত্তা ব্যবস্থাপনা',
+        'manage_content' => 'কনটেন্ট ব্যবস্থাপনা',
+    ];
+
+    public function run(): void
+    {
+        foreach ($this->permissions as $key => $nameBn) {
+            Permission::query()->updateOrCreate(
+                ['key' => $key],
+                [
+                    'name_en' => Str::headline(str_replace('_', ' ', $key)),
+                    'name_bn' => $nameBn,
+                ]
+            );
+        }
+    }
+}

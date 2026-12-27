@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local `wrangler dev`. Names only — never commit
+# real values. In production set these with `wrangler secret put`.
+CHAT_TOKEN_SECRET=
+CHAT_INTERNAL_SECRET=
