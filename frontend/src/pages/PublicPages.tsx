@@ -12,6 +12,8 @@ import { Badge, Button, EmptyState, ErrorState, Reveal, Skeleton } from '../comp
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import { GateScreen } from '../components/shells';
+import { Turnstile, turnstileBlocksSubmit } from '../components/turnstile';
+import type { TurnstileState } from '../components/turnstile';
 import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 
@@ -683,14 +685,24 @@ export function ContactPage() {
   const [form, setForm] = useState({ name: me?.user.name ?? '', email: me?.user.email ?? '', subject: '', message: '' });
   const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'unavailable' | 'error'>('idle');
   const [error, setError] = useState<ApiError | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaState, setCaptchaState] = useState<TurnstileState>('pending');
+  const [captchaReset, setCaptchaReset] = useState(0);
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setState('busy'); setError(null);
     try {
-      await api('/contact', { method: 'POST', body: { name: form.name, email: form.email, subject: form.subject, body: form.message } });
+      await api('/contact', {
+        method: 'POST',
+        body: {
+          name: form.name, email: form.email, subject: form.subject,
+          body: form.message, 'cf-turnstile-response': captchaToken ?? undefined,
+        },
+      });
       setState('sent');
     } catch (err) {
       const apiErr = err instanceof ApiError ? err : null;
+      setCaptchaReset((n) => n + 1); // token is single-use
       if (apiErr && (apiErr.status === 404 || apiErr.status === 405)) setState('unavailable');
       else { setError(apiErr); setState('error'); }
     }
@@ -730,7 +742,10 @@ export function ContactPage() {
                 <input value={form.subject} onChange={set('subject')} required minLength={3} maxLength={190} /></label>
               <label className="field"><span>{t('contact.message')}</span>
                 <textarea value={form.message} onChange={set('message')} required minLength={10} maxLength={5000} /></label>
-              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} className="u-full">
+              <Turnstile onToken={setCaptchaToken} onStateChange={setCaptchaState}
+                resetSignal={captchaReset} />
+              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} className="u-full"
+                disabled={turnstileBlocksSubmit(captchaState)}>
                 {t('contact.send')}
               </Button>
             </form>

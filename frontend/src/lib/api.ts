@@ -39,6 +39,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   account_restricted: 'error.forbidden',
   email_not_verified: 'auth.verify.notVerified',
   validation_failed: 'error.validation',
+  captcha_failed: 'error.captcha',
   not_found: 'error.notFound',
   too_many_requests: 'error.rateLimited',
   csrf_mismatch: 'error.server',

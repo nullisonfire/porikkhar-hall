@@ -52,6 +52,7 @@ trait PorikkharFixtures
             'services.google.client_id' => null,
             'services.google.client_secret' => null,
             'services.google.redirect' => null,
+            'services.turnstile.site_key' => null,
             'services.turnstile.secret' => null,
             'services.turnstile.secret_key' => null,
             'services.chat.relay_url' => null,

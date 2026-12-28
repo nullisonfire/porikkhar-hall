@@ -7,6 +7,8 @@ import type { FormEvent, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api, ApiError, apiBase } from '../lib/api';
 import { Button } from '../components/ui';
+import { Turnstile, turnstileBlocksSubmit } from '../components/turnstile';
+import type { TurnstileState } from '../components/turnstile';
 import { Icon } from '../components/icons';
 import type { MessageKey } from '../i18n/messages';
 
@@ -175,6 +177,9 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [busy, setBusy] = useState(false);
   const [shake, setShake] = useState(false);
   const [registered, setRegistered] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaState, setCaptchaState] = useState<TurnstileState>('pending');
+  const [captchaReset, setCaptchaReset] = useState(0);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -185,17 +190,18 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         // no session/user for new AND duplicate emails — never auto-login.
         await api('/auth/register', {
           method: 'POST',
-          body: { name, email, password, password_confirmation: password },
+          body: { name, email, password, password_confirmation: password, 'cf-turnstile-response': captchaToken ?? undefined },
         });
         setRegistered(true);
         return;
       }
-      await api('/auth/login', { method: 'POST', body: { email, password } });
+      await api('/auth/login', { method: 'POST', body: { email, password, 'cf-turnstile-response': captchaToken ?? undefined } });
       await refreshMe();
       navigate('/dashboard');
     } catch (err) {
       setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
       setShake(true);
+      setCaptchaReset((n) => n + 1); // token is single-use
       window.setTimeout(() => setShake(false), 450);
     } finally { setBusy(false); }
   }
@@ -253,7 +259,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
               </a>
             </p>
           )}
+          <Turnstile onToken={setCaptchaToken} onStateChange={setCaptchaState}
+            resetSignal={captchaReset} />
           <Button type="submit" size="lg" loading={busy} className="u-full"
+            disabled={turnstileBlocksSubmit(captchaState)}
             icon={mode === 'login' ? 'login' : 'user'}>
             {t(mode === 'login' ? 'nav.login' : 'nav.register')}
           </Button>
@@ -290,14 +299,21 @@ export function ForgotPasswordPage() {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaState, setCaptchaState] = useState<TurnstileState>('pending');
+  const [captchaReset, setCaptchaReset] = useState(0);
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
-      await api('/auth/password/forgot', { method: 'POST', body: { email } });
+      await api('/auth/password/forgot', {
+        method: 'POST',
+        body: { email, 'cf-turnstile-response': captchaToken ?? undefined },
+      });
       setSent(true); // same message whether or not the account exists
     } catch (err) {
       setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
+      setCaptchaReset((n) => n + 1);
     } finally { setBusy(false); }
   }
   return (
@@ -316,7 +332,10 @@ export function ForgotPasswordPage() {
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
               required autoComplete="email" inputMode="email" />
           </label>
-          <Button type="submit" size="lg" icon="send" loading={busy} className="u-full">
+          <Turnstile onToken={setCaptchaToken} onStateChange={setCaptchaState}
+            resetSignal={captchaReset} />
+          <Button type="submit" size="lg" icon="send" loading={busy} className="u-full"
+            disabled={turnstileBlocksSubmit(captchaState)}>
             {t('auth.forgot.send')}
           </Button>
           <p className="auth-foot">

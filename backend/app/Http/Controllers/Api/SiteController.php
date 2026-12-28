@@ -40,6 +40,14 @@ class SiteController extends Controller
     public function site(): JsonResponse
     {
         $payload = $this->settings->publicPayload();
+        // Turnstile: the SITE key is public by design (it ships in the
+        // widget); the secret never leaves the server. `turnstile_required`
+        // mirrors the auth/contact gate (secret set => token required) so
+        // the SPA can disable submit until the widget yields a token, and
+        // surface a clear error if the secret is set without a site key.
+        $siteKey = trim((string) (config('services.turnstile.site_key') ?: ''));
+        $payload['turnstile_site_key'] = $siteKey !== '' ? $siteKey : null;
+        $payload['turnstile_required'] = trim((string) (config('services.turnstile.secret') ?: '')) !== '';
         $payload['content_blocks'] = ContentBlock::query()
             ->where('is_active', true)->orderBy('sort_order')->orderBy('id')->limit(100)->get()
             ->map(fn (ContentBlock $b) => $this->serializeBlock($b))->all();

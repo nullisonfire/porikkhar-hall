@@ -46,6 +46,33 @@ class SliceDControlPlaneTest extends TestCase
         $this->getJson('/api/catalog/subjects/999999')->assertNotFound();
     }
 
+    public function test_public_site_exposes_turnstile_site_key_never_secret(): void
+    {
+        // Unconfigured: null key, not required — forms work without widget.
+        $this->getJson('/api/site')->assertOk()
+            ->assertJsonPath('turnstile_site_key', null)
+            ->assertJsonPath('turnstile_required', false);
+        $this->getJson('/api/public/settings')->assertOk()
+            ->assertJsonPath('turnstile_site_key', null);
+
+        config([
+            'services.turnstile.site_key' => 'public-site-key-123',
+            'services.turnstile.secret' => 'super-secret-value',
+            'services.turnstile.secret_key' => 'super-secret-value',
+        ]);
+        $res = $this->getJson('/api/site')->assertOk()
+            ->assertJsonPath('turnstile_site_key', 'public-site-key-123')
+            ->assertJsonPath('turnstile_required', true);
+        $this->assertStringNotContainsString('super-secret-value', $res->getContent());
+
+        // Secret set but site key missing: required=true, key null, so the
+        // SPA shows a clear configuration error instead of silent failure.
+        config(['services.turnstile.site_key' => '  ']);
+        $this->getJson('/api/site')->assertOk()
+            ->assertJsonPath('turnstile_site_key', null)
+            ->assertJsonPath('turnstile_required', true);
+    }
+
     public function test_contact_persist_admin_inbox_reply_and_permission_denial(): void
     {
         $this->postJson('/api/contact', [
