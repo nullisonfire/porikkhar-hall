@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /root
+Disallow: /exam/
+Disallow: /results/
+Sitemap: /sitemap.xml

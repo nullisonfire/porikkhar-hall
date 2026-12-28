@@ -34,17 +34,17 @@ Route::get('/csrf-cookie', [AuthController::class, 'csrfCookie'])->name('csrf-co
 
 Route::prefix('auth')->name('auth.')->group(function () {
     Route::post('/register', [AuthController::class, 'register'])
-        ->middleware('throttle:5,1,register')->name('register');
+        ->middleware('throttle:auth-register')->name('register');
     Route::post('/login', [AuthController::class, 'login'])
-        ->middleware('throttle:5,1,login')->name('login');
+        ->middleware('throttle:auth-login')->name('login');
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
     Route::get('/me', [AuthController::class, 'me'])
         ->middleware('auth')->name('me');
 
     Route::post('/password/forgot', [AuthController::class, 'forgotPassword'])
-        ->middleware('throttle:5,1,password.forgot')->name('password.forgot');
+        ->middleware('throttle:auth-forgot')->name('password.forgot');
     Route::post('/password/reset', [AuthController::class, 'resetPassword'])
-        ->middleware('throttle:5,1,password.reset')->name('password.reset');
+        ->middleware('throttle:auth-reset')->name('password.reset');
 
     Route::get('/google/redirect', [AuthController::class, 'googleRedirect'])
         ->middleware('throttle:10,1')->name('google.redirect');
@@ -121,12 +121,13 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
         Route::put('/exams/{id}', [AdminExamController::class, 'update'])->whereNumber('id')->name('exams.update');
         Route::patch('/exams/{id}', [AdminExamController::class, 'update'])->whereNumber('id');
         Route::delete('/exams/{id}', [AdminExamController::class, 'destroy'])->whereNumber('id')->name('exams.destroy');
+        Route::post('/exams/{id}/force-close', [AdminExamController::class, 'forceClose'])->whereNumber('id')->name('exams.force-close');
     });
 
     // Declared after /questions/{id} is safe: {id} is numeric-only, so
     // "import" can never be captured as an id.
     Route::post('/questions/import', [AdminQuestionController::class, 'import'])
-        ->middleware('permission:import_questions')
+        ->middleware(['permission:import_questions','throttle:ai-import'])
         ->name('questions.import');
 });
 
@@ -137,17 +138,19 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
 Route::middleware(['auth', 'active.account'])->group(function () {
     // --- Exam engine ---
     Route::prefix('exams')->name('exams.')->group(function () {
-        Route::post('/attempts', [ExamController::class, 'storeAttempt'])->name('attempts.store');
+        Route::post('/attempts', [ExamController::class, 'storeAttempt'])->middleware('throttle:exam-start')->name('attempts.store');
         Route::get('/attempts/{id}', [ExamController::class, 'showAttempt'])
             ->whereNumber('id')->name('attempts.show');
         Route::post('/attempts/{id}/autosave', [ExamController::class, 'autosave'])
             ->whereNumber('id')->name('attempts.autosave');
-        Route::post('/attempts/{id}/submit', [ExamController::class, 'submit'])
+        Route::post('/attempts/{id}/submit', [ExamController::class, 'submit'])->middleware('throttle:exam-submit')
             ->whereNumber('id')->name('attempts.submit');
+        Route::post('/attempts/{id}/practice-check', [ExamController::class, 'practiceCheck'])
+            ->whereNumber('id')->middleware('throttle:exam-submit')->name('attempts.practice-check');
         Route::post('/attempts/{id}/abandon', [ExamController::class, 'abandon'])
             ->whereNumber('id')->name('attempts.abandon');
         Route::post('/attempts/{id}/retry-incorrect', [ExamController::class, 'retryIncorrect'])
-            ->whereNumber('id')->name('attempts.retry-incorrect');
+            ->whereNumber('id')->middleware('throttle:exam-start')->name('attempts.retry-incorrect');
         Route::get('/history', [ExamController::class, 'history'])->name('history');
         Route::get('/available', [ExamController::class, 'available'])->name('available');
         Route::get('/{id}/leaderboard', [ExamController::class, 'leaderboard'])
@@ -162,15 +165,17 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         ->whereNumber('id')->name('questions.report');
 
     // --- Commerce ---
-    Route::post('/orders', [CommerceController::class, 'storeOrder'])->name('orders.store');
+    Route::post('/orders', [CommerceController::class, 'storeOrder'])->middleware('throttle:orders')->name('orders.store');
     Route::get('/orders', [CommerceController::class, 'indexOrders'])->name('orders.index');
     Route::get('/orders/{public_code}', [CommerceController::class, 'showOrder'])
         ->where('public_code', '[A-Za-z0-9-]+')->name('orders.show');
-    Route::post('/orders/{public_code}/payments', [CommerceController::class, 'storePayment'])
+    Route::post('/orders/{public_code}/cancel', [CommerceController::class, 'cancelOrder'])
+        ->where('public_code', '[A-Za-z0-9-]+')->name('orders.cancel');
+    Route::post('/orders/{public_code}/payments', [CommerceController::class, 'storePayment'])->middleware('throttle:payments')
         ->where('public_code', '[A-Za-z0-9-]+')->name('orders.payments.store');
 
     Route::post('/vouchers/redeem', [CommerceController::class, 'redeemVoucher'])
-        ->middleware('throttle:5,1,vouchers.redeem')->name('vouchers.redeem');
+        ->middleware(['throttle:voucher-redeem','feature:vouchers'])->name('vouchers.redeem');
 
     Route::prefix('admin')->name('admin.')->group(function () {
         Route::get('/orders', [CommerceController::class, 'adminIndexOrders'])
@@ -187,13 +192,13 @@ Route::middleware(['auth', 'active.account'])->group(function () {
 
     // --- Support ---
     Route::prefix('support')->name('support.')->group(function () {
-        Route::post('/conversations', [SupportController::class, 'storeConversation'])
+        Route::post('/conversations', [SupportController::class, 'storeConversation'])->middleware(['throttle:support-create','feature:support'])
             ->name('conversations.store');
         Route::get('/conversations', [SupportController::class, 'indexConversations'])
             ->name('conversations.index');
         Route::get('/conversations/{id}', [SupportController::class, 'showConversation'])
             ->whereNumber('id')->name('conversations.show');
-        Route::post('/conversations/{id}/messages', [SupportController::class, 'storeMessage'])
+        Route::post('/conversations/{id}/messages', [SupportController::class, 'storeMessage'])->middleware('throttle:support-send')
             ->whereNumber('id')->name('conversations.messages.store');
         Route::get('/conversations/{id}/messages', [SupportController::class, 'indexMessages'])
             ->whereNumber('id')->name('conversations.messages.index');
@@ -203,7 +208,7 @@ Route::middleware(['auth', 'active.account'])->group(function () {
 
     // --- R2 uploads ---
     Route::post('/uploads/presign', [UploadController::class, 'presign'])
-        ->middleware('throttle:30,1')->name('uploads.presign');
+        ->middleware('throttle:uploads')->name('uploads.presign');
     Route::post('/uploads/{id}/verify', [UploadController::class, 'verify'])
         ->whereNumber('id')->name('uploads.verify');
 });
@@ -236,9 +241,14 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         Route::middleware('permission:manage_students')->group(function () {
             Route::get('/users', [AdminOpsController::class, 'usersIndex'])->name('users.index');
             Route::get('/users/{id}', [AdminOpsController::class, 'usersShow'])->whereNumber('id')->name('users.show');
-            Route::put('/users/{id}', [AdminOpsController::class, 'usersUpdate'])->whereNumber('id')->name('users.update');
-            Route::patch('/users/{id}', [AdminOpsController::class, 'usersUpdate'])->whereNumber('id');
         });
+        // usersUpdate is any-of: manage_students edits student profiles,
+        // manage_admins promotes/demotes (controller re-checks role/status
+        // changes and admin/root targets against manage_admins, X-2 nit).
+        Route::put('/users/{id}', [AdminOpsController::class, 'usersUpdate'])
+            ->whereNumber('id')->middleware('permission:manage_students,manage_admins')->name('users.update');
+        Route::patch('/users/{id}', [AdminOpsController::class, 'usersUpdate'])
+            ->whereNumber('id')->middleware('permission:manage_students,manage_admins');
         Route::middleware('permission:manage_permissions')->group(function () {
             Route::get('/permissions', [AdminOpsController::class, 'permissionsIndex'])->name('permissions.index');
             Route::get('/users/{id}/permissions', [AdminOpsController::class, 'userPermissions'])->whereNumber('id')->name('users.permissions.index');
@@ -292,3 +302,229 @@ Route::middleware(['auth', 'active.account'])->group(function () {
             ->middleware('permission:view_audit_logs')->name('audit-logs.index');
     });
 });
+
+// === 6. Slice D control plane ============================================
+// Site/policies/contact (public), learning, security, email, ops, results,
+// subscriptions, exports, AI import. Dead permissions now gate real routes.
+use App\Http\Controllers\Api\AdminCommerceControlController;
+use App\Http\Controllers\Api\AdminControlController;
+use App\Http\Controllers\Api\AiImportController;
+use App\Http\Controllers\Api\EmailCenterController;
+use App\Http\Controllers\Api\LearningController;
+use App\Http\Controllers\Api\OpsController;
+use App\Http\Controllers\Api\SecurityController;
+use App\Http\Controllers\Api\SiteController;
+
+Route::get('/site', [SiteController::class, 'site'])->name('site');
+Route::get('/public/settings', [SiteController::class, 'site'])->name('public.settings');
+Route::get('/feature-flags', [SiteController::class, 'featureFlags'])->name('feature-flags');
+Route::get('/content-blocks', [SiteController::class, 'contentBlocks'])->name('content-blocks');
+Route::get('/policies', [SiteController::class, 'policiesIndex'])->name('policies.index');
+Route::post('/contact', [SiteController::class, 'contactStore'])
+    ->middleware(['feature:contact_form', 'throttle:contact'])->name('contact.store');
+Route::post('/client-errors', [SiteController::class, 'clientErrorStore'])
+    ->middleware('throttle:client-errors')->name('client-errors.store');
+Route::post('/auth/email/verify', [AuthController::class, 'verifyEmail'])
+    ->middleware('throttle:auth-reset')->name('auth.email.verify');
+// Public: unverified users cannot log in yet (S-08); generic response.
+Route::post('/auth/email/resend', [AuthController::class, 'resendVerification'])
+    ->middleware('throttle:auth-forgot')->name('auth.email.resend');
+
+Route::prefix('catalog')->name('catalog.')->group(function () {
+    Route::get('/tracks/{id}', [CatalogController::class, 'trackDetail'])->whereNumber('id')->name('tracks.show');
+    Route::get('/levels/{id}', [CatalogController::class, 'levelDetail'])->whereNumber('id')->name('levels.show');
+    Route::get('/subjects/{id}', [CatalogController::class, 'subjectDetail'])->whereNumber('id')->name('subjects.show');
+    Route::get('/chapters/{id}', [CatalogController::class, 'chapterDetail'])->whereNumber('id')->name('chapters.show');
+});
+
+Route::middleware(['auth', 'active.account'])->group(function () {
+    Route::get('/policies/status', [SiteController::class, 'policyStatus'])->name('policies.status');
+    Route::post('/policies/accept', [SiteController::class, 'policyAccept'])->name('policies.accept');
+    Route::post('/announcements/{id}/dismiss', [StudentController::class, 'dismissAnnouncement'])
+        ->whereNumber('id')->name('announcements.dismiss');
+
+    // Learning
+    Route::get('/dashboard', [LearningController::class, 'dashboard'])->name('dashboard');
+    Route::get('/wrong-questions', [LearningController::class, 'wrongQuestions'])->name('wrong-questions.index');
+    Route::post('/wrong-questions/drill', [LearningController::class, 'wrongDrill'])
+        ->middleware('throttle:exam-start')->name('wrong-questions.drill');
+    Route::get('/question-bank', [LearningController::class, 'questionBank'])
+        ->middleware('feature:question_bank')->name('question-bank.index');
+    Route::get('/question-bank/{id}', [LearningController::class, 'questionBankShow'])
+        ->whereNumber('id')->middleware('feature:question_bank')->name('question-bank.show');
+    Route::get('/exams/eligible-count', [LearningController::class, 'eligibleCount'])->name('exams.eligible-count');
+
+    // Student security
+    Route::get('/security/overview', [SecurityController::class, 'studentOverview'])->name('security.overview');
+    Route::post('/security/hijack-reports', [SecurityController::class, 'studentHijackReport'])
+        ->middleware('throttle:support-create')->name('security.hijack-reports.store');
+    Route::post('/security/incidents/{id}/acknowledge', [SecurityController::class, 'acknowledgeIncident'])
+        ->whereNumber('id')->name('security.incidents.acknowledge');
+
+    // Uploads management
+    Route::get('/uploads', [UploadController::class, 'index'])->name('uploads.index');
+    Route::get('/uploads/{id}/download-url', [UploadController::class, 'downloadUrl'])
+        ->whereNumber('id')->name('uploads.download-url');
+    Route::delete('/uploads/{id}', [UploadController::class, 'destroy'])
+        ->whereNumber('id')->name('uploads.destroy');
+
+    Route::prefix('admin')->name('admin.')->group(function () {
+        // Site settings + flags (manage_settings)
+        Route::middleware('permission:manage_settings')->group(function () {
+            Route::get('/site-settings', [AdminControlController::class, 'siteSettingsIndex'])->name('site-settings.index');
+            Route::put('/site-settings', [AdminControlController::class, 'siteSettingsUpdate'])->name('site-settings.update');
+            Route::get('/feature-flags', [AdminControlController::class, 'flagsIndex'])->name('feature-flags.index');
+            Route::post('/feature-flags', [AdminControlController::class, 'flagsStore'])->name('feature-flags.store');
+            Route::put('/feature-flags/{id}', [AdminControlController::class, 'flagsUpdate'])->whereNumber('id')->name('feature-flags.update');
+            Route::patch('/feature-flags/{id}', [AdminControlController::class, 'flagsUpdate'])->whereNumber('id');
+            Route::delete('/feature-flags/{id}', [AdminControlController::class, 'flagsDestroy'])->whereNumber('id')->name('feature-flags.destroy');
+        });
+        // Maintenance (manage_maintenance)
+        Route::middleware('permission:manage_maintenance')->group(function () {
+            Route::get('/maintenance', [AdminControlController::class, 'maintenanceShow'])->name('maintenance.show');
+            Route::put('/maintenance', [AdminControlController::class, 'maintenanceUpdate'])->name('maintenance.update');
+        });
+        // Content + contact inbox (manage_content)
+        Route::middleware('permission:manage_content')->group(function () {
+            Route::get('/content-blocks', [AdminControlController::class, 'contentIndex'])->name('content-blocks.index');
+            Route::post('/content-blocks', [AdminControlController::class, 'contentStore'])->name('content-blocks.store');
+            Route::put('/content-blocks/{id}', [AdminControlController::class, 'contentUpdate'])->whereNumber('id')->name('content-blocks.update');
+            Route::patch('/content-blocks/{id}', [AdminControlController::class, 'contentUpdate'])->whereNumber('id');
+            Route::delete('/content-blocks/{id}', [AdminControlController::class, 'contentDestroy'])->whereNumber('id')->name('content-blocks.destroy');
+            Route::get('/contact-messages', [AdminControlController::class, 'contactIndex'])->name('contact-messages.index');
+            Route::get('/contact-messages/{id}', [AdminControlController::class, 'contactShow'])->whereNumber('id')->name('contact-messages.show');
+            Route::patch('/contact-messages/{id}', [AdminControlController::class, 'contactUpdate'])->whereNumber('id')->name('contact-messages.update');
+            Route::post('/contact-messages/{id}/reply', [AdminControlController::class, 'contactReply'])->whereNumber('id')->name('contact-messages.reply');
+        });
+        // Policies (manage_policies)
+        Route::middleware('permission:manage_policies')->group(function () {
+            Route::get('/policies', [AdminControlController::class, 'policiesIndex'])->name('policies.index');
+            Route::post('/policies', [AdminControlController::class, 'policiesStore'])->name('policies.store');
+            Route::put('/policies/{id}', [AdminControlController::class, 'policiesUpdate'])->whereNumber('id')->name('policies.update');
+            Route::patch('/policies/{id}', [AdminControlController::class, 'policiesUpdate'])->whereNumber('id');
+            Route::post('/policies/{id}/publish', [AdminControlController::class, 'policiesPublish'])->whereNumber('id')->name('policies.publish');
+            Route::delete('/policies/{id}', [AdminControlController::class, 'policiesDestroy'])->whereNumber('id')->name('policies.destroy');
+            Route::get('/policy-acceptances', [AdminControlController::class, 'policyAcceptances'])->name('policy-acceptances.index');
+        });
+        // Email center (manage_email)
+        Route::middleware('permission:manage_email')->group(function () {
+            Route::get('/email/templates', [EmailCenterController::class, 'templatesIndex'])->name('email.templates.index');
+            Route::post('/email/templates', [EmailCenterController::class, 'templatesStore'])->name('email.templates.store');
+            Route::get('/email/templates/{id}', [EmailCenterController::class, 'templatesShow'])->whereNumber('id')->name('email.templates.show');
+            Route::put('/email/templates/{id}', [EmailCenterController::class, 'templatesUpdate'])->whereNumber('id')->name('email.templates.update');
+            Route::patch('/email/templates/{id}', [EmailCenterController::class, 'templatesUpdate'])->whereNumber('id');
+            Route::delete('/email/templates/{id}', [EmailCenterController::class, 'templatesDestroy'])->whereNumber('id')->name('email.templates.destroy');
+            Route::get('/email/logs', [EmailCenterController::class, 'logsIndex'])->name('email.logs.index');
+            Route::get('/email/logs/{id}', [EmailCenterController::class, 'logsShow'])->whereNumber('id')->name('email.logs.show');
+            Route::get('/email/verify-config', [EmailCenterController::class, 'verifyConfig'])->name('email.verify-config');
+            Route::post('/email/test-send', [EmailCenterController::class, 'testSend'])->middleware('throttle:email-send')->name('email.test-send');
+            Route::post('/email/send', [EmailCenterController::class, 'send'])->middleware('throttle:email-send')->name('email.send');
+            Route::post('/email/broadcast', [EmailCenterController::class, 'broadcast'])->middleware('throttle:email-send')->name('email.broadcast');
+        });
+        // Subscriptions (manage_subscriptions)
+        Route::middleware('permission:manage_subscriptions')->group(function () {
+            Route::get('/subscriptions', [AdminCommerceControlController::class, 'subscriptionsIndex'])->name('subscriptions.index');
+            Route::post('/subscriptions', [AdminCommerceControlController::class, 'subscriptionsStore'])->name('subscriptions.store');
+            Route::get('/subscriptions/{id}', [AdminCommerceControlController::class, 'subscriptionsShow'])->whereNumber('id')->name('subscriptions.show');
+            Route::post('/subscriptions/{id}/extend', [AdminCommerceControlController::class, 'subscriptionsExtend'])->whereNumber('id')->name('subscriptions.extend');
+            Route::post('/subscriptions/{id}/cancel', [AdminCommerceControlController::class, 'subscriptionsCancel'])->whereNumber('id')->name('subscriptions.cancel');
+            Route::post('/subscriptions/{id}/reactivate', [AdminCommerceControlController::class, 'subscriptionsReactivate'])->whereNumber('id')->name('subscriptions.reactivate');
+        });
+        // Results: view_results is read-only; invalidate/regrade are
+        // mutations and need manage_results (V-8).
+        Route::middleware('permission:view_results')->group(function () {
+            Route::get('/results', [AdminCommerceControlController::class, 'resultsIndex'])->name('results.index');
+            Route::get('/results/{id}', [AdminCommerceControlController::class, 'resultsShow'])->whereNumber('id')->name('results.show');
+        });
+        Route::middleware('permission:manage_results')->group(function () {
+            Route::post('/results/{id}/invalidate', [AdminCommerceControlController::class, 'resultsInvalidate'])->whereNumber('id')->name('results.invalidate');
+            Route::post('/results/{id}/regrade', [AdminCommerceControlController::class, 'resultsRegrade'])->whereNumber('id')->name('results.regrade');
+        });
+        Route::post('/payments/{id}/refund', [AdminCommerceControlController::class, 'refundPayment'])
+            ->whereNumber('id')->middleware('permission:approve_payments')->name('payments.refund');
+        // CSV exports: per-type permission enforced in controller.
+        Route::get('/exports/{type}', [AdminCommerceControlController::class, 'export'])
+            ->where('type', '[a-z-]+')->name('exports');
+        // Security center + ops health/cache/jobs (manage_security)
+        Route::middleware('permission:manage_security')->group(function () {
+            Route::get('/security/overview', [SecurityController::class, 'overview'])->name('security.overview');
+            Route::get('/security/events', [SecurityController::class, 'eventsIndex'])->name('security.events.index');
+            Route::get('/security/login-attempts', [SecurityController::class, 'loginAttemptsIndex'])->name('security.login-attempts.index');
+            Route::get('/security/ip-restrictions', [SecurityController::class, 'ipIndex'])->name('security.ip-restrictions.index');
+            Route::post('/security/ip-restrictions', [SecurityController::class, 'ipStore'])->name('security.ip-restrictions.store');
+            Route::put('/security/ip-restrictions/{id}', [SecurityController::class, 'ipUpdate'])->whereNumber('id')->name('security.ip-restrictions.update');
+            Route::patch('/security/ip-restrictions/{id}', [SecurityController::class, 'ipUpdate'])->whereNumber('id');
+            Route::delete('/security/ip-restrictions/{id}', [SecurityController::class, 'ipDestroy'])->whereNumber('id')->name('security.ip-restrictions.destroy');
+            Route::get('/security/hijack-reports', [SecurityController::class, 'hijackIndex'])->name('security.hijack-reports.index');
+            Route::get('/security/hijack-reports/{id}', [SecurityController::class, 'hijackShow'])->whereNumber('id')->name('security.hijack-reports.show');
+            Route::post('/security/hijack-reports/{id}/resolve', [SecurityController::class, 'hijackResolve'])->whereNumber('id')->name('security.hijack-reports.resolve');
+            Route::get('/security/sessions', [SecurityController::class, 'sessionsIndex'])->name('security.sessions.index');
+            Route::delete('/security/sessions/{fingerprint}', [SecurityController::class, 'sessionRevoke'])->name('security.sessions.destroy');
+            Route::post('/security/users/{id}/revoke-sessions', [SecurityController::class, 'revokeUserSessions'])->whereNumber('id')->name('security.users.revoke-sessions');
+            Route::post('/security/sessions/revoke-all', [SecurityController::class, 'revokeAllSessions'])->name('security.sessions.revoke-all');
+            Route::get('/security/client-errors', [SecurityController::class, 'clientErrorsIndex'])->name('security.client-errors.index');
+            Route::get('/ops/health', [OpsController::class, 'healthDetail'])->name('ops.health');
+            Route::get('/ops/cache', [OpsController::class, 'cacheStatus'])->name('ops.cache.status');
+            Route::post('/ops/cache/clear', [OpsController::class, 'cacheClear'])->name('ops.cache.clear');
+            Route::get('/ops/failed-jobs', [OpsController::class, 'failedJobsIndex'])->name('ops.failed-jobs.index');
+            Route::post('/ops/failed-jobs/{id}/retry', [OpsController::class, 'failedJobsRetry'])->where('id', '[A-Za-z0-9-]+')->name('ops.failed-jobs.retry');
+            Route::delete('/ops/failed-jobs/{id}', [OpsController::class, 'failedJobsForget'])->where('id', '[A-Za-z0-9-]+')->name('ops.failed-jobs.destroy');
+        });
+        // Backups (manage_backups)
+        Route::middleware('permission:manage_backups')->group(function () {
+            Route::get('/backups', [OpsController::class, 'backupsIndex'])->name('backups.index');
+            Route::post('/backups', [OpsController::class, 'backupsStore'])->name('backups.store');
+            Route::get('/backups/{id}', [OpsController::class, 'backupsShow'])->whereNumber('id')->name('backups.show');
+            Route::get('/backups/{id}/download', [OpsController::class, 'backupsDownload'])->whereNumber('id')->name('backups.download');
+        });
+        Route::post('/platform/reset', [OpsController::class, 'platformReset'])->name('platform.reset');
+        Route::get('/analytics/deep', [OpsController::class, 'analyticsDeep'])
+            ->middleware('permission:view_analytics')->name('analytics.deep');
+        // AI import + import history (import_questions)
+        Route::middleware('permission:import_questions')->group(function () {
+            Route::post('/questions/ai-import', [AiImportController::class, 'aiImport'])
+                ->middleware('throttle:ai-import')->name('questions.ai-import');
+            Route::get('/imports', [AiImportController::class, 'importsIndex'])->name('imports.index');
+            Route::get('/imports/{id}', [AiImportController::class, 'importsShow'])->whereNumber('id')->name('imports.show');
+            Route::post('/imports/{id}/approve', [AiImportController::class, 'importsApprove'])->whereNumber('id')->name('imports.approve');
+            Route::post('/imports/{id}/reject', [AiImportController::class, 'importsReject'])->whereNumber('id')->name('imports.reject');
+        });
+        // Users: create/bulk/force-logout/root admins/presets
+        Route::middleware('permission:manage_students')->group(function () {
+            Route::post('/users', [AdminOpsController::class, 'usersStore'])->name('users.store');
+            Route::post('/users/bulk-status', [AdminOpsController::class, 'usersBulkStatus'])->name('users.bulk-status');
+            Route::post('/users/{id}/force-logout', [AdminOpsController::class, 'userForceLogout'])->whereNumber('id')->name('users.force-logout');
+        });
+        Route::middleware('permission:manage_permissions')->group(function () {
+            Route::get('/permission-presets', [AdminOpsController::class, 'permissionPresets'])->name('permission-presets.index');
+            Route::post('/users/{id}/permission-preset', [AdminOpsController::class, 'applyPermissionPreset'])->whereNumber('id')->name('users.permission-preset');
+        });
+        Route::get('/root/admins', [AdminOpsController::class, 'rootAdmins'])
+            ->middleware('permission:manage_admins')->name('root.admins');
+        // Vouchers batch/redemptions
+        Route::middleware('permission:manage_vouchers')->group(function () {
+            Route::post('/vouchers/batch', [CommerceController::class, 'adminBatchVouchers'])->name('vouchers.batch');
+            Route::get('/vouchers/{id}/redemptions', [CommerceController::class, 'adminVoucherRedemptions'])->whereNumber('id')->name('vouchers.redemptions');
+        });
+        // Support canned replies + internal note
+        Route::middleware('permission:manage_support')->group(function () {
+            Route::get('/support/canned-replies', [AdminOpsController::class, 'cannedRepliesIndex'])->name('support.canned-replies.index');
+            Route::post('/support/canned-replies', [AdminOpsController::class, 'cannedRepliesStore'])->name('support.canned-replies.store');
+            Route::put('/support/canned-replies/{id}', [AdminOpsController::class, 'cannedRepliesUpdate'])->whereNumber('id')->name('support.canned-replies.update');
+            Route::patch('/support/canned-replies/{id}', [AdminOpsController::class, 'cannedRepliesUpdate'])->whereNumber('id');
+            Route::delete('/support/canned-replies/{id}', [AdminOpsController::class, 'cannedRepliesDestroy'])->whereNumber('id')->name('support.canned-replies.destroy');
+            Route::put('/support/conversations/{id}/internal-note', [AdminOpsController::class, 'supportInternalNote'])->whereNumber('id')->name('support.conversations.internal-note');
+        });
+        // Taxonomy reorder + question bulk
+        Route::post('/tracks/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_tracks')->name('tracks.reorder');
+        Route::post('/levels/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_levels')->name('levels.reorder');
+        Route::post('/subjects/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_subjects')->name('subjects.reorder');
+        Route::post('/chapters/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_chapters')->name('chapters.reorder');
+        Route::post('/questions/bulk-status', [AdminQuestionController::class, 'bulkStatus'])
+            ->middleware('permission:manage_questions')->name('questions.bulk-status');
+    });
+});
+
+// Public policy by kind (after authenticated /policies/status above).
+Route::get('/policies/{kind}', [SiteController::class, 'policyShow'])
+    ->where('kind', '[a-z-]+')->name('policies.show');

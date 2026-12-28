@@ -37,6 +37,13 @@ class SupportController extends Controller
         ]);
 
         $body = $validated['body'] ?? $validated['message'] ?? null;
+        $open = SupportConversation::query()->where('user_id', $request->user()->id)
+            ->whereIn('status', ['open', 'pending'])->count();
+        if ($open >= 5 && ! $this->canManage($request->user())) {
+            throw new ApiException('too_many_open_conversations', 422,
+                'You already have 5 open conversations. Please continue one of those.',
+                'আপনার ইতিমধ্যে ৫টি খোলা কথোপকথন আছে। সেগুলোর একটিতে চালিয়ে যান।');
+        }
         $attachment = $this->ownAttachment($request, $validated['attachment_id'] ?? null);
 
         $firstMessage = null;
@@ -55,6 +62,13 @@ class SupportController extends Controller
                     'body' => $body !== null ? trim($body) : '',
                     'attachment_id' => $attachment?->id,
                 ]);
+                if ($attachment !== null && ! Attachment::claim(
+                    (int) $attachment->id, (int) $request->user()->id, 'support',
+                    'support_message:'.$firstMessage->id)) {
+                    throw ValidationException::withMessages([
+                        'attachment_id' => 'This attachment was already used.',
+                    ]);
+                }
             }
 
             return $conversation;
@@ -103,6 +117,9 @@ class SupportController extends Controller
     public function showConversation(Request $request, int $id): JsonResponse
     {
         $conversation = $this->accessibleConversation($request, $id);
+        SupportMessage::query()->where('conversation_id', $conversation->id)
+            ->where('sender_id', '!=', $request->user()->id)->whereNull('read_at')
+            ->update(['read_at' => now()]);
 
         $messages = SupportMessage::query()
             ->where('conversation_id', $conversation->id)
@@ -135,7 +152,7 @@ class SupportController extends Controller
         $user = $request->user();
         $isManager = $this->canManage($user) && (int) $conversation->user_id !== (int) $user->id;
 
-        if ($conversation->status === 'closed' && ! $isManager) {
+        if ($conversation->status === 'closed') {
             throw new ApiException(
                 'conversation_closed',
                 422,
@@ -149,6 +166,11 @@ class SupportController extends Controller
         $message = DB::transaction(function () use ($conversation, $user, $body, $attachment, $isManager): SupportMessage {
             /** @var SupportConversation $locked */
             $locked = SupportConversation::query()->lockForUpdate()->findOrFail($conversation->id);
+            if ($locked->status === 'closed') {
+                throw new ApiException('conversation_closed', 422,
+                    'This conversation is closed. Please start a new one.',
+                    'এই কথোপকথন বন্ধ হয়ে গেছে। অনুগ্রহ করে নতুন একটি শুরু করুন।');
+            }
 
             $message = SupportMessage::create([
                 'conversation_id' => $locked->id,
@@ -157,6 +179,13 @@ class SupportController extends Controller
                 'attachment_id' => $attachment?->id,
             ]);
 
+            if ($attachment !== null && ! Attachment::claim(
+                (int) $attachment->id, (int) $user->id, 'support',
+                'support_message:'.$message->id)) {
+                throw ValidationException::withMessages([
+                    'attachment_id' => 'This attachment was already used.',
+                ]);
+            }
             $locked->forceFill([
                 'last_message_at' => now(),
                 // Student reply reopens; staff reply marks pending on student.
@@ -169,6 +198,9 @@ class SupportController extends Controller
             return $message;
         });
 
+        if ($isManager) {
+            \App\Support\AuditLogger::log($request, 'support.staff_reply', SupportConversation::class, $conversation->id, []);
+        }
         // Persist-first fan-out; failure only logs (polling recovers).
         $this->chat->messageCreated($conversation, $message, $isManager ? 'staff' : 'student');
 
@@ -221,6 +253,10 @@ class SupportController extends Controller
         ]);
 
         $conversation = $this->accessibleConversation($request, (int) $validated['conversation_id']);
+        if ($conversation->status === 'closed') {
+            throw new ApiException('conversation_closed', 422,
+                'This conversation is closed.', 'এই কথোপকথন বন্ধ হয়ে গেছে।');
+        }
 
         $secret = config('services.chat.token_secret') ?: config('services.chat.relay_secret') ?: env('CHAT_TOKEN_SECRET') ?: env('CHAT_RELAY_SECRET');
         if (! is_string($secret) || trim($secret) === '') {
@@ -237,14 +273,14 @@ class SupportController extends Controller
 
         $user = $request->user();
         $now = time();
-        $exp = $now + 600; // relay caps token TTL at 15 minutes
+        $exp = $now + 300; // short-lived; relay must enforce single-use jti
         // Claims must match cloudflare/src/token.ts exactly:
         // v1.<base64url(claims)>.<base64url(HMAC over "v1.<claims>")>
         $payload = [
             'typ' => 'support-chat',
             'sub' => (string) $user->id,
             'cid' => (string) $conversation->id,
-            'role' => $this->canManage($user) ? 'staff' : 'student',
+            'role' => ($this->canManage($user) && (int) $conversation->user_id !== (int) $user->id) ? 'staff' : 'student',
             'iat' => $now,
             'exp' => $exp,
             'jti' => bin2hex(random_bytes(16)),
@@ -259,9 +295,15 @@ class SupportController extends Controller
         if (is_string($relayUrl) && trim($relayUrl) !== '') {
             $base = rtrim(trim($relayUrl), '/');
             $base = preg_replace('#^https://#', 'wss://', $base);
-            $base = preg_replace('#^http://#', 'ws://', $base);
+            if (app()->environment('local', 'testing')) {
+                $base = preg_replace('#^http://#', 'ws://', $base);
+            } elseif (str_starts_with($base, 'http://') || str_starts_with($base, 'ws://')) {
+                $base = preg_replace('#^(http|ws)://#', 'wss://', $base);
+            }
             $websocketUrl = $base.'/chat/'.$conversation->id;
         }
+
+        \App\Support\AuditLogger::log($request, 'support.chat_token_issued', SupportConversation::class, $conversation->id, []);
 
         return response()->json([
             'token' => $token,
@@ -303,6 +345,9 @@ class SupportController extends Controller
 
         $attachment = Attachment::query()
             ->where('user_id', $request->user()->id)
+            ->where('purpose', 'support')
+            ->where('status', 'verified')
+            ->whereNull('used_at')
             ->find($attachmentId);
 
         if ($attachment === null) {
@@ -323,6 +368,8 @@ class SupportController extends Controller
             'subject' => $conversation->subject,
             'status' => $conversation->status,
             'assigned_to' => $conversation->assigned_to !== null ? (int) $conversation->assigned_to : null,
+            'unread_count' => SupportMessage::query()->where('conversation_id', $conversation->id)
+                ->where('sender_id', '!=', $viewer->id)->whereNull('read_at')->count(),
             'last_message_at' => $conversation->last_message_at?->toIso8601String(),
             'created_at' => $conversation->created_at?->toIso8601String(),
             'updated_at' => $conversation->updated_at?->toIso8601String(),
@@ -349,8 +396,24 @@ class SupportController extends Controller
             'sender_id' => (int) $message->sender_id,
             'body' => $message->body,
             'attachment_id' => $message->attachment_id !== null ? (int) $message->attachment_id : null,
+            'attachment_url' => $this->signedAttachmentUrl($message),
+            'read_at' => $message->read_at?->toIso8601String(),
             'created_at' => $message->created_at?->toIso8601String(),
         ];
+    }
+
+    private function signedAttachmentUrl(SupportMessage $message): ?string
+    {
+        if ($message->attachment_id === null) {
+            return null;
+        }
+        $attachment = Attachment::query()->find($message->attachment_id);
+        $signer = \App\Services\R2Signer::fromEnv();
+        if ($attachment === null || $signer === null) {
+            return null;
+        }
+
+        return $signer->presignGet($attachment->r2_key, 300);
     }
 
     private static function base64UrlEncode(string $value): string

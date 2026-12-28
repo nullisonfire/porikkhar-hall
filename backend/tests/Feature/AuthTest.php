@@ -32,8 +32,20 @@ class AuthTest extends TestCase
         $this->assertErrorEnvelope($this->getJson('/api/auth/me'), 401, 'unauthenticated');
     }
 
+    public function test_unauthenticated_api_request_without_json_accept_header_returns_401_json(): void
+    {
+        // Plain browser/curl request: no Accept: application/json. The api/*
+        // surface must still answer the JSON error envelope with 401, never
+        // a redirect to a (nonexistent) web login route or a 500.
+        $response = $this->get('/api/auth/me', ['Accept' => 'text/html']);
+
+        $this->assertErrorEnvelope($response, 401, 'unauthenticated');
+        $response->assertHeader('Content-Type', 'application/json');
+    }
+
     public function test_register_me_logout_flow(): void
     {
+        // Verification-first (S-08): generic 201, no session, no user.
         $response = $this->postJson('/api/auth/register', [
             'name' => 'Test Student',
             'email' => 'Student@Example.com',
@@ -42,10 +54,31 @@ class AuthTest extends TestCase
         ]);
 
         $response->assertCreated()
-            ->assertJsonPath('user.email', 'student@example.com')
-            ->assertJsonPath('user.role', 'student')
-            ->assertJsonPath('user.status', 'active');
+            ->assertJsonPath('status', 'ok')
+            ->assertJsonPath('verification_required', true)
+            ->assertJsonMissingPath('user');
         $this->assertNoKeysRecursive($response->json(), ['password', 'remember_token']);
+        $this->assertErrorEnvelope($this->getJson('/api/auth/me'), 401, 'unauthenticated');
+
+        // Login is blocked until the email is verified.
+        $this->assertErrorEnvelope($this->postJson('/api/auth/login', [
+            'email' => 'student@example.com', 'password' => 'password1234',
+        ]), 403, 'email_not_verified');
+
+        // Verify via the mailed token, then login works.
+        $log = DB::table('email_logs')->where('to_email', 'student@example.com')
+            ->where('template_key', 'email_verification')->first();
+        $this->assertNotNull($log);
+        preg_match('/token=([A-Za-z0-9]+)/', (string) $log->body, $m);
+        $this->assertNotEmpty($m[1] ?? null);
+        $this->postJson('/api/auth/email/verify', [
+            'email' => 'student@example.com', 'token' => $m[1],
+        ])->assertOk();
+
+        $this->postJson('/api/auth/login', [
+            'email' => 'student@example.com', 'password' => 'password1234',
+        ])->assertOk()->assertJsonPath('user.email', 'student@example.com')
+            ->assertJsonPath('user.role', 'student');
 
         $this->getJson('/api/auth/me')
             ->assertOk()

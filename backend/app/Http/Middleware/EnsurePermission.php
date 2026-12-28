@@ -9,13 +9,15 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * RBAC gate, used as `permission:<key>` (e.g. permission:manage_questions).
+ * Multiple keys (`permission:manage_students,manage_admins`) are any-of.
  * Guests get 401, root bypasses, everyone else needs an explicit grant via
  * User::hasPermission($key).
  */
 class EnsurePermission
 {
-    public function handle(Request $request, Closure $next, string $permission): Response
+    public function handle(Request $request, Closure $next, string ...$permissions): Response
     {
+        $permission = implode(',', $permissions);
         $user = $request->user();
 
         if ($user === null) {
@@ -31,9 +33,11 @@ class EnsurePermission
             return $next($request);
         }
 
-        $allowed = method_exists($user, 'hasPermission') && (bool) $user->hasPermission($permission);
+        $allowed = method_exists($user, 'hasPermission')
+            && collect($permissions)->contains(fn ($key) => (bool) $user->hasPermission($key));
 
         if (! $allowed) {
+            \App\Support\SecurityRecorder::event($request, 'permission_denied', 'warning', (int) $user->id, ['permission' => $permission, 'path' => $request->path()]);
             throw new ApiException(
                 'forbidden',
                 403,

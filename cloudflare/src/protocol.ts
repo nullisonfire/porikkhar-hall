@@ -218,3 +218,37 @@ export function checkRateLimit(
     state: { windowStartMs: state.windowStartMs, count: state.count + 1 },
   };
 }
+
+/**
+ * Connection caps per room (one Durable Object per conversation, plus the
+ * staff inbox). A conversation room only ever needs the student plus a few
+ * staff tabs; the inbox aggregates all staff. Caps bound fan-out cost and
+ * stop one leaked/looping client from holding unbounded sockets. Excess
+ * connects are rejected before upgrade with 429 too_many_connections; the
+ * client falls back to polling and retries later with a fresh token.
+ */
+export const CONNECTION_CAPS = {
+  /** Sockets per conversation room. */
+  conversationTotal: 20,
+  /** Sockets in the shared staff inbox room. */
+  inboxTotal: 100,
+  /** Sockets one user may hold in a single room (tabs/devices). */
+  perUser: 5,
+} as const;
+
+export function checkConnectionCaps(input: {
+  /** Sockets currently connected to the room. */
+  total: number;
+  /** Sockets currently connected for this user in the room. */
+  perUser: number;
+  isInbox: boolean;
+}): { allowed: boolean; reason?: "room_full" | "user_limit" } {
+  const totalCap = input.isInbox
+    ? CONNECTION_CAPS.inboxTotal
+    : CONNECTION_CAPS.conversationTotal;
+  if (input.total >= totalCap) return { allowed: false, reason: "room_full" };
+  if (input.perUser >= CONNECTION_CAPS.perUser) {
+    return { allowed: false, reason: "user_limit" };
+  }
+  return { allowed: true };
+}

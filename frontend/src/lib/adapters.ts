@@ -59,6 +59,14 @@ const STATUS_KEYS: Record<string, MessageKey> = {
   true_false: 'status.true_false', numeric: 'status.numeric',
   access: 'status.access', discount: 'status.discount',
   percent: 'status.percent', fixed: 'status.fixed',
+  pending_review: 'status.pending_review', committed: 'status.committed',
+  invalidated: 'status.invalidated', refunded: 'status.refunded',
+  queued: 'status.queued', sent: 'status.sent', failed: 'status.failed',
+  new: 'status.new', read: 'status.read', replied: 'status.replied',
+  spam: 'status.spam', reviewing: 'status.reviewing', dismissed: 'status.dismissed',
+  info: 'status.info', warning: 'status.warning', critical: 'status.critical',
+  terms: 'status.terms', privacy: 'status.privacy', refund: 'status.refund',
+  json: 'status.json', ai: 'status.ai', reviewed: 'status.reviewed',
 };
 
 /** Status/role/mode value -> i18n key, or null for unknown (show raw value,

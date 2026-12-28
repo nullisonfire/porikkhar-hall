@@ -3,7 +3,9 @@
 #
 # Boots the Laravel backend against a THROWAWAY sqlite database (seeded,
 # including a root user from SEED_ROOT_* below), then drives the real HTTP
-# API with curl: health -> csrf-cookie -> register -> logout -> login ->
+# API with curl: health -> csrf-cookie -> register (generic, S-08) ->
+# duplicate register (identical) -> unverified login 403 -> public resend
+# -> verify (token read from the temp DB email_logs) -> login ->
 # catalog -> create attempt -> autosave -> submit -> graded result ->
 # support conversation + message + since_id poll -> admin (seed root)
 # login -> create question/payment-account/voucher/scheduled exam ->
@@ -39,7 +41,7 @@ export APP_ENV=local APP_DEBUG=false
 export APP_KEY="base64:$("${PHP}" -r 'echo base64_encode(random_bytes(32));')"
 export APP_URL="http://127.0.0.1:${PORT}"
 export DB_CONNECTION=sqlite DB_DATABASE="${TMP}/smoke.sqlite"
-export SESSION_DRIVER=file CACHE_STORE=array QUEUE_CONNECTION=sync MAIL_MAILER=log
+export SESSION_DRIVER=database CACHE_STORE=array QUEUE_CONNECTION=sync MAIL_MAILER=log
 export SEED_ROOT_NAME="Smoke Root" SEED_ROOT_EMAIL="root@smoke.test"
 export SEED_ROOT_PASSWORD="smoke-root-password-1"
 touch "${DB_DATABASE}"
@@ -96,14 +98,68 @@ echo "== health =="
 curl -fsS "${BASE}/health" -o "${TMP}/health.json"
 [ "$(json_get "${TMP}/health.json" "d['status']")" = "ok" ] && echo "ok: health"
 
-echo "== csrf + register =="
+echo "== csrf + register (verification-first, S-08) =="
 csrf
 post /auth/register '{"name":"Smoke Student","email":"student@smoke.test","password":"smoke-password-1","password_confirmation":"smoke-password-1"}' "${TMP}/register.json"
-echo "ok: registered $(json_get "${TMP}/register.json" "d['user']['email']")"
-
-echo "== logout + login =="
+# Generic 201: verification_required, and NO user/session for new or dup.
+[ "$(json_get "${TMP}/register.json" "d['verification_required']")" = "True" ] \
+  || { echo "FAIL: register missing verification_required" >&2; cat "${TMP}/register.json" >&2; exit 1; }
+[ "$(json_get "${TMP}/register.json" "'user' in d")" = "False" ] \
+  || { echo "FAIL: register leaked a user object" >&2; exit 1; }
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -b "${JAR}" -H 'Accept: application/json' "${BASE}/auth/me")"
+[ "${CODE}" = "401" ] || { echo "FAIL: register created a session (/auth/me=${CODE})" >&2; exit 1; }
+# Duplicate email: byte-identical generic response, nothing revealed.
 csrf
-post /auth/logout '{}' "${TMP}/logout.json"
+post /auth/register '{"name":"Smoke Student","email":"student@smoke.test","password":"smoke-password-1","password_confirmation":"smoke-password-1"}' "${TMP}/register-dup.json"
+cmp -s "${TMP}/register.json" "${TMP}/register-dup.json" \
+  || { echo "FAIL: duplicate register response differs" >&2; cat "${TMP}/register-dup.json" >&2; exit 1; }
+echo "ok: register generic 201 (new == duplicate), no session"
+
+echo "== unverified login blocked, public resend, verify, login =="
+csrf
+CODE="$(curl -s -o "${TMP}/login-unverified.json" -w '%{http_code}' -b "${JAR}" -c "${JAR}" -X POST "${BASE}/auth/login" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' -H "X-CSRF-TOKEN: ${CSRF}" \
+  -d '{"email":"student@smoke.test","password":"smoke-password-1"}')"
+[ "${CODE}" = "403" ] || { echo "FAIL: unverified login expected 403 got ${CODE}" >&2; cat "${TMP}/login-unverified.json" >&2; exit 1; }
+grep -q 'email_not_verified' "${TMP}/login-unverified.json" \
+  || { echo "FAIL: unverified login missing email_not_verified code" >&2; cat "${TMP}/login-unverified.json" >&2; exit 1; }
+csrf
+post /auth/email/resend '{"email":"student@smoke.test"}' "${TMP}/resend.json"
+[ "$(json_get "${TMP}/resend.json" "d['status']")" = "ok" ] || { echo "FAIL: resend" >&2; exit 1; }
+# The plain token exists only in the mailed link; the DB stores its hash
+# in email_verification_tokens. With MAIL_MAILER=log + sync queue the
+# rendered mail is persisted in the temp DB's email_logs, so read the
+# latest verification mail from there (link form, or bare-token fallback
+# when no frontend URL is configured). Latest row wins: a resend after
+# the 60s fresh-token guard replaces the token, inside it the original
+# mail is still the latest.
+VERIFY_TOKEN="$(python3 - "${DB_DATABASE}" <<'PYEOF'
+import re, sqlite3, sys, urllib.parse
+con = sqlite3.connect(sys.argv[1])
+row = con.execute(
+    "SELECT body FROM email_logs WHERE to_email = ? "
+    "AND template_key = 'email_verification' ORDER BY id DESC LIMIT 1",
+    ("student@smoke.test",),
+).fetchone()
+if not row:
+    sys.exit("no email_verification mail in email_logs")
+body = row[0] or ""
+m = re.search(r"[#?&]token=([A-Za-z0-9%._~-]+)", body)
+if m:
+    print(urllib.parse.unquote(m.group(1)))
+    raise SystemExit
+m = re.search(r"\b[A-Za-z0-9]{64}\b", body)
+if m:
+    print(m.group(0))
+    raise SystemExit
+sys.exit("verification token not found in mail body")
+PYEOF
+)" || { echo "FAIL: could not extract verification token from temp DB" >&2; exit 1; }
+[ -n "${VERIFY_TOKEN}" ] || { echo "FAIL: empty verification token" >&2; exit 1; }
+csrf
+post /auth/email/verify "{\"email\":\"student@smoke.test\",\"token\":\"${VERIFY_TOKEN}\"}" "${TMP}/verify.json"
+[ "$(json_get "${TMP}/verify.json" "d['status']")" = "ok" ] || { echo "FAIL: verify" >&2; cat "${TMP}/verify.json" >&2; exit 1; }
+echo "ok: unverified 403 email_not_verified, resend generic, email verified"
 csrf
 post /auth/login '{"email":"student@smoke.test","password":"smoke-password-1"}' "${TMP}/login.json"
 curl -fsS -b "${JAR}" "${BASE}/auth/me" -o "${TMP}/me.json"
@@ -232,5 +288,59 @@ post "/exams/attempts/${SCHED_ATTEMPT_ID}/submit" "{\"idempotency_key\":\"smoke-
 curl -fsS -b "${JAR}" "${BASE}/exams/${EXAM_ID}/leaderboard?per_page=50" -o "${TMP}/leaderboard.json"
 [ "$(json_get "${TMP}/leaderboard.json" "len(d['data'])")" -ge 1 ] || { echo "FAIL: empty leaderboard" >&2; exit 1; }
 echo "ok: leaderboard has $(json_get "${TMP}/leaderboard.json" "d['data'][0]['display_name']") at rank 1"
+
+echo "== slice D control plane =="
+curl -fsS "${BASE}/site" -o "${TMP}/site.json"
+[ "$(json_get "${TMP}/site.json" "d['site']['name_en']")" = "Porikkhar Hall" ] || { echo "FAIL: /site branding" >&2; exit 1; }
+curl -fsS "${BASE}/feature-flags" -o "${TMP}/flags.json"
+[ "$(json_get "${TMP}/flags.json" "d['flags']['registration']")" = "True" ] || { echo "FAIL: flags" >&2; exit 1; }
+curl -fsS "${BASE}/policies/terms" -o "${TMP}/policy.json"
+csrf
+post /contact '{"name":"Smoke Visitor","email":"visitor@smoke.test","subject":"Smoke contact","body":"Hello from the smoke test."}' "${TMP}/contact.json"
+curl -fsS -b "${JAR}" "${BASE}/dashboard" -o "${TMP}/dashboard.json"
+curl -fsS -b "${JAR}" "${BASE}/wrong-questions" -o "${TMP}/wrong.json"
+curl -fsS -b "${JAR}" "${BASE}/question-bank" -o "${TMP}/bank.json"
+assert_no_answers "${TMP}/bank.json" "question bank"
+curl -fsS -b "${JAR}" "${BASE}/security/overview" -o "${TMP}/security.json"
+csrf_admin
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/contact-messages" -o "${TMP}/inbox.json"
+[ "$(json_get "${TMP}/inbox.json" "len(d['data'])")" -ge 1 ] || { echo "FAIL: contact inbox empty" >&2; exit 1; }
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/subscriptions" -o "${TMP}/admin-subs.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/security/overview" -o "${TMP}/admin-security.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/ops/health" -o "${TMP}/ops-health.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/exports/users" -o "${TMP}/users.csv"
+head -1 "${TMP}/users.csv" | grep -qi "email" || { echo "FAIL: users CSV header" >&2; exit 1; }
+post_admin "/admin/email/test-send" '{"to":"root@smoke.test"}' "${TMP}/email-test.json"
+# Upgrade endpoints + authz/header invariants (ops audit §13/§14 proofs).
+curl -fsS "${BASE}/public/settings" -o "${TMP}/public-settings.json"
+curl -fsS "${BASE}/content-blocks" -o "${TMP}/content-blocks.json"
+curl -fsS "${BASE}/catalog/announcements" -o "${TMP}/announcements.json"
+curl -fsS -b "${JAR}" "${BASE}/auth/sessions" -o "${TMP}/sessions.json"
+curl -fsS -b "${JAR}" "${BASE}/announcements" -o "${TMP}/my-announcements.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/permissions" -o "${TMP}/permissions.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/ops/cache" -o "${TMP}/ops-cache.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/backups" -o "${TMP}/backups.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/analytics/deep" -o "${TMP}/analytics-deep.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/email/templates" -o "${TMP}/email-templates.json"
+curl -fsS -b "${ADMIN_JAR}" "${BASE}/admin/maintenance" -o "${TMP}/maintenance.json"
+CODE="$(curl -s -o "${TMP}/unauth.json" -w '%{http_code}' -H 'Accept: application/json' "${BASE}/auth/me")"
+[ "${CODE}" = "401" ] || { echo "FAIL: unauthenticated /auth/me expected 401 got ${CODE}" >&2; exit 1; }
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: application/json' -b "${JAR}" "${BASE}/admin/ops/health")"
+[ "${CODE}" = "403" ] || { echo "FAIL: student on admin ops expected 403 got ${CODE}" >&2; exit 1; }
+curl -fsS -D "${TMP}/health-headers.txt" -o /dev/null "${BASE}/health"
+grep -qi '^X-Content-Type-Options: nosniff' "${TMP}/health-headers.txt" \
+  || { echo "FAIL: missing nosniff header" >&2; cat "${TMP}/health-headers.txt" >&2; exit 1; }
+grep -qi '^X-Frame-Options:' "${TMP}/health-headers.txt" \
+  || { echo "FAIL: missing X-Frame-Options header" >&2; exit 1; }
+echo "ok: upgrade endpoints, 401/403 authz, security headers"
+# Maintenance on: student blocked (503), admin bypasses; then off again.
+csrf_admin
+curl -fsS -b "${ADMIN_JAR}" -c "${ADMIN_JAR}" -H "X-CSRF-TOKEN: ${CSRF_ADMIN}" -H 'Content-Type: application/json' -H 'Accept: application/json' -X PUT "${BASE}/admin/maintenance" -d '{"enabled":true,"message_en":"Smoke maintenance","message_bn":"maintenance"}' -o "${TMP}/maint-on.json"
+CODE="$(curl -s -o "${TMP}/maint-blocked.json" -w '%{http_code}' -b "${JAR}" "${BASE}/dashboard")"
+[ "${CODE}" = "503" ] || { echo "FAIL: maintenance gate expected 503 got ${CODE}" >&2; exit 1; }
+csrf_admin
+curl -fsS -b "${ADMIN_JAR}" -c "${ADMIN_JAR}" -H "X-CSRF-TOKEN: ${CSRF_ADMIN}" -H 'Content-Type: application/json' -H 'Accept: application/json' -X PUT "${BASE}/admin/maintenance" -d '{"enabled":false}' -o "${TMP}/maint-off.json"
+curl -fsS -b "${JAR}" "${BASE}/dashboard" -o "${TMP}/dashboard2.json"
+echo "ok: slice D endpoints + maintenance gate"
 
 echo "SMOKE OK"

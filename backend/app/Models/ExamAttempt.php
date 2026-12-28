@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class ExamAttempt extends Model
 {
-    protected $fillable = ['user_id', 'exam_id', 'mode', 'status', 'started_at', 'deadline_at', 'submitted_at', 'score', 'max_score', 'correct_count', 'wrong_count', 'skipped_count', 'idempotency_key', 'config_snapshot', 'current_index'];
+    protected $fillable = ['user_id', 'exam_id', 'mode', 'status', 'started_at', 'deadline_at', 'submitted_at', 'score', 'max_score', 'correct_count', 'wrong_count', 'skipped_count', 'idempotency_key', 'config_snapshot', 'current_index', 'invalidated_by', 'invalidated_at', 'invalidation_reason', 'negative_marking'];
 
     protected function casts(): array
     {
@@ -24,6 +24,8 @@ class ExamAttempt extends Model
             'skipped_count' => 'integer',
             'config_snapshot' => 'array',
             'current_index' => 'integer',
+            'invalidated_at' => 'datetime',
+            'negative_marking' => 'boolean',
         ];
     }
 

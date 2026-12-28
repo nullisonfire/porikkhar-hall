@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class SubscriptionPlan extends Model
 {
-    protected $fillable = ['name_en', 'name_bn', 'slug', 'price', 'duration_days', 'level_id', 'is_active', 'sort_order'];
+    protected $fillable = ['name_en', 'name_bn', 'slug', 'price', 'duration_days', 'level_id', 'is_active', 'sort_order', 'promo_price', 'description_en', 'description_bn', 'created_by', 'updated_by'];
 
     protected function casts(): array
     {
@@ -24,6 +24,18 @@ class SubscriptionPlan extends Model
     public function level(): BelongsTo
     {
         return $this->belongsTo(Level::class);
+    }
+
+    /** Last editor (W-2); economics editors live in plan_economics_editors. */
+    public function lastEditor(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    /** Everyone who changed price/promo/duration/level — barred from ordering it. */
+    public function economicsEditors(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(User::class, 'plan_economics_editors', 'plan_id', 'user_id')->withTimestamps();
     }
 
     public function subscriptions(): HasMany

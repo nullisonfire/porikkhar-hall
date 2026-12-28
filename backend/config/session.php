@@ -34,6 +34,10 @@ return [
 
     'lifetime' => (int) env('SESSION_LIFETIME', 120),
 
+    // Absolute cap from login, regardless of activity (S-26).
+    'absolute_lifetime' => (int) env('SESSION_ABSOLUTE_LIFETIME', 720),
+    'admin_absolute_lifetime' => (int) env('SESSION_ADMIN_ABSOLUTE_LIFETIME', 480),
+
     'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
 
     /*

@@ -152,3 +152,10 @@ test("internal signature rejects tampered body, stale timestamp, bad secret", as
     false,
   );
 });
+
+test("malformed jti is rejected (single-use enforcement needs a real id)", async () => {
+  for (const jti of ["", "short", "has space in it", "x".repeat(129), 42]) {
+    const token = await signChatToken(claims({ jti }), SECRET);
+    await expectTokenError(verifyChatToken(token, SECRET, NOW), "bad_claims");
+  }
+});

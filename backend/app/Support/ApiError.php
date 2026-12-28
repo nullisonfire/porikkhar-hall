@@ -32,7 +32,19 @@ class ApiError
             'request_id' => self::requestId($request),
         ], $extra);
 
-        return response()->json(['error' => $error], $status);
+        $response = response()->json(['error' => $error], $status);
+        $response->headers->set('X-Content-Type-Options', 'nosniff');
+        $response->headers->set('X-Frame-Options', 'DENY');
+        $response->headers->set('Referrer-Policy', 'strict-origin-when-cross-origin');
+        $response->headers->set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+        $response->headers->set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+        $response->headers->set('Cache-Control', 'no-store, private');
+        $response->headers->set('X-Request-Id', $error['request_id']);
+        if ($request !== null && $request->isSecure()) {
+            $response->headers->set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        }
+
+        return $response;
     }
 
     public static function fromException(ApiException $e, ?Request $request = null): JsonResponse

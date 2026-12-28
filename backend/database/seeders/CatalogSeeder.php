@@ -74,7 +74,7 @@ class CatalogSeeder extends Seeder
         $chapters = [];
         $trackOrder = 0;
         foreach ($catalog as $trackSlug => [$trackEn, $trackBn, $levels]) {
-            $track = Track::query()->updateOrCreate(
+            $track = Track::query()->firstOrCreate(
                 ['slug' => $trackSlug],
                 ['name_en' => $trackEn, 'name_bn' => $trackBn,
                  'sort_order' => $trackOrder++, 'is_active' => true]
@@ -82,7 +82,7 @@ class CatalogSeeder extends Seeder
 
             $levelOrder = 0;
             foreach ($levels as $levelSlug => [$levelEn, $levelBn, $isFree, $subjects]) {
-                $level = Level::query()->updateOrCreate(
+                $level = Level::query()->firstOrCreate(
                     ['track_id' => $track->id, 'slug' => $levelSlug],
                     ['name_en' => $levelEn, 'name_bn' => $levelBn,
                      'sort_order' => $levelOrder++, 'is_free' => $isFree, 'is_active' => true]
@@ -90,7 +90,7 @@ class CatalogSeeder extends Seeder
 
                 $subjectOrder = 0;
                 foreach ($subjects as $subjectSlug => [$subjectEn, $subjectBn, $chapterRows]) {
-                    $subject = Subject::query()->updateOrCreate(
+                    $subject = Subject::query()->firstOrCreate(
                         ['level_id' => $level->id, 'slug' => $subjectSlug],
                         ['name_en' => $subjectEn, 'name_bn' => $subjectBn,
                          'sort_order' => $subjectOrder++, 'is_active' => true]
@@ -98,7 +98,7 @@ class CatalogSeeder extends Seeder
 
                     $chapterOrder = 0;
                     foreach ($chapterRows as $chapterSlug => [$chapterEn, $chapterBn]) {
-                        $chapters["{$subjectSlug}/{$chapterSlug}"] = Chapter::query()->updateOrCreate(
+                        $chapters["{$subjectSlug}/{$chapterSlug}"] = Chapter::query()->firstOrCreate(
                             ['subject_id' => $subject->id, 'slug' => $chapterSlug],
                             ['name_en' => $chapterEn, 'name_bn' => $chapterBn,
                              'sort_order' => $chapterOrder++, 'is_active' => true]
@@ -172,7 +172,7 @@ class CatalogSeeder extends Seeder
                                  $expEn, $expBn, $options, $numericAnswer]) {
             $chapter = $chapters[$chapterKey];
 
-            $question = Question::query()->updateOrCreate(
+            $question = Question::query()->firstOrCreate(
                 ['subject_id' => $chapter->subject_id, 'body_en' => $bodyEn],
                 [
                     'chapter_id' => $chapter->id,
@@ -190,7 +190,7 @@ class CatalogSeeder extends Seeder
             );
 
             foreach ($options as $i => [$optEn, $optBn, $isCorrect]) {
-                $question->options()->updateOrCreate(
+                $question->options()->firstOrCreate(
                     ['sort_order' => $i],
                     ['body_en' => $optEn, 'body_bn' => $optBn, 'is_correct' => $isCorrect]
                 );
@@ -208,7 +208,7 @@ class CatalogSeeder extends Seeder
         ];
 
         foreach ($plans as [$slug, $nameEn, $nameBn, $price, $days, $order]) {
-            SubscriptionPlan::query()->updateOrCreate(
+            SubscriptionPlan::query()->firstOrCreate(
                 ['slug' => $slug],
                 [
                     'name_en' => $nameEn,

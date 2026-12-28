@@ -107,7 +107,8 @@ class AdminTaxonomyController extends Controller
         $page = $query->paginate($perPage);
 
         return response()->json([
-            'data' => collect($page->items())->map(fn (Model $m) => $m->attributesToArray())->all(),
+            'data' => collect($page->items())->map(fn (Model $m) => array_merge(
+                $m->attributesToArray(), ['counts' => $this->counts($resource, (int) $m->getKey())]))->all(),
             'meta' => [
                 'current_page' => $page->currentPage(),
                 'per_page' => $page->perPage(),
@@ -135,7 +136,50 @@ class AdminTaxonomyController extends Controller
     {
         $model = $this->findOrFail($resource, $id);
 
-        return response()->json(['data' => $model->attributesToArray()]);
+        return response()->json(['data' => array_merge(
+            $model->attributesToArray(), ['counts' => $this->counts($resource, $id)])]);
+    }
+
+    /** POST /admin/{resource}/reorder {ids:[...]} */
+    public function reorder(Request $request): JsonResponse
+    {
+        $resource = basename($request->path());
+        // path is admin/{resource}/reorder
+        $parts = explode('/', trim($request->path(), '/'));
+        $resource = $parts[1] ?? '';
+        if (! isset($this->resources[$resource])) {
+            throw new \App\Exceptions\ApiException('not_found', 404, 'Not found.', 'পাওয়া যায়নি।');
+        }
+        $v = $request->validate(['ids' => ['required', 'array', 'min:1', 'max:500'], 'ids.*' => ['integer', 'min:1']]);
+        $modelClass = $this->resources[$resource]['model'];
+        \Illuminate\Support\Facades\DB::transaction(function () use ($modelClass, $v): void {
+            foreach (array_values($v['ids']) as $i => $id) {
+                $modelClass::query()->whereKey($id)->update(['sort_order' => $i + 1]);
+            }
+        });
+        AuditLogger::log($request, "{$resource}.reordered", $modelClass, null, ['count' => count($v['ids'])]);
+
+        return response()->json(['status' => 'ok', 'message_en' => 'Order saved.', 'message_bn' => 'ক্রম সংরক্ষিত হয়েছে।']);
+    }
+
+    /** @return array<string, int> */
+    private function counts(string $resource, int $id): array
+    {
+        $db = \Illuminate\Support\Facades\DB::class;
+        return match ($resource) {
+            'tracks' => ['levels' => $db::table('levels')->where('track_id', $id)->count()],
+            'levels' => [
+                'subjects' => $db::table('subjects')->where('level_id', $id)->count(),
+                'questions' => $db::table('questions')->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+                    ->where('subjects.level_id', $id)->count(),
+            ],
+            'subjects' => [
+                'chapters' => $db::table('chapters')->where('subject_id', $id)->count(),
+                'questions' => $db::table('questions')->where('subject_id', $id)->count(),
+            ],
+            'chapters' => ['questions' => $db::table('questions')->where('chapter_id', $id)->count()],
+            default => [],
+        };
     }
 
     private function update(Request $request, string $resource, int $id): JsonResponse
@@ -153,11 +197,22 @@ class AdminTaxonomyController extends Controller
     private function destroy(Request $request, string $resource, int $id): JsonResponse
     {
         $model = $this->findOrFail($resource, $id);
+        $counts = $this->counts($resource, $id);
+        $inUse = array_sum($counts) > 0;
+        if ($inUse) {
+            // Never cascade-delete content: deactivate instead.
+            $model->forceFill(['is_active' => false])->save();
+            AuditLogger::log($request, "{$resource}.deactivated", $model::class, $id, ['counts' => $counts]);
+
+            return response()->json(['status' => 'ok', 'archived' => true, 'deleted' => false,
+                'message_en' => 'In use, so it was deactivated instead of deleted.',
+                'message_bn' => 'ব্যবহৃত হওয়ায় মুছে না ফেলে নিষ্ক্রিয় করা হয়েছে।']);
+        }
         $model->delete();
 
         AuditLogger::log($request, "{$resource}.deleted", $model::class, $id);
 
-        return response()->json(['status' => 'ok', 'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।']);
+        return response()->json(['status' => 'ok', 'deleted' => true, 'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।']);
     }
 
     // ------------------------------------------------------------------

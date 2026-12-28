@@ -39,7 +39,7 @@ class R2Signer
             if ($parts === false || empty($parts['host'])) {
                 throw new InvalidArgumentException('Invalid R2 endpoint.');
             }
-            $this->scheme = $parts['scheme'] ?? 'https';
+            $this->scheme = 'https'; // never downgrade storage traffic
             $this->host = $parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '');
             $this->basePath = rtrim($parts['path'] ?? '', '/');
         } elseif ($accountId !== null && trim($accountId) !== '') {
@@ -90,13 +90,22 @@ class R2Signer
      *
      * @return array{url: string, headers: array<string, string>, expires_in: int}
      */
-    public function presignPut(string $key, string $contentType, int $expirySeconds = 600, ?DateTimeImmutable $now = null): array
+    public function presignPut(string $key, string $contentType, int $expirySeconds = 600, ?DateTimeImmutable $now = null, ?int $contentLength = null): array
     {
-        $url = $this->presign('PUT', $key, $expirySeconds, ['content-type' => $contentType], $now);
+        // Content-Length is part of the signature when known (V-5):
+        // an oversize (or different-size) object cannot be PUT at all,
+        // instead of landing in R2 and merely failing verify.
+        $signed = ['content-type' => $contentType];
+        $headers = ['Content-Type' => $contentType];
+        if ($contentLength !== null && $contentLength > 0) {
+            $signed['content-length'] = (string) $contentLength;
+            $headers['Content-Length'] = (string) $contentLength;
+        }
+        $url = $this->presign('PUT', $key, $expirySeconds, $signed, $now);
 
         return [
             'url' => $url,
-            'headers' => ['Content-Type' => $contentType],
+            'headers' => $headers,
             'expires_in' => $expirySeconds,
         ];
     }
@@ -135,6 +144,82 @@ class R2Signer
             $payloadHash,
         ]);
 
+        $signature = $this->signature($canonicalRequest, $amzDate, $dateStamp);
+        $credential = "{$this->accessKeyId}/{$dateStamp}/{$this->region}/s3/aws4_request";
+
+        return [
+            'url' => "{$this->scheme}://{$this->host}{$canonicalUri}",
+            'headers' => [
+                'Authorization' => "AWS4-HMAC-SHA256 Credential={$credential}, SignedHeaders={$signedHeaders}, Signature={$signature}",
+                'x-amz-content-sha256' => $payloadHash,
+                'x-amz-date' => $amzDate,
+            ],
+        ];
+    }
+
+    /**
+     * Header-signed server-side COPY (V-5 key rotation): after verify,
+     * the object is copied to a fresh key the uploader never saw, so a
+     * still-valid presigned PUT for the original key cannot overwrite
+     * verified evidence.
+     *
+     * @return array{url: string, headers: array<string, string>}
+     */
+    public function signedCopy(string $sourceKey, string $destKey, ?DateTimeImmutable $now = null): array
+    {
+        $now = $this->clock($now);
+        $amzDate = $now->format('Ymd\THis\Z');
+        $dateStamp = $now->format('Ymd');
+        $canonicalUri = $this->canonicalUri($destKey);
+        $payloadHash = hash('sha256', '');
+        $copySource = '/'.trim($this->bucket, '/').'/'.ltrim($sourceKey, '/');
+
+        $canonicalHeaders = "host:{$this->host}\n"
+            ."x-amz-content-sha256:{$payloadHash}\n"
+            ."x-amz-copy-source:{$copySource}\n"
+            ."x-amz-date:{$amzDate}\n";
+        $signedHeaders = 'host;x-amz-content-sha256;x-amz-copy-source;x-amz-date';
+
+        $canonicalRequest = implode("\n", [
+            'PUT', $canonicalUri, '', $canonicalHeaders, $signedHeaders, $payloadHash,
+        ]);
+        $signature = $this->signature($canonicalRequest, $amzDate, $dateStamp);
+        $credential = "{$this->accessKeyId}/{$dateStamp}/{$this->region}/s3/aws4_request";
+
+        return [
+            'url' => "{$this->scheme}://{$this->host}{$canonicalUri}",
+            'headers' => [
+                'Authorization' => "AWS4-HMAC-SHA256 Credential={$credential}, SignedHeaders={$signedHeaders}, Signature={$signature}",
+                'x-amz-content-sha256' => $payloadHash,
+                'x-amz-copy-source' => $copySource,
+                'x-amz-date' => $amzDate,
+            ],
+        ];
+    }
+
+    /**
+     * Header-signed DELETE (W-4): after verify copies to a rotated
+     * key, the original key (whose presigned PUT the uploader may
+     * still hold) is removed so it cannot be overwritten/reused.
+     *
+     * @return array{url: string, headers: array<string, string>}
+     */
+    public function signedDelete(string $key, ?DateTimeImmutable $now = null): array
+    {
+        $now = $this->clock($now);
+        $amzDate = $now->format('Ymd\THis\Z');
+        $dateStamp = $now->format('Ymd');
+        $canonicalUri = $this->canonicalUri($key);
+        $payloadHash = hash('sha256', '');
+
+        $canonicalHeaders = "host:{$this->host}\n"
+            ."x-amz-content-sha256:{$payloadHash}\n"
+            ."x-amz-date:{$amzDate}\n";
+        $signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+
+        $canonicalRequest = implode("\n", [
+            'DELETE', $canonicalUri, '', $canonicalHeaders, $signedHeaders, $payloadHash,
+        ]);
         $signature = $this->signature($canonicalRequest, $amzDate, $dateStamp);
         $credential = "{$this->accessKeyId}/{$dateStamp}/{$this->region}/s3/aws4_request";
 

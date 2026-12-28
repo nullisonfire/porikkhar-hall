@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CONNECTION_CAPS,
   authorizeRoom,
+  checkConnectionCaps,
   checkRateLimit,
   parseBroadcastEvent,
   parseBroadcastRoute,
@@ -210,4 +212,46 @@ test("rate limiter resets after the window", () => {
   assert.equal(after.allowed, true);
   state = after.state;
   assert.equal(state.count, 1);
+});
+
+// --- Connection caps ---
+
+test("connection caps bound room size and per-user sockets", () => {
+  assert.equal(
+    checkConnectionCaps({ total: 0, perUser: 0, isInbox: false }).allowed,
+    true,
+  );
+  assert.deepEqual(
+    checkConnectionCaps({
+      total: CONNECTION_CAPS.conversationTotal,
+      perUser: 0,
+      isInbox: false,
+    }),
+    { allowed: false, reason: "room_full" },
+  );
+  // The staff inbox room has a higher total cap than a conversation.
+  assert.equal(
+    checkConnectionCaps({
+      total: CONNECTION_CAPS.conversationTotal,
+      perUser: 0,
+      isInbox: true,
+    }).allowed,
+    true,
+  );
+  assert.deepEqual(
+    checkConnectionCaps({
+      total: CONNECTION_CAPS.inboxTotal,
+      perUser: 0,
+      isInbox: true,
+    }),
+    { allowed: false, reason: "room_full" },
+  );
+  assert.deepEqual(
+    checkConnectionCaps({
+      total: 1,
+      perUser: CONNECTION_CAPS.perUser,
+      isInbox: false,
+    }),
+    { allowed: false, reason: "user_limit" },
+  );
 });

@@ -13,7 +13,7 @@ use Illuminate\Database\Eloquent\Builder;
  */
 class Question extends Model
 {
-    protected $fillable = ['chapter_id', 'subject_id', 'type', 'difficulty', 'access_scope', 'status', 'body_en', 'body_bn', 'explanation_en', 'explanation_bn', 'marks', 'negative_marks', 'numeric_answer', 'created_by'];
+    protected $fillable = ['chapter_id', 'subject_id', 'type', 'difficulty', 'access_scope', 'status', 'body_en', 'body_bn', 'explanation_en', 'explanation_bn', 'marks', 'negative_marks', 'numeric_answer', 'created_by', 'image_attachment_id', 'image_url', 'source', 'tags'];
 
     protected function casts(): array
     {
@@ -21,6 +21,7 @@ class Question extends Model
             'marks' => 'decimal:2',
             'negative_marks' => 'decimal:2',
             'numeric_answer' => 'decimal:4',
+            'tags' => 'array',
         ];
     }
 

@@ -49,7 +49,8 @@ class ScoringService
                 return ['answered' => true, 'is_correct' => false];
             }
 
-            $correct = abs((float) $numericAnswer - (float) $expectedNumericAnswer) <= self::NUMERIC_TOLERANCE;
+            $tolerance = max(self::NUMERIC_TOLERANCE, abs((float) $expectedNumericAnswer) * 0.001);
+            $correct = abs((float) $numericAnswer - (float) $expectedNumericAnswer) <= $tolerance;
 
             return ['answered' => true, 'is_correct' => $correct];
         }
@@ -113,8 +114,21 @@ class ScoringService
                     continue;
                 }
 
-                $marks = (float) ($question->marks ?? 1);
-                $negative = abs((float) ($question->negative_marks ?? 0));
+                // Snapshot values captured at attempt start win over live
+                // question edits (S-35); legacy rows fall back to live.
+                $marks = (float) ($attemptQuestion->marks_snapshot ?? $question->marks ?? 1);
+                $negative = abs((float) ($attemptQuestion->negative_marks_snapshot ?? $question->negative_marks ?? 0));
+                if (! ($locked->negative_marking ?? true)) {
+                    $negative = 0.0;
+                }
+                $type = (string) ($attemptQuestion->question_type ?? $question->type);
+                $expectedNumeric = $attemptQuestion->numeric_answer_snapshot ?? $question->numeric_answer ?? null;
+                if ($type === 'numeric' && $expectedNumeric === null) {
+                    // Misconfigured numeric: excluded from max, never punished.
+                    $skipped++;
+                    $attemptQuestion->forceFill(['is_correct' => null, 'awarded_marks' => 0])->save();
+                    continue;
+                }
                 $maxScore += $marks;
 
                 $selected = $attemptQuestion->selected_option_ids;
@@ -122,12 +136,18 @@ class ScoringService
                     $selected = json_decode($selected, true);
                 }
 
+                $snapshotCorrect = $attemptQuestion->correct_option_ids;
+                if (is_string($snapshotCorrect)) {
+                    $snapshotCorrect = json_decode($snapshotCorrect, true);
+                }
                 $result = self::evaluate(
-                    (string) $question->type,
-                    $correctByQuestion->get($question->id, []),
+                    $type,
+                    is_array($snapshotCorrect) && $snapshotCorrect !== []
+                        ? $snapshotCorrect
+                        : $correctByQuestion->get($question->id, []),
                     is_array($selected) ? $selected : null,
                     $attemptQuestion->numeric_answer,
-                    $question->numeric_answer ?? null,
+                    $expectedNumeric,
                 );
 
                 if (! $result['answered']) {

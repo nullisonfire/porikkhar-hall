@@ -1,7 +1,25 @@
-// Keyed message catalogues (audit §11.11). Bangla is the default and the
-// source of truth for keys; English must satisfy the same shape, so a
+// Keyed message catalogues (audit §11.11 + perf P0-1). Bangla is the default
+// and the source of truth for keys; English must satisfy the same shape, so a
 // missing translation is a compile error, never silent English in Bangla mode.
-import { bnExtra, enExtra } from './extra';
+//
+// Bundle split: only the Bangla CORE catalogue (base + extra: shell, landing,
+// auth, catalog) ships in the initial chunk, so a Bangla guest downloads no
+// English and no admin/student/exam strings. Everything else is lazy:
+//   - locale=en      -> en-core (+ slice-*-en for the active audience)
+//   - student routes -> slice-student (+ slice-exam: student pages use exam keys)
+//   - exam routes    -> slice-exam (+ slice-student: runner imports student helpers)
+//   - admin/root     -> slice-admin
+// App.tsx route loaders await loadCatalogues() alongside the page chunk, and
+// the Shell re-renders on catalogue registration (subscribeCatalogues), so a
+// locale toggle swaps strings as soon as the chunk lands; until then t()
+// falls back to Bangla core, then to the key (never a crash, never blank).
+// MessageKey is a type-only union over every catalogue, so call sites keep
+// full compile-time key checking without importing the strings.
+import { bnExtra } from './extra';
+import type { ExtraKey } from './extra';
+import type { bnStudent } from './slice-student';
+import type { bnAdmin } from './slice-admin';
+import type { bnExam } from './slice-exam';
 
 const bnBase = {
   'app.name': 'পরীক্ষার হল',
@@ -10,7 +28,7 @@ const bnBase = {
   'nav.support': 'সাহায্য', 'nav.admin': 'অ্যাডমিন', 'nav.login': 'লগইন',
   'nav.register': 'রেজিস্ট্রেশন', 'nav.logout': 'লগআউট', 'nav.menu': 'মেনু',
   'nav.skip': 'মূল অংশে যান', 'nav.theme': 'থিম বদলান', 'nav.language': 'ভাষা বদলান',
-  'common.loading': 'লোড হচ্ছে…', 'common.retry': 'আবার চেষ্টা করুন',
+  'common.loading': 'লোড হচ্ছে…', 'common.tableRegion': 'টেবিল (স্ক্রল করা যায়)', 'common.retry': 'আবার চেষ্টা করুন',
   'common.empty.title': 'এখানে এখনো কিছু নেই',
   'common.empty.body': 'তথ্য যোগ হলে এখানে দেখা যাবে।',
   'common.error.title': 'কিছু একটা সমস্যা হয়েছে',
@@ -49,7 +67,7 @@ const bnBase = {
   'setup.difficulty.easy': 'সহজ', 'setup.difficulty.medium': 'মাঝারি',
   'setup.difficulty.hard': 'কঠিন', 'setup.start': 'পরীক্ষা শুরু করুন',
   'setup.selectTrack': 'ট্র্যাক বেছে নিন', 'setup.selectLevel': 'স্তর বেছে নিন',
-  'exam.question': 'প্রশ্ন {n}', 'exam.flag': 'পরে দেখার জন্য চিহ্নিত করুন',
+  'exam.title': 'পরীক্ষা', 'exam.question': 'প্রশ্ন {n}', 'exam.flag': 'পরে দেখার জন্য চিহ্নিত করুন',
   'exam.flagged': 'চিহ্নিত করা হয়েছে', 'exam.palette': 'প্রশ্নের তালিকা',
   'exam.answered': 'উত্তর দেওয়া', 'exam.unanswered': 'উত্তর বাকি',
   'exam.legend.current': 'বর্তমান', 'exam.timeLeft': 'বাকি সময় {time}',
@@ -73,7 +91,6 @@ const bnBase = {
   'support.empty': 'এখনো কোনো বার্তা নেই। প্রথম বার্তাটি পাঠান।',
   'support.you': 'আপনি', 'support.staff': 'সাহায্য দল',
   'admin.title': 'অ্যাডমিন কনসোল', 'admin.denied': 'এই অংশের অনুমতি আপনার নেই।',
-  'admin.placeholder': 'এই মডিউলটি পরের ধাপে আসছে।',
   'admin.questions': 'প্রশ্ন ব্যবস্থাপনা', 'admin.payments': 'পেমেন্ট যাচাই',
   'admin.users': 'ব্যবহারকারী', 'admin.support': 'সাহায্য ইনবক্স',
   'admin.catalog': 'ট্র্যাক ও বিষয়', 'admin.reports': 'রিপোর্ট',
@@ -89,103 +106,104 @@ const bnBase = {
   'footer.note': 'পরীক্ষার হল — সবার জন্য ন্যায্য, দ্রুত ও বাংলা-প্রথম পরীক্ষা।',
 } as const;
 
-export const bn = { ...bnBase, ...bnExtra } as const;
-
-export type MessageKey = keyof typeof bn;
+export type BaseKey = keyof typeof bnBase;
+export type MessageKey =
+  | BaseKey | ExtraKey
+  | keyof typeof bnStudent | keyof typeof bnAdmin | keyof typeof bnExam;
 export type Locale = 'bn' | 'en';
+export type Audience = 'core' | 'student' | 'admin' | 'exam';
 
-const enBase: Record<keyof typeof bnBase, string> = {
-  'app.name': 'Porikkhar Hall',
-  'app.tagline': 'School to ICAB, ICMAB and university admission — every exam in one hall',
-  'nav.home': 'Home', 'nav.catalog': 'Courses', 'nav.exam': 'Take an exam',
-  'nav.support': 'Support', 'nav.admin': 'Admin', 'nav.login': 'Log in',
-  'nav.register': 'Register', 'nav.logout': 'Log out', 'nav.menu': 'Menu',
-  'nav.skip': 'Skip to content', 'nav.theme': 'Toggle theme', 'nav.language': 'Toggle language',
-  'common.loading': 'Loading…', 'common.retry': 'Try again',
-  'common.empty.title': 'Nothing here yet',
-  'common.empty.body': 'When content is added it will appear here.',
-  'common.error.title': 'Something went wrong',
-  'common.error.body': 'Please try again. If it persists, contact support.',
-  'common.requestId': 'Reference: {id}',
-  'common.offline': 'You are offline — everything will sync when you reconnect.',
-  'common.online': 'Back online.',
-  'common.back': 'Back', 'common.next': 'Next', 'common.previous': 'Previous',
-  'common.submit': 'Submit', 'common.cancel': 'Cancel', 'common.save': 'Save',
-  'common.search': 'Search', 'common.free': 'Free', 'common.questions': '{count} questions',
-  'common.minutes': '{count} minutes', 'common.of': '{a} / {b}',
-  'landing.hero.title': 'Welcome to Porikkhar Hall',
-  'landing.hero.body': 'Timed MCQ practice, instant results and learning from mistakes — fast even on slow networks and basic phones.',
-  'landing.cta.start': 'Start a free exam', 'landing.cta.catalog': 'Browse courses',
-  'landing.features.title': 'Why Porikkhar Hall?',
-  'landing.f1.title': 'Fair, server-run exams',
-  'landing.f1.body': 'Answers never reach the browser; timing and scoring happen on the server.',
-  'landing.f2.title': 'Every level covered',
-  'landing.f2.body': 'School classes, SSC/HSC, ICAB, ICMAB and university admission — all tracks in one place.',
-  'landing.f3.title': 'Bangla-first, light and fast',
-  'landing.f3.body': 'Bangla interface, offline answer saving, automatic sync on reconnect.',
-  'auth.login.title': 'Log in', 'auth.register.title': 'Create your account',
-  'auth.name': 'Full name', 'auth.email': 'Email', 'auth.password': 'Password',
-  'auth.passwordHint': 'Use at least 8 characters.',
-  'auth.google': 'Continue with Google', 'auth.or': 'or',
-  'auth.noAccount': 'No account yet?', 'auth.haveAccount': 'Already have an account?',
-  'auth.welcome': 'Welcome, {name}',
-  'catalog.title': 'Courses & tracks', 'catalog.body': 'Pick your level and start practising.',
-  'catalog.levels': '{count} levels', 'catalog.start': 'Start',
-  'setup.title': 'Set up your exam', 'setup.track': 'Track', 'setup.level': 'Level',
-  'setup.subject': 'Subject', 'setup.allSubjects': 'All subjects',
-  'setup.mode': 'Mode', 'setup.mode.practice': 'Practice (instant explanations)',
-  'setup.mode.exam': 'Exam (result at the end)',
-  'setup.count': 'Number of questions', 'setup.duration': 'Duration (minutes)',
-  'setup.difficulty': 'Difficulty', 'setup.difficulty.any': 'Any',
-  'setup.difficulty.easy': 'Easy', 'setup.difficulty.medium': 'Medium',
-  'setup.difficulty.hard': 'Hard', 'setup.start': 'Start exam',
-  'setup.selectTrack': 'Select a track', 'setup.selectLevel': 'Select a level',
-  'exam.question': 'Question {n}', 'exam.flag': 'Flag for review',
-  'exam.flagged': 'Flagged', 'exam.palette': 'Question palette',
-  'exam.answered': 'Answered', 'exam.unanswered': 'Unanswered',
-  'exam.legend.current': 'Current', 'exam.timeLeft': 'Time left {time}',
-  'exam.timeWarning5': '5 minutes left', 'exam.timeWarning1': '1 minute left',
-  'exam.saved': 'Saved ✓', 'exam.saving': 'Saving…',
-  'exam.offlineSave': 'Offline — will sync on reconnect',
-  'exam.focus': 'Focus mode', 'exam.fontSize': 'Change text size',
-  'exam.submitConfirm': 'You answered {answered} questions and flagged {flagged}. Submit?',
-  'exam.leaveConfirm': 'Leaving may lose unsynced answers. Leave anyway?',
-  'exam.demo': 'Demo exam — nothing is sent to the server.',
-  'exam.shortcuts': 'Keyboard: 1–4 answer, ←/→ move, M flag',
-  'result.title': 'Your result', 'result.score': 'Score',
-  'result.correct': 'Correct', 'result.wrong': 'Wrong', 'result.skipped': 'Skipped',
-  'result.review': 'Review answers', 'result.yourAnswer': 'Your answer',
-  'result.correctAnswer': 'Correct answer', 'result.explanation': 'Explanation',
-  'result.retryWrong': 'Practise the wrong ones again',
-  'result.newExam': 'New exam',
-  'support.title': 'Live support', 'support.body': 'Write your question and our team will reply.',
-  'support.placeholder': 'Type your message…', 'support.send': 'Send',
-  'support.connected': 'Live', 'support.polling': 'Slow connection — messages may take a few seconds',
-  'support.empty': 'No messages yet. Send the first one.',
-  'support.you': 'You', 'support.staff': 'Support team',
-  'admin.title': 'Admin console', 'admin.denied': 'You do not have permission for this area.',
-  'admin.placeholder': 'This module arrives in the next phase.',
-  'admin.questions': 'Question management', 'admin.payments': 'Payment verification',
-  'admin.users': 'Users', 'admin.support': 'Support inbox',
-  'admin.catalog': 'Tracks & subjects', 'admin.reports': 'Reports',
-  'error.network': 'Network problem. Check your connection and try again.',
-  'error.timeout': 'The request timed out. Please try again.',
-  'error.unauthorized': 'Please log in again.',
-  'error.forbidden': 'You do not have permission for this.',
-  'error.validation': 'Please fix the highlighted fields and try again.',
-  'error.notFound': 'What you are looking for was not found.',
-  'error.rateLimited': 'Too many attempts. Please wait and try again.',
-  'error.server': 'Server problem. Please try again shortly.',
-  'error.unknown': 'Unexpected problem. Please try again.',
-  'footer.note': 'Porikkhar Hall — fair, fast, Bangla-first exams for everyone.',
+/** Bangla core catalogue, eager in the initial chunk (default locale). */
+export const bnCore = { ...bnBase, ...bnExtra };
+
+// Live registries: start with Bangla core; lazy catalogues merge in as they
+// load. `bn`/`en` are these registry objects (tests assert parity after
+// loading; production code should use translate()).
+export const bn: Partial<Record<MessageKey, string>> = { ...bnCore };
+export const en: Partial<Record<MessageKey, string>> = {};
+export const catalogues: Record<Locale, Partial<Record<MessageKey, string>>> = { bn, en };
+
+const loaded = new Set<string>(['core:bn']);
+const pending = new Map<string, Promise<void>>();
+const listeners = new Set<() => void>();
+
+/** Notify (Shell re-render) whenever a lazy catalogue registers. */
+export function subscribeCatalogues(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => { listeners.delete(cb); };
+}
+export function isCatalogueLoaded(audience: Audience, locale: Locale): boolean {
+  return loaded.has(`${audience}:${locale}`);
+}
+/** Merge a catalogue into the registry and notify subscribers. Idempotent. */
+export function registerCatalogue(
+  audience: Audience, locale: Locale, dict: Record<string, string>,
+): void {
+  Object.assign(catalogues[locale], dict);
+  const id = `${audience}:${locale}`;
+  if (!loaded.has(id)) {
+    loaded.add(id);
+    for (const cb of [...listeners]) cb();
+  }
+}
+
+type Loader = () => Promise<Record<string, string>>;
+const LOADERS: Record<string, Loader> = {
+  'core:en': () => import('./en-core').then((m) => m.enCore),
+  'student:bn': () => import('./slice-student').then((m) => m.bnStudent),
+  'student:en': () => import('./slice-student-en').then((m) => m.enStudent),
+  'admin:bn': () => import('./slice-admin').then((m) => m.bnAdmin),
+  'admin:en': () => import('./slice-admin-en').then((m) => m.enAdmin),
+  'exam:bn': () => import('./slice-exam').then((m) => m.bnExam),
+  'exam:en': () => import('./slice-exam-en').then((m) => m.enExam),
 };
 
-export const en: Record<MessageKey, string> = { ...enBase, ...enExtra };
+/**
+ * Load the catalogues a route audience needs for `locale` (plus English core
+ * whenever locale=en, since shell/landing keys live there). Safe to call
+ * repeatedly / concurrently; failures resolve (fallback strings stay) so a
+ * catalogue chunk error can never block a route — the next navigation or
+ * locale toggle retries because the id is not marked loaded.
+ */
+export function loadCatalogues(
+  audiences: readonly Audience[], locale: Locale,
+): Promise<void> {
+  const want = new Set<string>();
+  if (locale === 'en') want.add('core:en');
+  for (const a of audiences) if (a !== 'core') want.add(`${a}:${locale}`);
+  const jobs: Promise<void>[] = [];
+  for (const id of want) {
+    if (loaded.has(id)) continue;
+    let job = pending.get(id);
+    if (!job) {
+      const [audience, loc] = id.split(':') as [Audience, Locale];
+      job = LOADERS[id]()
+        .then((dict) => { registerCatalogue(audience, loc, dict); })
+        .catch(() => { /* keep fallback; retry on next call */ })
+        .finally(() => { pending.delete(id); });
+      pending.set(id, job);
+    }
+    jobs.push(job);
+  }
+  return Promise.all(jobs).then(() => undefined);
+}
 
-export const catalogues: Record<Locale, Record<MessageKey, string>> = { bn, en };
+/** Audiences whose strings a pathname can render (for locale-toggle loads). */
+export function audiencesForPath(pathname: string): Audience[] {
+  if (pathname === '/admin' || pathname.startsWith('/admin/')
+    || pathname === '/root' || pathname.startsWith('/root/')) return ['admin'];
+  if (pathname === '/support' || pathname === '/exam/setup') return ['student', 'exam'];
+  if (/^\/exam\/[^/]+$/.test(pathname) || pathname.startsWith('/results/')) {
+    return ['exam', 'student'];
+  }
+  const student = ['/dashboard', '/wrong-questions', '/security', '/redeem-voucher',
+    '/subscriptions', '/plans', '/my-orders', '/scheduled', '/history',
+    '/favourites', '/analytics', '/notifications', '/announcements', '/profile'];
+  if (student.includes(pathname)) return ['student', 'exam'];
+  return [];
+}
 
-/** Translate with {param} interpolation. Unknown keys fall back to Bangla,
- *  then to the key itself (visible in dev, never a crash). */
+/** Translate with {param} interpolation. Falls back to Bangla, then the key. */
 export function translate(
   locale: Locale,
   key: MessageKey,

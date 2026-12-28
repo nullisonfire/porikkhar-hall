@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AttemptQuestion extends Model
 {
-    protected $fillable = ['attempt_id', 'question_id', 'position', 'option_order', 'selected_option_ids', 'numeric_answer', 'flagged', 'answered_at', 'is_correct', 'awarded_marks'];
+    protected $fillable = ['attempt_id', 'question_id', 'position', 'option_order', 'selected_option_ids', 'numeric_answer', 'flagged', 'answered_at', 'is_correct', 'awarded_marks', 'question_type', 'marks_snapshot', 'negative_marks_snapshot', 'correct_option_ids', 'numeric_answer_snapshot'];
 
     protected function casts(): array
     {
@@ -20,6 +20,10 @@ class AttemptQuestion extends Model
             'answered_at' => 'datetime',
             'is_correct' => 'boolean',
             'awarded_marks' => 'decimal:2',
+            'marks_snapshot' => 'decimal:2',
+            'negative_marks_snapshot' => 'decimal:2',
+            'correct_option_ids' => 'array',
+            'numeric_answer_snapshot' => 'decimal:4',
         ];
     }
 

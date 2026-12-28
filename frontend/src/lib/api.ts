@@ -37,10 +37,14 @@ const CODE_KEYS: Record<string, MessageKey> = {
   invalid_credentials: 'error.unauthorized',
   forbidden: 'error.forbidden',
   account_restricted: 'error.forbidden',
+  email_not_verified: 'auth.verify.notVerified',
   validation_failed: 'error.validation',
   not_found: 'error.notFound',
   too_many_requests: 'error.rateLimited',
   csrf_mismatch: 'error.server',
+  step_up_required: 'error.stepUpRequired',
+  subscription_horizon_cap: 'error.subscriptionHorizonCap',
+  zero_total_already_claimed: 'error.zeroTotalAlreadyClaimed',
 };
 
 function keyFor(status: number, code: string): MessageKey {

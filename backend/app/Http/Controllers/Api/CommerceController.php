@@ -36,12 +36,14 @@ class CommerceController extends Controller
         $validated = $request->validate([
             'plan_id' => ['required', 'integer', 'min:1'],
             'voucher_code' => ['nullable', 'string', 'max:64'],
+            'idempotency_key' => ['nullable', 'string', 'max:128'],
         ]);
 
         $order = $this->orders->createOrder(
             $request->user(),
             (int) $validated['plan_id'],
             $validated['voucher_code'] ?? null,
+            $validated['idempotency_key'] ?? $request->header('Idempotency-Key'),
         );
 
         return response()->json(['order' => $this->serializeOrder($order)], 201);
@@ -81,14 +83,60 @@ class CommerceController extends Controller
         return response()->json(['order' => $this->serializeOrder($order)]);
     }
 
+    /** POST /orders/{public_code}/cancel */
+    public function cancelOrder(Request $request, string $publicCode): JsonResponse
+    {
+        $order = Order::query()->where('user_id', $request->user()->id)
+            ->where('public_code', $publicCode)->first();
+        if ($order === null) {
+            throw new ApiException('order_not_found', 404, 'Order not found.', 'অর্ডারটি পাওয়া যায়নি।');
+        }
+        $order = $this->orders->cancelOrder($request->user(), $order);
+
+        return response()->json(['order' => $this->serializeOrder($order, withPayments: false)]);
+    }
+
     /** POST /orders/{public_code}/payments */
     public function storePayment(Request $request, string $publicCode): JsonResponse
     {
         $validated = $request->validate([
             'method' => ['required', 'string', 'max:32'],
             'transaction_id' => ['required', 'string', 'min:3', 'max:128'],
-            'amount' => ['required', 'numeric', 'min:0'],
+            'amount' => ['required', 'numeric', 'min:0', 'max:10000000'],
+            'attachment_id' => ['nullable', 'integer', 'min:1'],
+            'sender_name' => ['nullable', 'string', 'max:120'],
+            'sender_number' => ['nullable', 'string', 'max:32'],
+            'bank_name' => ['nullable', 'string', 'max:120'],
         ]);
+
+        // Method must be one the platform actually accepts.
+        $method = strtolower(trim($validated['method']));
+        $knownMethods = \App\Models\PaymentAccount::query()->where('is_active', true)
+            ->pluck('method')->map(fn ($m) => strtolower((string) $m))->all();
+        $allowed = array_unique(array_merge($knownMethods, ['bkash', 'nagad', 'rocket', 'upay', 'bank']));
+        if (! in_array($method, $allowed, true)) {
+            throw new ApiException('invalid_payment_method', 422, 'This payment method is not accepted.', 'এই পেমেন্ট মাধ্যম গ্রহণযোগ্য নয়।');
+        }
+
+        $extra = [];
+        if (! empty($validated['attachment_id'])) {
+            $attachment = \App\Models\Attachment::query()
+                ->where('id', $validated['attachment_id'])
+                ->where('user_id', $request->user()->id)
+                ->where('purpose', 'payment_receipt')
+                ->where('status', 'verified')
+                ->whereNull('used_at')
+                ->first();
+            if ($attachment === null) {
+                throw new ApiException('attachment_not_found', 404, 'Receipt attachment not found.', 'রসিদের সংযুক্তি পাওয়া যায়নি।');
+            }
+            $extra['attachment_id'] = (int) $attachment->id;
+        }
+        foreach (['sender_name', 'sender_number', 'bank_name'] as $field) {
+            if (! empty($validated[$field])) {
+                $extra[$field] = $validated[$field];
+            }
+        }
 
         $order = Order::query()
             ->where('user_id', $request->user()->id)
@@ -98,13 +146,26 @@ class CommerceController extends Controller
             throw new ApiException('order_not_found', 404, 'Order not found.', 'অর্ডারটি পাওয়া যায়নি।');
         }
 
-        $payment = $this->orders->submitPayment(
-            $request->user(),
-            $order,
-            $validated['method'],
-            $validated['transaction_id'],
-            (float) $validated['amount'],
-        );
+        // Claim the receipt atomically with the payment (V-7): one
+        // receipt backs exactly one payment; failure rolls both back.
+        $payment = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $order, $validated, $extra) {
+            $payment = $this->orders->submitPayment(
+                $request->user(),
+                $order,
+                $validated['method'],
+                $validated['transaction_id'],
+                (float) $validated['amount'],
+                $extra,
+            );
+            if (! empty($extra['attachment_id'])
+                && ! \App\Models\Attachment::claim(
+                    (int) $extra['attachment_id'], (int) $request->user()->id,
+                    'payment_receipt', 'payment:'.$payment->id)) {
+                throw new ApiException('attachment_already_used', 422, 'This receipt was already used for another payment.', 'এই রসিদটি অন্য পেমেন্টে ইতিমধ্যে ব্যবহৃত হয়েছে।');
+            }
+
+            return $payment;
+        });
 
         return response()->json([
             'payment' => $this->serializePayment($payment),
@@ -124,7 +185,13 @@ class CommerceController extends Controller
 
         $paginator = Order::query()
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
-            ->when($request->filled('search'), fn ($q) => $q->where('public_code', 'like', '%'.$request->query('search').'%'))
+            ->when($request->filled('search'), function ($q) use ($request) {
+                $term = '%'.addcslashes((string) $request->query('search'), '%_\\').'%';
+                $q->where(fn ($w) => $w->where('public_code', 'like', $term)
+                    ->orWhereHas('user', fn ($u) => $u->where('email', 'like', $term)->orWhere('name', 'like', $term)));
+            })
+            ->when($request->filled('from'), fn ($q) => $q->whereDate('created_at', '>=', $request->query('from')))
+            ->when($request->filled('to'), fn ($q) => $q->whereDate('created_at', '<=', $request->query('to')))
             ->orderByDesc('created_at')
             ->orderByDesc('id')
             ->paginate($perPage);
@@ -145,12 +212,20 @@ class CommerceController extends Controller
             throw new ApiException('payment_not_found', 404, 'Payment not found.', 'পেমেন্টটি পাওয়া যায়নি।');
         }
 
+        // S-14 soft flag: approving a sender-mismatched payment needs
+        // step-up confirmation; the flag stays on the audit record.
+        if (! empty($payment->sender_mismatch)) {
+            \App\Support\ConfirmPassword::assert($request);
+        }
+
         $result = $this->orders->approvePayment($request->user(), $payment);
 
         AuditLogger::log($request, 'payment.approved', Payment::class, $payment->id, [
             'order_id' => $result['order']->id,
             'public_code' => $result['order']->public_code,
             'amount' => (float) $result['payment']->amount,
+            'sender_mismatch' => (bool) ($payment->sender_mismatch ?? false),
+            'sender_flag_reason' => $payment->sender_flag_reason ?? null,
         ]);
 
         return response()->json([
@@ -165,14 +240,17 @@ class CommerceController extends Controller
     /** POST /admin/payments/{id}/reject (permission:reject_payments) */
     public function rejectPayment(Request $request, int $id): JsonResponse
     {
-        $validated = $request->validate([
-            'reason' => ['nullable', 'string', 'max:1000'],
-        ]);
-
         $payment = Payment::query()->find($id);
         if ($payment === null) {
             throw new ApiException('payment_not_found', 404, 'Payment not found.', 'পেমেন্টটি পাওয়া যায়নি।');
         }
+        if ((int) $payment->user_id === (int) $request->user()->id) {
+            throw new ApiException('self_approval_forbidden', 403,
+                'You cannot review your own payment.', 'নিজের পেমেন্ট নিজে অনুমোদন করা যাবে না।');
+        }
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:1000'],
+        ]);
 
         $result = $this->orders->rejectPayment($request->user(), $payment, $validated['reason'] ?? null);
 
@@ -216,18 +294,25 @@ class CommerceController extends Controller
      */
     public function adminStoreVoucher(Request $request): JsonResponse
     {
+        // X-1: minting a voucher is minting money/access — step-up
+        // confirmation, same as economics edits (W-1).
+        \App\Support\ConfirmPassword::assert($request);
         $validated = $request->validate([
-            'code' => ['nullable', 'string', 'min:6', 'max:64', 'regex:/^[A-Za-z0-9-]+$/'],
+            'code' => ['nullable', 'string', 'min:10', 'max:64', 'regex:/^[A-Za-z0-9-]+$/'],
             'type' => ['required', Rule::in(['access', 'discount'])],
             'discount_type' => ['nullable', Rule::in(['percent', 'fixed'])],
-            'discount_value' => ['nullable', 'numeric', 'min:0'],
+            'discount_value' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'plan_id' => ['nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
             'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
-            'max_redemptions' => ['nullable', 'integer', 'min:1'],
+            'max_redemptions' => ['nullable', 'integer', 'min:1', 'max:1000000'],
             'per_user_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
             'starts_at' => ['nullable', 'date'],
             'expires_at' => ['nullable', 'date', 'after:starts_at'],
             'is_active' => ['nullable', 'boolean'],
+            'min_order_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'max_discount_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'allowed_email' => ['nullable', 'email:rfc', 'max:190'],
+            'current_password' => ['nullable', 'string', 'max:255'],
         ]);
 
         if ($validated['type'] === 'discount') {
@@ -252,12 +337,18 @@ class CommerceController extends Controller
             }
         }
 
+        // W-1 + X-1: non-root cannot mint 100%/self-staff-targeted,
+        // uncapped, access-for-long/epsilon-plan, or price-zeroing
+        // fixed vouchers; finite caps are mandatory (see service).
+        VoucherService::assertMintAllowed($request->user(), $validated);
+
         $code = ! empty($validated['code'])
             ? strtoupper(trim($validated['code']))
             : VoucherService::generateCode();
 
         try {
-            $voucher = Voucher::create([
+            $voucher = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, $code) {
+                $voucher = Voucher::create([
                 'code_hash' => VoucherService::hashCode($code),
                 'type' => $validated['type'],
                 'discount_type' => $validated['type'] === 'discount' ? $validated['discount_type'] : null,
@@ -270,8 +361,21 @@ class CommerceController extends Controller
                 'starts_at' => $validated['starts_at'] ?? null,
                 'expires_at' => $validated['expires_at'] ?? null,
                 'is_active' => $validated['is_active'] ?? true,
+                'min_order_amount' => $validated['min_order_amount'] ?? null,
+                'max_discount_amount' => $validated['max_discount_amount'] ?? null,
+                'allowed_email' => isset($validated['allowed_email']) ? strtolower($validated['allowed_email']) : null,
                 'created_by' => $request->user()->id,
-            ]);
+                'updated_by' => $request->user()->id,
+                // Y-1 sticky provenance for redemption horizon guards.
+                'minted_by_root' => $request->user()->role === 'root',
+                'non_root_touched' => $request->user()->role !== 'root',
+                ]);
+                // X-1: full-economics audit, fail-closed with the mint.
+                AuditLogger::logStrict($request, 'voucher.created', Voucher::class, $voucher->id,
+                    array_merge($this->voucherEconomics($voucher), ['count' => 1]));
+
+                return $voucher;
+            });
         } catch (QueryException) {
             throw new ApiException(
                 'voucher_code_taken',
@@ -280,12 +384,6 @@ class CommerceController extends Controller
                 'এই কোডের একটি ভাউচার ইতিমধ্যে আছে।',
             );
         }
-
-        AuditLogger::log($request, 'voucher.created', Voucher::class, $voucher->id, [
-            'type' => $voucher->type,
-            'plan_id' => $voucher->plan_id,
-            'level_id' => $voucher->level_id,
-        ]);
 
         return response()->json([
             // Shown once — only the hash is stored.
@@ -317,6 +415,122 @@ class CommerceController extends Controller
         ]);
     }
 
+    /**
+     * POST /admin/vouchers/batch — mint many codes at once.
+     * X-1: step-up + full-economics strict audit + the same non-root
+     * minting bounds as store (batch count cap, finite per-code caps,
+     * access duration/price sanity, fixed cap). Economics fields the
+     * admin UI already sends (caps/window/min/max/allowed_email) are
+     * honoured per code instead of silently dropped.
+     */
+    public function adminBatchVouchers(Request $request): JsonResponse
+    {
+        \App\Support\ConfirmPassword::assert($request);
+        $validated = $request->validate([
+            'count' => ['required', 'integer', 'min:1', 'max:200'],
+            'type' => ['required', Rule::in(['access', 'discount'])],
+            'discount_type' => ['nullable', Rule::in(['percent', 'fixed'])],
+            'discount_value' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'plan_id' => ['nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
+            'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
+            'max_redemptions' => ['nullable', 'integer', 'min:1', 'max:1000000'],
+            'per_user_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
+            'starts_at' => ['nullable', 'date'],
+            'expires_at' => ['nullable', 'date', 'after:starts_at'],
+            'is_active' => ['nullable', 'boolean'],
+            'min_order_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'max_discount_amount' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
+            'allowed_email' => ['nullable', 'email:rfc', 'max:190'],
+            'current_password' => ['nullable', 'string', 'max:255'],
+        ]);
+        if ($validated['type'] === 'discount') {
+            $validated['discount_type'] = $validated['discount_type'] ?? 'percent';
+            if (! isset($validated['discount_value']) || (float) $validated['discount_value'] <= 0
+                || ($validated['discount_type'] === 'percent' && (float) $validated['discount_value'] > 100)) {
+                throw new ApiException(
+                    'validation_failed',
+                    422,
+                    'Discount vouchers need a discount type and a positive value (percent at most 100).',
+                    'ডিসকাউন্ট ভাউচারের জন্য ডিসকাউন্টের ধরন ও ধনাত্মক মান প্রয়োজন (শতাংশ সর্বোচ্চ ১০০)।',
+                    ['errors' => ['discount_value' => ['A positive discount value is required.']]],
+                );
+            }
+        }
+        VoucherService::assertMintAllowed($request->user(), $validated, batch: true);
+
+        $codes = [];
+        $ids = [];
+        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, &$codes, &$ids): void {
+            $first = null;
+            for ($i = 0; $i < $validated['count']; $i++) {
+                $code = VoucherService::generateCode();
+                $voucher = Voucher::create([
+                    'code_hash' => VoucherService::hashCode($code),
+                    'type' => $validated['type'],
+                    'discount_type' => $validated['type'] === 'discount' ? $validated['discount_type'] : null,
+                    'discount_value' => $validated['type'] === 'discount' ? $validated['discount_value'] : null,
+                    'plan_id' => $validated['plan_id'] ?? null,
+                    'level_id' => $validated['level_id'] ?? null,
+                    'max_redemptions' => $validated['max_redemptions'] ?? 1,
+                    'per_user_limit' => $validated['per_user_limit'] ?? 1,
+                    'redeemed_count' => 0,
+                    'starts_at' => $validated['starts_at'] ?? null,
+                    'expires_at' => $validated['expires_at'] ?? null,
+                    'is_active' => $validated['is_active'] ?? true,
+                    'min_order_amount' => $validated['min_order_amount'] ?? null,
+                    'max_discount_amount' => $validated['max_discount_amount'] ?? null,
+                    'allowed_email' => isset($validated['allowed_email']) ? strtolower($validated['allowed_email']) : null,
+                    'created_by' => $request->user()->id,
+                    'updated_by' => $request->user()->id,
+                    'minted_by_root' => $request->user()->role === 'root',
+                    'non_root_touched' => $request->user()->role !== 'root',
+                ]);
+                $first ??= $voucher;
+                $codes[] = $code;
+                $ids[] = (int) $voucher->id;
+            }
+            AuditLogger::logStrict($request, 'voucher.batch_created', Voucher::class, null,
+                array_merge($this->voucherEconomics($first), [
+                    'count' => count($codes),
+                    'voucher_ids' => $ids,
+                ]));
+        });
+
+        return response()->json(['codes' => $codes, 'count' => count($codes)], 201);
+    }
+
+    /**
+     * Full voucher economics for audit meta (X-1): everything needed
+     * to reconstruct what was minted. Never includes the code/hash.
+     *
+     * @return array<string, mixed>
+     */
+    private function voucherEconomics(Voucher $voucher): array
+    {
+        $data = $this->serializeVoucher($voucher);
+        unset($data['id'], $data['redeemed_count'], $data['created_at']);
+
+        return array_merge($data, ['after' => $this->serializeVoucher($voucher)]);
+    }
+
+    /** GET /admin/vouchers/{id}/redemptions */
+    public function adminVoucherRedemptions(Request $request, int $id): JsonResponse
+    {
+        $voucher = Voucher::query()->find($id);
+        if ($voucher === null) {
+            throw new ApiException('voucher_not_found', 404, 'Voucher not found.', 'ভাউচারটি পাওয়া যায়নি।');
+        }
+        $rows = \App\Models\VoucherRedemption::query()->where('voucher_id', $id)
+            ->with('user:id,name,email')->orderByDesc('id')->limit(200)->get();
+
+        return response()->json(['data' => $rows->map(fn ($r) => [
+            'id' => (int) $r->id, 'status' => $r->status ?? 'confirmed',
+            'order_id' => $r->order_id !== null ? (int) $r->order_id : null,
+            'user' => $r->user === null ? null : ['id' => (int) $r->user->id, 'name' => $r->user->name, 'email' => $r->user->email],
+            'created_at' => $r->created_at?->toIso8601String(),
+        ])->all()]);
+    }
+
     /** @return array<string, mixed> */
     private function serializeOrder(Order $order, bool $withPayments = true, bool $withUser = false): array
     {
@@ -339,6 +553,7 @@ class CommerceController extends Controller
             'total_amount' => (float) $order->total_amount,
             'status' => $order->status,
             'voucher_id' => $order->voucher_id !== null ? (int) $order->voucher_id : null,
+            'expires_at' => $order->expires_at?->toIso8601String(),
             'created_at' => $order->created_at?->toIso8601String(),
             'updated_at' => $order->updated_at?->toIso8601String(),
         ];
@@ -374,6 +589,13 @@ class CommerceController extends Controller
             'transaction_id' => $payment->transaction_id,
             'amount' => (float) $payment->amount,
             'status' => $payment->status,
+            'attachment_id' => $payment->attachment_id !== null ? (int) $payment->attachment_id : null,
+            'sender_name' => $payment->sender_name ?? null,
+            'sender_number' => $payment->sender_number ?? null,
+            'sender_mismatch' => (bool) ($payment->sender_mismatch ?? false),
+            'sender_flag_reason' => $payment->sender_flag_reason ?? null,
+            'bank_name' => $payment->bank_name ?? null,
+            'admin_note' => $payment->admin_note ?? null,
             'reviewed_by' => $payment->reviewed_by !== null ? (int) $payment->reviewed_by : null,
             'reviewed_at' => $payment->reviewed_at?->toIso8601String(),
             'created_at' => $payment->created_at?->toIso8601String(),
@@ -396,6 +618,13 @@ class CommerceController extends Controller
             'starts_at' => $voucher->starts_at?->toIso8601String(),
             'expires_at' => $voucher->expires_at?->toIso8601String(),
             'is_active' => (bool) $voucher->is_active,
+            'min_order_amount' => $voucher->min_order_amount !== null ? (float) $voucher->min_order_amount : null,
+            'max_discount_amount' => $voucher->max_discount_amount !== null ? (float) $voucher->max_discount_amount : null,
+            'allowed_email' => $voucher->allowed_email ?? null,
+            'created_by' => $voucher->created_by !== null ? (int) $voucher->created_by : null,
+            'updated_by' => $voucher->updated_by !== null ? (int) $voucher->updated_by : null,
+            'minted_by_root' => (bool) $voucher->minted_by_root,
+            'non_root_touched' => (bool) $voucher->non_root_touched,
             'created_at' => $voucher->created_at?->toIso8601String(),
         ];
     }

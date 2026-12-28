@@ -16,11 +16,38 @@ class AuditLogger
     /** @param array<string, mixed> $meta */
     public static function log(Request $request, string $action, ?string $subjectType = null, mixed $subjectId = null, array $meta = []): void
     {
+        try {
+            self::write($request, $action, $subjectType, $subjectId, $meta);
+        } catch (Throwable $e) {
+            // Fail-open for ordinary actions, but never silently: count +
+            // log so health/monitoring surfaces audit gaps (S-45).
+            try {
+                \Illuminate\Support\Facades\Cache::increment('ops.audit_failures');
+                \Illuminate\Support\Facades\Log::error('Audit log write failed', ['action' => $action, 'error' => $e->getMessage()]);
+            } catch (Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Fail-closed variant for sensitive mutations: call inside the same
+     * DB transaction as the mutation so an audit failure rolls it back.
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    public static function logStrict(Request $request, string $action, ?string $subjectType = null, mixed $subjectId = null, array $meta = []): void
+    {
+        self::write($request, $action, $subjectType, $subjectId, $meta);
+    }
+
+    /** @param array<string, mixed> $meta */
+    private static function write(Request $request, string $action, ?string $subjectType = null, mixed $subjectId = null, array $meta = []): void
+    {
         if (! class_exists(AuditLog::class)) {
             return;
         }
 
-        try {
+        {
             $candidates = [
                 'user_id' => $request->user()?->id,
                 'actor_id' => $request->user()?->id,
@@ -64,10 +91,23 @@ class AuditLogger
             }
 
             if ($attributes !== []) {
+                // Hash chain (tamper evidence): each entry binds the
+                // previous entry's hash + its own content.
+                if (\Illuminate\Support\Facades\Schema::hasColumn($table, 'entry_hash')) {
+                    $prev = AuditLog::query()->orderByDesc('id')->lockForUpdate()->value('entry_hash');
+                    $attributes['prev_hash'] = $prev;
+                    $attributes['entry_hash'] = hash('sha256', implode('|', [
+                        (string) $prev,
+                        (string) ($attributes['user_id'] ?? ''),
+                        $action,
+                        (string) $subjectType,
+                        (string) $subjectId,
+                        json_encode($meta),
+                        (string) $request->ip(),
+                    ]));
+                }
                 $log->forceFill($attributes)->save();
             }
-        } catch (Throwable) {
-            // Auditing must never fail the audited action.
         }
     }
 }

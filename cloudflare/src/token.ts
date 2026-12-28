@@ -25,7 +25,11 @@ export interface ChatClaims {
   iat: number;
   /** Expiry, unix seconds. Connections are closed at expiry (code 4001). */
   exp: number;
-  /** Optional unique token id, for Laravel-side audit/revocation lists. */
+  /**
+   * Unique token id. Laravel always mints one; the relay requires it and
+   * enforces single use (the Durable Object remembers spent jtis until
+   * exp), so a leaked connect token cannot be replayed.
+   */
   jti?: string;
 }
 
@@ -98,7 +102,7 @@ async function hmacSha256(secret: string, data: string): Promise<Uint8Array> {
 export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  for (let i = 0; i < a.length; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
   return diff === 0;
 }
 
@@ -152,7 +156,10 @@ function validateClaims(raw: unknown, nowSeconds: number): ChatClaims {
   if (exp <= nowSeconds) {
     throw new TokenError("expired", "Token has expired.");
   }
-  if (c.jti !== undefined && (typeof c.jti !== "string" || c.jti.length > 128)) {
+  if (
+    c.jti !== undefined &&
+    (typeof c.jti !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(c.jti))
+  ) {
     throw new TokenError("bad_claims", "Token id is invalid.");
   }
   return {

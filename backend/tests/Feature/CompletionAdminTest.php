@@ -39,6 +39,11 @@ class CompletionAdminTest extends TestCase {
         // Grants (canonical permission rows are seeded in deployment)
         $this->seed(\Database\Seeders\PermissionSeeder::class);
         $this->actingAs($admin)->getJson('/api/admin/permissions')->assertOk();
+        // S-03: grants only to admins, only permissions the actor holds.
+        $this->assertErrorEnvelope($this->actingAs($admin)->putJson("/api/admin/users/{$student->id}/permissions",
+            ['permissions'=>['manage_questions']]),422,'target_not_admin');
+        $student->forceFill(['role'=>'admin'])->save();
+        $this->grant($admin,'manage_questions'); $this->grant($admin,'manage_support');
         $this->actingAs($admin)->putJson("/api/admin/users/{$student->id}/permissions",
             ['permissions'=>['manage_questions','manage_support']])->assertOk();
         $this->actingAs($admin)->getJson("/api/admin/users/{$student->id}/permissions")->assertOk()
@@ -61,7 +66,7 @@ class CompletionAdminTest extends TestCase {
              'instructions_en'=>'Send','instructions_bn'=>'পাঠান'])->assertCreated()->json('payment_account');
         $this->actingAs($admin)->deleteJson("/api/admin/payment-accounts/{$account['id']}")->assertOk();
         // Voucher code shown once at creation (existing), update/delete here, hash never exposed.
-        $created=$this->actingAs($admin)->postJson('/api/admin/vouchers',['type'=>'access'])->assertCreated();
+        $created=$this->actingAs($admin)->postJson('/api/admin/vouchers',['type'=>'access','max_redemptions'=>5,'per_user_limit'=>1])->assertCreated();
         $code=$created->json('code'); $vid=$created->json('voucher.id');
         $this->assertNotEmpty($code);
         $show=$this->actingAs($admin)->getJson("/api/admin/vouchers/{$vid}")->assertOk();

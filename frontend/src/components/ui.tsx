@@ -1,10 +1,296 @@
-import { Component } from 'react';
-import type { ReactNode } from 'react';
+// Shared component library. Existing exports/signatures are stable (other
+// slices depend on them); new primitives are additive. All strings via t().
+// Charts live in ./charts (lazy pages only), icons in ./icons.
+import { Component, cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { ButtonHTMLAttributes, ReactElement, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
-import { ApiError } from '../lib/api';
+import { api, ApiError } from '../lib/api';
+import { statusKey, str } from '../lib/adapters';
+import type { Rec } from '../lib/adapters';
+import type { MessageKey } from '../i18n/messages';
+import { Icon } from './icons';
+import type { IconName } from './icons';
 
-export function Skeleton({ rows = 3 }: { rows?: number }) {
+// --- Buttons / badges / surfaces -------------------------------------------
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'admin' | 'root' | 'success';
+export function Button({ variant = 'primary', size, icon, loading, className, children, disabled, ...rest }:
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: ButtonVariant; size?: 'sm' | 'md' | 'lg'; icon?: IconName; loading?: boolean;
+  }) {
+  const cls = ['btn', variant !== 'primary' ? variant : '', size === 'sm' ? 'small' : size === 'lg' ? 'large' : '', className ?? '']
+    .filter(Boolean).join(' ');
+  return (
+    <button type="button" {...rest} className={cls} disabled={disabled || loading}
+      aria-busy={loading || undefined}>
+      {loading ? <span className="spinner" aria-hidden="true" /> : icon ? <Icon name={icon} size={18} /> : null}
+      {children}
+    </button>
+  );
+}
+
+export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
+export function Badge({ tone = 'neutral', icon, children }: {
+  tone?: Tone; icon?: IconName; children: ReactNode;
+}) {
+  return (
+    <span className={`badge tone-${tone}`}>
+      {icon && <Icon name={icon} size={13} />}{children}
+    </span>
+  );
+}
+
+export function StatusIndicator({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
+  return <span className={`status-ind tone-${tone}`}><span className="dot" aria-hidden="true" />{children}</span>;
+}
+
+export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
+  const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38 }}
+      aria-hidden="true">{initials}</span>
+  );
+}
+
+export function PageHeader({ titleKey, bodyKey, eyebrowKey, actions }: {
+  titleKey: MessageKey; bodyKey?: MessageKey; eyebrowKey?: MessageKey; actions?: ReactNode;
+}) {
   const { t } = useApp();
+  return (
+    <header className="page-head">
+      <div>
+        {eyebrowKey && <p className="eyebrow">{t(eyebrowKey)}</p>}
+        <h1>{t(titleKey)}</h1>
+        {bodyKey && <p className="muted">{t(bodyKey)}</p>}
+      </div>
+      {actions && <div className="page-head-actions">{actions}</div>}
+    </header>
+  );
+}
+
+export function StatCard({ icon, labelKey, value, hint, tone }: {
+  icon: IconName; labelKey: MessageKey; value: ReactNode; hint?: ReactNode; tone?: Tone;
+}) {
+  const { t } = useApp();
+  return (
+    <article className="card stat-card">
+      <span className={`icon-tile tone-${tone ?? 'accent'}`} aria-hidden="true"><Icon name={icon} size={22} /></span>
+      <div>
+        <p className="stat-value">{value}</p>
+        <p className="stat-label">{t(labelKey)}</p>
+        {hint && <p className="muted stat-hint">{hint}</p>}
+      </div>
+    </article>
+  );
+}
+
+export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel }: {
+  options: { value: T; label: string; icon?: IconName }[];
+  value: T; onChange: (v: T) => void; ariaLabel: string;
+}) {
+  return (
+    <div className="segmented" role="group" aria-label={ariaLabel}>
+      {options.map((o) => (
+        <button key={o.value} type="button" aria-pressed={value === o.value}
+          className={value === o.value ? 'active' : undefined} onClick={() => onChange(o.value)}>
+          {o.icon && <Icon name={o.icon} size={16} />}{o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ProgressBar({ value, ariaLabel, tone }: {
+  value: number; ariaLabel: string; tone?: Tone;
+}) {
+  const pct = Math.max(0, Math.min(100, value));
+  return (
+    <div className={`progress tone-${tone ?? 'accent'}`} role="progressbar"
+      aria-label={ariaLabel} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pct)}>
+      <div style={{ transform: `scaleX(${pct / 100})` }} />
+    </div>
+  );
+}
+
+export function Switch({ checked, onChange, label }: {
+  checked: boolean; onChange: (v: boolean) => void; label: string;
+}) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label}
+      className={`switch${checked ? ' on' : ''}`} onClick={() => onChange(!checked)}>
+      <span aria-hidden="true" />
+    </button>
+  );
+}
+
+/** Safe math-ish text: renders ^sup and _sub / _{..} ^{..} as sup/sub.
+ *  Never injects HTML — plain text nodes only (question content is data). */
+export function MathText({ text, className }: { text: string; className?: string }) {
+  const parts: ReactNode[] = [];
+  const re = /([\^_])(\{[^}]+\}|[^\s^_])/g;
+  let last = 0; let m: RegExpExecArray | null; let k = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const body = m[2].startsWith('{') ? m[2].slice(1, -1) : m[2];
+    parts.push(m[1] === '^' ? <sup key={k++}>{body}</sup> : <sub key={k++}>{body}</sub>);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <span className={className ? `math-readable ${className}` : 'math-readable'}>{parts}</span>;
+}
+
+export function SafeImage({ src, alt, className, eager }: {
+  src: string; alt: string; className?: string; eager?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <span className={`safe-img-fallback ${className ?? ''}`} role="img" aria-label={alt}><Icon name="image" size={28} /></span>;
+  return (
+    <img src={src} alt={alt} className={className} loading={eager ? 'eager' : 'lazy'}
+      decoding="async" width={640} height={400}
+      style={{ aspectRatio: '16 / 10', objectFit: 'contain', maxWidth: '100%', height: 'auto' }}
+      onError={() => setFailed(true)} />
+  );
+}
+
+/** In-view reveal wrapper (once), disabled under reduced-motion/low-end. */
+export function Reveal({ children, delay = 0, className }: {
+  children: ReactNode; delay?: number; className?: string;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setSeen(true); return; }
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); }
+    }, { threshold: 0.08, rootMargin: '0px 0px -24px 0px' });
+    io.observe(el);
+    const fallback = window.setTimeout(() => setSeen(true), 1500);
+    return () => { io.disconnect(); window.clearTimeout(fallback); };
+  }, []);
+  return (
+    <div ref={ref} className={`reveal${seen ? ' seen' : ''}${className ? ` ${className}` : ''}`}
+      style={delay ? { transitionDelay: `${delay}ms` } : undefined}>{children}</div>
+  );
+}
+
+// --- Overlays: modal / bottom sheet / drawer --------------------------------
+function useOverlay(open: boolean, onClose: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const el = ref.current;
+    el?.querySelector<HTMLElement>('[data-autofocus],button,[href],input,select,textarea')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === 'Tab' && el) {
+        const f = [...el.querySelectorAll<HTMLElement>('button,[href],input,select,textarea,[tabindex]:not([tabindex="-1"])')]
+          .filter((n) => !n.hasAttribute('disabled') && n.offsetParent !== null);
+        if (!f.length) return;
+        const first = f[0]; const lastEl = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); lastEl.focus(); }
+        else if (!e.shiftKey && document.activeElement === lastEl) { e.preventDefault(); first.focus(); }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+      prev?.focus?.();
+    };
+  }, [open, onClose]);
+  return ref;
+}
+
+export function Modal({ open, onClose, titleKey, children, wide }: {
+  open: boolean; onClose: () => void; titleKey: MessageKey; children: ReactNode; wide?: boolean;
+}) {
+  const { t } = useApp();
+  const ref = useOverlay(open, onClose);
+  if (!open) return null;
+  return (
+    <div className="dialog-backdrop" role="presentation" onClick={onClose}>
+      <div ref={ref} className={`dialog card modal${wide ? ' wide' : ''}`} role="dialog"
+        aria-modal="true" aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>{t(titleKey)}</h2>
+          <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={onClose}>
+            <Icon name="x" size={20} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Bottom sheet on mobile, centred dialog on desktop (exam palette, filters). */
+export function BottomSheet({ open, onClose, titleKey, children }: {
+  open: boolean; onClose: () => void; titleKey: MessageKey; children: ReactNode;
+}) {
+  const { t } = useApp();
+  const ref = useOverlay(open, onClose);
+  if (!open) return null;
+  return (
+    <div className="dialog-backdrop sheet-backdrop" role="presentation" onClick={onClose}>
+      <div ref={ref} className="sheet card" role="dialog" aria-modal="true"
+        aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
+        <span className="sheet-grab" aria-hidden="true" />
+        <div className="modal-head">
+          <h2>{t(titleKey)}</h2>
+          <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={onClose}>
+            <Icon name="x" size={20} />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function SlideDrawer({ open, onClose, labelKey, children, className }: {
+  open: boolean; onClose: () => void; labelKey: MessageKey; children: ReactNode; className?: string;
+}) {
+  const { t } = useApp();
+  const ref = useOverlay(open, onClose);
+  if (!open) return null;
+  return (
+    <div className="drawer-backdrop" role="presentation" onClick={onClose}>
+      <div ref={ref} className={`drawer${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true"
+        aria-label={t(labelKey)} onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="icon-btn drawer-close" aria-label={t('common.close')} onClick={onClose}>
+          <Icon name="x" size={20} />
+        </button>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// --- States: skeleton / empty / error / boundary -----------------------------
+export function Skeleton({ rows = 3, variant }: {
+  rows?: number; variant?: 'lines' | 'cards' | 'table' | 'page';
+}) {
+  const { t } = useApp();
+  if (variant === 'cards') {
+    return (
+      <div className="grid cols-3" role="status" aria-label={t('common.loading')}>
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="skeleton-card" aria-hidden="true">
+            <div className="sk tall" /><div className="sk" /><div className="sk short" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  if (variant === 'table') {
+    return (
+      <div className="skeleton" role="status" aria-label={t('common.loading')}>
+        {Array.from({ length: rows }, (_, i) => <div key={i} className="sk-row" aria-hidden="true" />)}
+      </div>
+    );
+  }
   return (
     <div className="skeleton" role="status" aria-label={t('common.loading')}>
       {Array.from({ length: rows }, (_, i) => (
@@ -14,12 +300,16 @@ export function Skeleton({ rows = 3 }: { rows?: number }) {
   );
 }
 
-export function EmptyState() {
+export function EmptyState({ icon = 'bookOpen', titleKey, bodyKey, action }: {
+  icon?: IconName; titleKey?: MessageKey; bodyKey?: MessageKey; action?: ReactNode;
+} = {}) {
   const { t } = useApp();
   return (
-    <div className="state card">
-      <h2>{t('common.empty.title')}</h2>
-      <p className="muted">{t('common.empty.body')}</p>
+    <div className="state card empty-state">
+      <span className="icon-tile tone-accent big" aria-hidden="true"><Icon name={icon} size={28} /></span>
+      <h2>{t(titleKey ?? 'common.empty.title')}</h2>
+      <p className="muted">{t(bodyKey ?? 'common.empty.body')}</p>
+      {action}
     </div>
   );
 }
@@ -28,13 +318,14 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   const { t } = useApp();
   const apiErr = error instanceof ApiError ? error : null;
   return (
-    <div className="state card" role="alert">
+    <div className="state card empty-state" role="alert">
+      <span className="icon-tile tone-danger big" aria-hidden="true"><Icon name="alert" size={28} /></span>
       <h2>{t('common.error.title')}</h2>
       <p>{apiErr ? t(apiErr.messageKey) : t('common.error.body')}</p>
       {apiErr?.correlationId && (
         <p className="muted">{t('common.requestId', { id: apiErr.correlationId })}</p>
       )}
-      {onRetry && <button className="btn" onClick={onRetry}>{t('common.retry')}</button>}
+      {onRetry && <Button icon="refresh" onClick={onRetry}>{t('common.retry')}</Button>}
     </div>
   );
 }
@@ -49,21 +340,16 @@ export class ErrorBoundary extends Component<BoundaryProps, { failed: boolean }>
 export function BoundaryFallback() {
   const { t } = useApp();
   return (
-    <div className="state card" role="alert">
+    <div className="state card empty-state" role="alert">
+      <span className="icon-tile tone-danger big" aria-hidden="true"><Icon name="alert" size={28} /></span>
       <h2>{t('common.error.title')}</h2>
       <p>{t('common.error.body')}</p>
-      <button className="btn" onClick={() => window.location.reload()}>{t('common.retry')}</button>
+      <Button icon="refresh" onClick={() => window.location.reload()}>{t('common.retry')}</Button>
     </div>
   );
 }
 
-// --- Completion-slice shared components (all strings via i18n keys) -------
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api';
-import { statusKey, str } from '../lib/adapters';
-import type { Rec } from '../lib/adapters';
-import type { MessageKey } from '../i18n/messages';
-
+// --- Data helpers -------------------------------------------------------------
 export interface FetchState<T> {
   data: T | null; error: unknown; loading: boolean; reload: () => void;
 }
@@ -87,6 +373,7 @@ export function useFetch<T>(path: string | null): FetchState<T> {
   return { data, error, loading, reload };
 }
 
+// --- Toasts: legacy single + stacked typed ------------------------------------
 export function Toast({ message }: { message: string | null }) {
   if (!message) return null;
   return <div className="toast" role="status" aria-live="polite">{message}</div>;
@@ -104,34 +391,76 @@ export function useToast(): [string | null, (m: string) => void] {
   return [msg, show];
 }
 
-export function ConfirmDialog({ open, messageKey, onConfirm, onCancel }: {
+export interface ToastItem { id: number; message: string; tone: Tone }
+/** Stacked toasts: const [toasts, push] = useToasts(); render <ToastStack items={toasts}/> */
+export function useToasts(): [ToastItem[], (message: string, tone?: Tone) => void] {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  const push = useCallback((message: string, tone: Tone = 'success') => {
+    const id = Date.now() + Math.random();
+    setItems((cur) => [...cur.slice(-3), { id, message, tone }]);
+    window.setTimeout(() => setItems((cur) => cur.filter((i) => i.id !== id)),
+      tone === 'danger' || tone === 'warning' ? 10000 : 4500);
+  }, []);
+  return [items, push];
+}
+
+const TONE_ICON: Record<Tone, IconName> = {
+  neutral: 'info', accent: 'info', info: 'info',
+  success: 'checkCircle', warning: 'alert', danger: 'ban',
+};
+export function ToastStack({ items }: { items: ToastItem[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="toast-stack" aria-live="polite">
+      {items.map((i) => (
+        <div key={i.id} className={`toast-item tone-${i.tone}`}>
+          <Icon name={TONE_ICON[i.tone]} size={18} /><span>{i.message}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function ConfirmDialog({ open, messageKey, onConfirm, onCancel, titleKey, confirmKey, danger = true }: {
   open: boolean; messageKey: MessageKey;
   onConfirm: () => void; onCancel: () => void;
+  titleKey?: MessageKey; confirmKey?: MessageKey; danger?: boolean;
 }) {
   const { t } = useApp();
+  const ref = useOverlay(open, onCancel);
   if (!open) return null;
   return (
-    <div className="dialog-backdrop" role="presentation" onClick={onCancel}>
-      <div className="dialog card" role="alertdialog" aria-modal="true"
-        aria-label={t(messageKey)} onClick={(e) => e.stopPropagation()}>
+    <div className="dialog-backdrop sheet-backdrop" role="presentation" onClick={onCancel}>
+      <div ref={ref} className="dialog card sheet-dialog" role="alertdialog" aria-modal="true"
+        aria-label={t(titleKey ?? messageKey)} onClick={(e) => e.stopPropagation()}>
+        <span className={`icon-tile ${danger ? 'tone-danger' : 'tone-accent'} big`} aria-hidden="true">
+          <Icon name={danger ? 'alert' : 'info'} size={26} />
+        </span>
+        {titleKey && <h2>{t(titleKey)}</h2>}
         <p>{t(messageKey)}</p>
         <div className="exam-actions">
-          <button type="button" className="btn danger" onClick={onConfirm} autoFocus>
-            {t('common.confirm')}
-          </button>
-          <button type="button" className="btn secondary" onClick={onCancel}>
-            {t('common.cancel')}
-          </button>
+          <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} autoFocus>
+            {t(confirmKey ?? 'common.confirm')}
+          </Button>
+          <Button variant="secondary" onClick={onCancel}>{t('common.cancel')}</Button>
         </div>
       </div>
     </div>
   );
 }
 
+const STATUS_TONE: Record<string, Tone> = {
+  active: 'success', approved: 'success', graded: 'success', resolved: 'success',
+  published: 'success', free: 'success', open: 'info', in_progress: 'info',
+  pending: 'warning', payment_submitted: 'warning', draft: 'warning',
+  rejected: 'danger', banned: 'danger', suspended: 'danger', expired: 'danger',
+  cancelled: 'neutral', closed: 'neutral', archived: 'neutral', abandoned: 'neutral',
+};
 export function StatusBadge({ value }: { value: unknown }) {
   const { t } = useApp();
   const key = statusKey(value);
-  return <span className="badge">{key ? t(key) : str(value)}</span>;
+  const tone = STATUS_TONE[str(value)] ?? 'neutral';
+  return <span className={`badge tone-${tone}`}>{key ? t(key) : str(value)}</span>;
 }
 
 export function Pagination({ page, pages, onPage }: {
@@ -141,23 +470,22 @@ export function Pagination({ page, pages, onPage }: {
   if (pages <= 1) return null;
   return (
     <nav className="pagination" aria-label={t('common.pageOf', { page, pages })}>
-      <button type="button" className="btn secondary" disabled={page <= 1}
-        onClick={() => onPage(page - 1)}>{t('common.previous')}</button>
+      <Button variant="secondary" size="sm" icon="chevronLeft" disabled={page <= 1}
+        onClick={() => onPage(page - 1)}>{t('common.previous')}</Button>
       <span aria-live="polite">{t('common.pageOf', { page, pages })}</span>
-      <button type="button" className="btn secondary" disabled={page >= pages}
-        onClick={() => onPage(page + 1)}>{t('common.next')}</button>
+      <Button variant="secondary" size="sm" disabled={page >= pages}
+        onClick={() => onPage(page + 1)}>{t('common.next')}<Icon name="chevronRight" size={16} /></Button>
     </nav>
   );
 }
 
 export interface Column { labelKey: MessageKey; render: (row: Rec) => ReactNode }
-
 export function DataTable({ columns, rows, rowKey = 'id' }: {
   columns: Column[]; rows: Rec[]; rowKey?: string;
 }) {
   const { t } = useApp();
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={t('common.tableRegion')}>
       <table className="table">
         <thead><tr>{columns.map((c) => <th key={c.labelKey} scope="col">{t(c.labelKey)}</th>)}</tr></thead>
         <tbody>
@@ -173,11 +501,11 @@ export function DataTable({ columns, rows, rowKey = 'id' }: {
 }
 
 /** Loading / error / empty / content switch used by every list page. */
-export function ListState({ loading, error, empty, onRetry, children }: {
+export function ListState({ loading, error, empty, onRetry, children, skeleton }: {
   loading: boolean; error: unknown; empty: boolean;
-  onRetry?: () => void; children: ReactNode;
+  onRetry?: () => void; children: ReactNode; skeleton?: 'lines' | 'cards' | 'table';
 }) {
-  if (loading) return <Skeleton rows={4} />;
+  if (loading) return <Skeleton rows={4} variant={skeleton} />;
   if (error) return <ErrorState error={error} onRetry={onRetry} />;
   if (empty) return <EmptyState />;
   return <>{children}</>;
@@ -188,17 +516,26 @@ export function Field({ labelKey, labelParams, error, children, hintKey }: {
   error?: string; hintKey?: MessageKey; children: ReactNode;
 }) {
   const { t, locale } = useApp();
+  const errorId = useId();
   const params = labelParams
     ? Object.fromEntries(Object.entries(labelParams).map(([k, v]) => [
       k, typeof v === 'number'
         ? new Intl.NumberFormat(locale === 'bn' ? 'bn-BD' : 'en-GB').format(v) : v,
     ]))
     : undefined;
+  // Wire the control to its error programmatically (aria-invalid +
+  // aria-describedby), not just visually (P1-11).
+  const control = isValidElement(children)
+    ? cloneElement(children as ReactElement<Record<string, unknown>>, {
+      'aria-invalid': error ? true : undefined,
+      'aria-describedby': error ? errorId : undefined,
+    })
+    : children;
   return (
     <label className="field">
       <span>{t(labelKey, params)}{hintKey ? ` (${t(hintKey)})` : ''}</span>
-      {children}
-      {error && <span className="field-error" role="alert">{error}</span>}
+      {control}
+      {error && <span id={errorId} className="field-error" role="alert">{error}</span>}
     </label>
   );
 }

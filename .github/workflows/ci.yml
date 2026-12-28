@@ -1,25 +1,190 @@
 name: CI
+
 on: [push, pull_request]
+
+# Least privilege: CI only reads the repo. No job may write, comment, or
+# publish. Bump action pins deliberately (SHA + version comment together).
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Host runs PHP 8.5; 8.4 kept in the matrix until 8.5 is proven everywhere.
+  PHP_EXTENSIONS: mbstring, xml, curl, zip, sqlite3, pdo_sqlite, pdo_mysql, intl, bcmath, gd
+
 jobs:
-  backend:
+  secret-scan:
+    name: Secret scan (tracked files)
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # High-confidence patterns only (grep-based; no third-party action or
+      # license needed). A hit means a real credential shape was committed:
+      # rotate it first, then remove it from history — deleting the line is
+      # not enough. Placeholders in *.example files are excluded.
+      - name: Scan for committed secrets
+        run: |
+          set -uo pipefail
+          patterns='-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}|sk_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}'
+          hits="$(git grep -nIE -e "$patterns" -- . \
+            ':(exclude)*.example' ':(exclude)*package-lock.json' \
+            ':(exclude)docs/AUDIT.md' ':(exclude).github/workflows/ci.yml' || true)"
+          if [ -n "$hits" ]; then
+            echo "::error::Possible committed secret(s) found:"
+            echo "$hits" | cut -c1-160
+            exit 1
+          fi
+          # Real .env / key files must never be tracked.
+          tracked="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$' | grep -v '\.example$' || true)"
+          if [ -n "$tracked" ]; then
+            echo "::error::Tracked env/key file(s): $tracked"
+            exit 1
+          fi
+          echo "secret scan clean"
+
+  backend:
+    name: Backend (PHP ${{ matrix.php }}, SQLite)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5']
     defaults: { run: { working-directory: backend } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: shivammathur/setup-php@v2
-        with: { php-version: '8.4', extensions: mbstring, xml, curl, zip, sqlite3, pdo_sqlite, intl, bcmath, gd }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+      - name: Cache Composer downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer
+          key: composer-${{ matrix.php }}-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: composer-${{ matrix.php }}-
       - run: composer install --no-interaction --prefer-dist
       - run: cp .env.example .env && php artisan key:generate
+      - name: PHP syntax lint (app, routes, config, database, tests)
+        run: |
+          find app routes config database tests -name '*.php' -print0 \
+            | xargs -0 -n1 -P4 php -l > /dev/null
+          echo "php -l clean"
+      # Pint ships in require-dev but has no pint.json/baseline yet and the
+      # tree is not Pint-clean, so it is advisory until a baseline is adopted
+      # (see docs/UPGRADE_GAPS.md §14). Remove continue-on-error then.
+      - name: Pint (advisory until baseline adopted)
+        continue-on-error: true
+        run: vendor/bin/pint --test
       - run: php artisan test
       - run: composer audit
+
+  backend-mysql:
+    name: Backend migrations + tests (MySQL 8)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: porikkhar_hall_test
+          MYSQL_USER: porikkhar
+          MYSQL_PASSWORD: ci-only-password
+          MYSQL_ROOT_PASSWORD: ci-only-root-password
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-only-root-password"
+          --health-interval=5s --health-timeout=3s --health-retries=20
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_DATABASE: porikkhar_hall_test
+      DB_USERNAME: porikkhar
+      DB_PASSWORD: ci-only-password
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.5'
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+      - name: Cache Composer downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer
+          key: composer-8.5-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: composer-8.5-
+      - run: composer install --no-interaction --prefer-dist
+      - run: cp .env.example .env && php artisan key:generate
+      # Production runs MySQL/MariaDB on cPanel; SQLite CI alone misses
+      # index-length/enum/JSON/FK-order failures. Fresh install path first:
+      - name: migrate:fresh + full seed (first-install path)
+        env:
+          SEED_ROOT_NAME: CI Root
+          SEED_ROOT_EMAIL: root@ci.test
+          SEED_ROOT_PASSWORD: ci-root-password-123
+        run: php artisan migrate:fresh --seed --force
+      # Update path: PermissionSeeder must stay safely re-runnable.
+      - name: PermissionSeeder re-run (update path, must be idempotent)
+        run: php artisan db:seed --class=PermissionSeeder --force
+      # phpunit.xml sets DB_CONNECTION=sqlite without force, so the exported
+      # MySQL env above wins for the test run.
+      - name: Test suite against MySQL
+        run: php artisan test
+
+  smoke:
+    name: Smoke (scripts/smoke.sh)
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: '8.5'
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+      - name: Cache Composer downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/composer
+          key: composer-8.5-${{ hashFiles('backend/composer.lock') }}
+          restore-keys: composer-8.5-
+      - run: composer install --no-interaction --prefer-dist --working-dir=backend
+      - run: bash scripts/smoke.sh
+
   frontend:
+    name: Frontend (test, typecheck, build, audit)
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: frontend } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm test --if-present
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run build
+      - run: npm audit --audit-level=high
+
+  cloudflare:
+    name: Cloudflare relay (test, typecheck, audit)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: cloudflare } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
       - run: npm audit --audit-level=high

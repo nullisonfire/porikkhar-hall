@@ -7,13 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class SupportMessage extends Model
 {
-    protected $fillable = ['conversation_id', 'sender_id', 'body', 'attachment_id'];
+    protected $fillable = ['conversation_id', 'sender_id', 'body', 'attachment_id', 'read_at'];
 
     protected function casts(): array
     {
-        return [
-
-        ];
+        return ['read_at' => 'datetime'];
     }
 
     public function conversation(): BelongsTo

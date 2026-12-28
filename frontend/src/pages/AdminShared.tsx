@@ -1,0 +1,705 @@
+// Slice C shared console kit: permission context, dense data table with
+// search/filter/sort/pagination/selection/bulk/CSV export, generic form
+// modal, cascade taxonomy pickers, honest unavailable state.
+// Every string goes through t(); server data renders via expressions.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { useApp } from '../context/AppContext';
+import { api, apiBase, ApiError } from '../lib/api';
+import { formatDate, formatMoney, localized, num, statusKey, str, unwrapList } from '../lib/adapters';
+import type { Rec } from '../lib/adapters';
+import type { MessageKey } from '../i18n/messages';
+import { formatNumber } from '../i18n/messages';
+import { Icon } from '../components/icons';
+import type { IconName } from '../components/icons';
+import {
+  Badge, Button, EmptyState, ErrorState, Field, Modal, Pagination, Skeleton, StatusBadge, Switch,
+} from '../components/ui';
+import type { Tone } from '../components/ui';
+
+export { formatDate, formatMoney, localized, num, str };
+export type { Rec };
+
+// --- Console context (toast + confirm + identity provided by AdminPages) ---
+export interface ConsoleCtx {
+  variant: 'admin' | 'root';
+  isRoot: boolean;
+  can: (...keys: string[]) => boolean;
+  toast: (message: string, tone?: Tone) => void;
+  confirm: (messageKey: MessageKey, opts?: { titleKey?: MessageKey; confirmKey?: MessageKey; danger?: boolean; params?: Record<string, string | number> }) => Promise<boolean>;
+}
+const Ctx = createContext<ConsoleCtx | null>(null);
+export const ConsoleProvider = Ctx.Provider;
+export function useConsole(): ConsoleCtx {
+  const ctx = useContext(Ctx);
+  if (!ctx) throw new Error('useConsole outside console');
+  return ctx;
+}
+
+/** 404/501 from a not-yet-landed Slice D endpoint = honest unavailable. */
+export const isUnavailable = (e: unknown): boolean =>
+  e instanceof ApiError && (e.status === 404 || e.status === 501);
+
+export function Unavailable({ error, onRetry }: { error?: unknown; onRetry?: () => void }) {
+  const { t } = useApp();
+  if (error && !isUnavailable(error)) return <ErrorState error={error} onRetry={onRetry} />;
+  return (
+    <EmptyState icon="wrench" titleKey="adm.unavailable.title" bodyKey="adm.unavailable.body"
+      action={onRetry ? <Button variant="secondary" icon="refresh" onClick={onRetry}>{t('common.retry')}</Button> : undefined} />
+  );
+}
+
+export function Denied({ rootOnly }: { rootOnly?: boolean }) {
+  const { t, navigate } = useApp();
+  return (
+    <EmptyState icon="lock" titleKey="adm.denied.title"
+      bodyKey={rootOnly ? 'adm.denied.rootOnly' : 'adm.denied.body'}
+      action={rootOnly
+        ? <Button icon="dashboard" onClick={() => navigate('/admin')}>{t('adm.goAdmin')}</Button>
+        : undefined} />
+  );
+}
+
+/** Run a mutation with busy state + toast; returns true on success. */
+export function useAction() {
+  const { t } = useApp();
+  const { toast } = useConsole();
+  const [busy, setBusy] = useState(false);
+  const run = useCallback(async (
+    fn: () => Promise<unknown>,
+    successKey: MessageKey = 'common.doneOk',
+  ): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await fn();
+      toast(t(successKey));
+      return true;
+    } catch (e) {
+      toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+      return false;
+    } finally { setBusy(false); }
+  }, [t, toast]);
+  return { busy, run };
+}
+
+export const qs = (params: Record<string, string | number | undefined | null>): string => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
+  }
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+
+/** Nested user/plan/level cell: name + muted email/subtitle. */
+export function PersonCell({ rec, fallback }: { rec: unknown; fallback?: unknown }) {
+  const r = (rec ?? {}) as Rec;
+  const name = str(r.name) || str(fallback);
+  if (!name && !r.email) return <span className="muted">{'—'}</span>;
+  return (
+    <span>
+      <strong>{name}</strong>
+      {r.email ? <span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{str(r.email)}</span> : null}
+    </span>
+  );
+}
+
+export function BoolBadge({ value }: { value: unknown }) {
+  const { t } = useApp();
+  return value
+    ? <Badge tone="success">{t('common.active')}</Badge>
+    : <Badge tone="neutral">{t('common.inactive')}</Badge>;
+}
+
+export function DateCell({ value }: { value: unknown }) {
+  const { locale } = useApp();
+  if (!value) return <span className="muted">{'—'}</span>;
+  return <span className="num">{formatDate(locale, value)}</span>;
+}
+
+export function MoneyCell({ value }: { value: unknown }) {
+  const { locale } = useApp();
+  return <span className="num">{formatMoney(locale, value)}</span>;
+}
+
+export function NumCell({ value }: { value: unknown }) {
+  const { locale } = useApp();
+  return <span className="num">{formatNumber(locale, num(value))}</span>;
+}
+
+// --- CSV -------------------------------------------------------------------
+function csvCell(v: string): string {
+  const guarded = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v; // formula-injection guard
+  return `"${guarded.replace(/"/g, '""')}"`;
+}
+export function downloadCsv(filename: string, headers: string[], rows: string[][]) {
+  const body = [headers, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([`﻿${body}`], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = filename; a.click();
+  URL.revokeObjectURL(url);
+}
+
+// --- Generic form modal ------------------------------------------------------
+export interface FieldOption { value: string; labelKey?: MessageKey; label?: string }
+export interface FieldDef {
+  name: string; labelKey: MessageKey;
+  kind?: 'text' | 'number' | 'textarea' | 'select' | 'switch' | 'datetime' | 'date' | 'email' | 'color';
+  options?: FieldOption[]; required?: boolean; hintKey?: MessageKey;
+  /** Number inputs only: native bounds/step (server + validate re-check). */
+  min?: number; max?: number; step?: number;
+  /** Number inputs only: cap that applies only while a sibling field
+   *  holds a given value (e.g. discount_value ≤99 only for percent). */
+  maxWhen?: { field: string; equals: string; max: number };
+}
+export type FormValues = Record<string, string | boolean>;
+
+export function toFormValues(fields: FieldDef[], rec?: Rec | null): FormValues {
+  const out: FormValues = {};
+  for (const f of fields) {
+    const v = rec?.[f.name];
+    if (f.kind === 'switch') out[f.name] = v === true || v === 1 || v === '1';
+    else if (f.kind === 'datetime') out[f.name] = v ? str(v).slice(0, 16) : '';
+    else if (f.kind === 'date') out[f.name] = v ? str(v).slice(0, 10) : '';
+    else out[f.name] = v === null || v === undefined ? '' : str(v);
+  }
+  return out;
+}
+
+/** Convert form values to an API payload (empty optional -> null). */
+export function toPayload(fields: FieldDef[], values: FormValues): Rec {
+  const out: Rec = {};
+  for (const f of fields) {
+    const v = values[f.name];
+    if (f.kind === 'switch') out[f.name] = v === true;
+    else if (v === '' || v === undefined) out[f.name] = f.required ? '' : null;
+    else if (f.kind === 'number') out[f.name] = Number(v);
+    else if (f.kind === 'datetime') out[f.name] = new Date(str(v)).toISOString();
+    else out[f.name] = v;
+  }
+  return out;
+}
+
+export function FormFields({ fields, values, onChange }: {
+  fields: FieldDef[]; values: FormValues;
+  onChange: (name: string, value: string | boolean) => void;
+}) {
+  const { t } = useApp();
+  return (
+    <>
+      {fields.map((f) => {
+        const v = values[f.name];
+        if (f.kind === 'switch') {
+          return (
+            <div key={f.name} className="field" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <Switch checked={v === true} onChange={(nv) => onChange(f.name, nv)} label={t(f.labelKey)} />
+              <span>{t(f.labelKey)}</span>
+            </div>
+          );
+        }
+        return (
+          <Field key={f.name} labelKey={f.labelKey} hintKey={f.hintKey}>
+            {f.kind === 'select' ? (
+              <select value={str(v)} required={f.required}
+                onChange={(e) => onChange(f.name, e.target.value)}>
+                {!f.required && <option value="">{t('common.select')}</option>}
+                {(f.options ?? []).map((o) => (
+                  <option key={o.value} value={o.value}>{o.labelKey ? t(o.labelKey) : o.label}</option>
+                ))}
+              </select>
+            ) : f.kind === 'textarea' ? (
+              <textarea value={str(v)} required={f.required} rows={4}
+                onChange={(e) => onChange(f.name, e.target.value)} />
+            ) : (
+              <input
+                type={f.kind === 'number' ? 'number' : f.kind === 'datetime' ? 'datetime-local'
+                  : f.kind === 'date' ? 'date' : f.kind === 'email' ? 'email'
+                  : f.kind === 'color' ? 'color' : 'text'}
+                value={str(v)} required={f.required}
+                min={f.kind === 'number' ? f.min : undefined}
+                max={f.kind === 'number'
+                  ? (f.maxWhen && str(values[f.maxWhen.field]) === f.maxWhen.equals
+                    ? f.maxWhen.max : f.max)
+                  : undefined}
+                step={f.kind === 'number' ? (f.step ?? 'any') : undefined}
+                onChange={(e) => onChange(f.name, e.target.value)} />
+            )}
+          </Field>
+        );
+      })}
+    </>
+  );
+}
+
+export function FormModal({ open, titleKey, fields, initial, onClose, onSubmit, submitKey, validate, children }: {
+  open: boolean; titleKey: MessageKey; fields: FieldDef[]; initial?: Rec | null;
+  onClose: () => void;
+  onSubmit: (payload: Rec, values: FormValues) => Promise<boolean>;
+  submitKey?: MessageKey; children?: ReactNode;
+  /**
+   * Optional localised validation: return a message key to block the
+   * submit with that bn/en error shown inline (native browser bubbles
+   * would not follow the app locale), or null to proceed.
+   */
+  validate?: (payload: Rec) => MessageKey | null;
+}) {
+  const { t } = useApp();
+  const { variant } = useConsole();
+  const [values, setValues] = useState<FormValues>({});
+  const [busy, setBusy] = useState(false);
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpen.current) { setValues(toFormValues(fields, initial)); setErrorKey(null); }
+    wasOpen.current = open;
+  }, [open, fields, initial]);
+  if (!open) return null;
+  const submit = async () => {
+    const payload = toPayload(fields, values);
+    const problem = validate?.(payload) ?? null;
+    if (problem) { setErrorKey(problem); return; }
+    setErrorKey(null);
+    setBusy(true);
+    const ok = await onSubmit(payload, values);
+    setBusy(false);
+    if (ok) onClose();
+  };
+  return (
+    <Modal open={open} onClose={onClose} titleKey={titleKey} wide>
+      <form noValidate={!!validate} onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <FormFields fields={fields} values={values}
+          onChange={(name, value) => {
+            setErrorKey(null);
+            setValues((cur) => ({ ...cur, [name]: value }));
+          }} />
+        {errorKey && (
+          <div className="alert error" role="alert">
+            <Icon name="alert" size={18} />{t(errorKey)}
+          </div>
+        )}
+        {children}
+        <div className="exam-actions" style={{ marginTop: 8 }}>
+          <Button variant={variant} type="submit" loading={busy} icon="check">
+            {t(submitKey ?? 'common.save')}
+          </Button>
+          <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Read-only detail modal: label/value rows. */
+export function DetailModal({ open, titleKey, rows, onClose }: {
+  open: boolean; titleKey: MessageKey;
+  rows: [MessageKey, ReactNode][]; onClose: () => void;
+}) {
+  const { t } = useApp();
+  if (!open) return null;
+  return (
+    <Modal open={open} onClose={onClose} titleKey={titleKey} wide>
+      <div className="table-wrap">
+        <table className="table">
+          <tbody>
+            {rows.map(([labelKey, value], i) => (
+              <tr key={`${labelKey}-${i}`}>
+                <th scope="row" style={{ width: '34%' }}>{t(labelKey)}</th>
+                <td>{value ?? <span className="muted">{'—'}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="exam-actions" style={{ marginTop: 12 }}>
+        <Button variant="secondary" onClick={onClose}>{t('common.close')}</Button>
+      </div>
+    </Modal>
+  );
+}
+
+export const prettyJson = (v: unknown): string => {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v, null, 2); } catch { return str(v); }
+};
+
+// --- Taxonomy pickers ---------------------------------------------------------
+const optionCache = new Map<string, Promise<Rec[]>>();
+/** Admin list first (includes inactive), public catalog as fallback. */
+export function fetchOptions(resource: 'tracks' | 'levels' | 'subjects' | 'chapters' | 'plans'): Promise<Rec[]> {
+  const cached = optionCache.get(resource);
+  if (cached) return cached;
+  const p = (async (): Promise<Rec[]> => {
+    for (const base of [`/admin/${resource}`, `/catalog/${resource}`]) {
+      try {
+        const data = await api<unknown>(`${base}?per_page=100`);
+        const items = unwrapList(data).items;
+        if (items.length || base.startsWith('/catalog')) return items;
+      } catch { /* try next */ }
+    }
+    return [];
+  })();
+  optionCache.set(resource, p);
+  return p;
+}
+export const clearOptionCache = () => optionCache.clear();
+
+export function useOptions(resource: 'tracks' | 'levels' | 'subjects' | 'chapters' | 'plans'): Rec[] {
+  const [rows, setRows] = useState<Rec[]>([]);
+  useEffect(() => {
+    let live = true;
+    fetchOptions(resource).then((r) => { if (live) setRows(r); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [resource]);
+  return rows;
+}
+
+export function Picker({ labelKey, rows, value, onChange, required, allKey }: {
+  labelKey: MessageKey; rows: Rec[]; value: string;
+  onChange: (v: string) => void; required?: boolean; allKey?: MessageKey;
+}) {
+  const { t, locale } = useApp();
+  return (
+    <Field labelKey={labelKey}>
+      <select value={value} required={required} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{t(allKey ?? 'common.select')}</option>
+        {rows.map((r) => (
+          <option key={str(r.id)} value={str(r.id)}>{localized(r, 'name', locale) || str(r.id)}</option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+export interface CascadeValue { track_id: string; level_id: string; subject_id: string; chapter_id: string }
+export const emptyCascade: CascadeValue = { track_id: '', level_id: '', subject_id: '', chapter_id: '' };
+
+export function CascadePicker({ value, onChange, depth = 4, requiredSubject }: {
+  value: CascadeValue; onChange: (v: CascadeValue) => void;
+  depth?: 2 | 3 | 4; requiredSubject?: boolean;
+}) {
+  const tracks = useOptions('tracks');
+  const levels = useOptions('levels');
+  const subjects = useOptions('subjects');
+  const chapters = useOptions('chapters');
+  const fLevels = value.track_id ? levels.filter((l) => str(l.track_id) === value.track_id) : levels;
+  const fSubjects = value.level_id ? subjects.filter((s) => str(s.level_id) === value.level_id) : subjects;
+  const fChapters = value.subject_id ? chapters.filter((c) => str(c.subject_id) === value.subject_id) : chapters;
+  return (
+    <div className="grid cols-2" style={{ gap: 12 }}>
+      <Picker labelKey="adm.track" rows={tracks} value={value.track_id}
+        onChange={(v) => onChange({ track_id: v, level_id: '', subject_id: '', chapter_id: '' })} />
+      <Picker labelKey="adm.level" rows={fLevels} value={value.level_id}
+        onChange={(v) => onChange({ ...value, level_id: v, subject_id: '', chapter_id: '' })} />
+      {depth >= 3 && (
+        <Picker labelKey="adm.subject" rows={fSubjects} value={value.subject_id} required={requiredSubject}
+          onChange={(v) => onChange({ ...value, subject_id: v, chapter_id: '' })} />
+      )}
+      {depth >= 4 && (
+        <Picker labelKey="adm.chapter" rows={fChapters} value={value.chapter_id}
+          onChange={(v) => onChange({ ...value, chapter_id: v })} />
+      )}
+    </div>
+  );
+}
+
+// --- Dense data table section -------------------------------------------------
+export interface Col {
+  key: string; labelKey: MessageKey; sort?: string;
+  render?: (row: Rec) => ReactNode;
+}
+export interface FilterDef { param: string; labelKey: MessageKey; options: FieldOption[] }
+export interface BulkDef {
+  labelKey: MessageKey; icon?: IconName; danger?: boolean;
+  run: (rows: Rec[], reload: () => void) => Promise<void>;
+}
+
+export function TableSection({
+  endpoint, columns, filters = [], searchParam = 'q', dateRange = false,
+  exportType, extraParams, rowActions, bulk = [], toolbar, selectable = true,
+  emptyIcon = 'list', reloadKey = 0, onData, searchPlaceholderKey,
+}: {
+  endpoint: string; columns: Col[]; filters?: FilterDef[];
+  searchParam?: 'q' | 'search' | null; dateRange?: boolean;
+  exportType?: string; extraParams?: Record<string, string>;
+  rowActions?: (row: Rec, reload: () => void) => ReactNode;
+  bulk?: BulkDef[]; toolbar?: ReactNode; selectable?: boolean;
+  emptyIcon?: IconName; reloadKey?: number;
+  onData?: (items: Rec[], raw: Rec) => void;
+  searchPlaceholderKey?: MessageKey;
+}) {
+  const { t, locale } = useApp();
+  const { toast, confirm } = useConsole();
+  const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
+  const [filterVals, setFilterVals] = useState<Record<string, string>>({});
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(20);
+  const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [items, setItems] = useState<Rec[]>([]);
+  const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((v) => v + 1), []);
+  const extraKey = JSON.stringify(extraParams ?? {});
+
+  useEffect(() => {
+    const id = window.setTimeout(() => { setDebouncedQ(q.trim()); setPage(1); }, 350);
+    return () => window.clearTimeout(id);
+  }, [q]);
+
+  const path = useMemo(() => endpoint + qs({
+    page, per_page: perPage,
+    ...(searchParam && debouncedQ ? { [searchParam]: debouncedQ } : {}),
+    ...filterVals,
+    ...(dateRange && from ? { from } : {}),
+    ...(dateRange && to ? { to } : {}),
+    ...(sort ? { sort: sort.key, direction: sort.dir } : {}),
+    ...(JSON.parse(extraKey) as Record<string, string>),
+  }), [endpoint, page, perPage, searchParam, debouncedQ, filterVals, dateRange, from, to, sort, extraKey]);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true); setError(null);
+    api<unknown>(path)
+      .then((data) => {
+        if (!live) return;
+        const parsed = unwrapList(data);
+        setItems(parsed.items); setPages(parsed.pages); setTotal(parsed.total);
+        setSelected(new Set());
+        onData?.(parsed.items, (data ?? {}) as Rec);
+      })
+      .catch((e: unknown) => { if (live) setError(e); })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+    // onData is a stable-enough callback from section components.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path, tick, reloadKey]);
+
+  const sortedItems = useMemo(() => {
+    if (!sort) return items;
+    const dir = sort.dir === 'asc' ? 1 : -1;
+    return [...items].sort((a, b) => {
+      const av = a[sort.key]; const bv = b[sort.key];
+      const an = Number(av); const bn = Number(bv);
+      if (!Number.isNaN(an) && !Number.isNaN(bn) && av !== null && bv !== null) return (an - bn) * dir;
+      return str(av).localeCompare(str(bv)) * dir;
+    });
+  }, [items, sort]);
+
+  const rowId = (row: Rec, i: number) => str(row.id ?? row.fingerprint ?? row.key ?? i);
+  const selectedRows = sortedItems.filter((row, i) => selected.has(rowId(row, i)));
+  const allSelected = sortedItems.length > 0 && selectedRows.length === sortedItems.length;
+
+  const doExport = async () => {
+    if (exportType) {
+      try {
+        const res = await fetch(`${apiBase}/admin/exports/${exportType}${qs({
+          q: debouncedQ || undefined, status: filterVals.status,
+          from: from || undefined, to: to || undefined,
+        })}`, { credentials: 'include', headers: { Accept: 'text/csv' } });
+        if (res.ok) {
+          const url = URL.createObjectURL(await res.blob());
+          const a = document.createElement('a');
+          a.href = url; a.download = `${exportType}.csv`; a.click();
+          URL.revokeObjectURL(url);
+          toast(t('adm.exportOk'));
+          return;
+        }
+      } catch { /* fall through to client CSV */ }
+      toast(t('adm.exportFallback'), 'warning');
+    }
+    downloadCsv(
+      `${endpoint.replace(/[^a-z0-9]+/gi, '-')}.csv`,
+      columns.map((c) => t(c.labelKey)),
+      sortedItems.map((row) => columns.map((c) => {
+        const v = row[c.key];
+        return v && typeof v === 'object' ? prettyJson(v) : str(v);
+      })),
+    );
+    if (!exportType) toast(t('adm.exportOk'));
+  };
+
+  const runBulk = async (def: BulkDef) => {
+    if (!(await confirm('adm.bulkConfirm', { danger: def.danger, params: { count: selectedRows.length } }))) return;
+    let ok = 0; let fail = 0;
+    try {
+      await def.run(selectedRows, reload);
+      ok = selectedRows.length;
+    } catch { fail = selectedRows.length; }
+    toast(fail ? t('adm.bulkPartial', { ok, fail }) : t('adm.bulkDone', { count: ok }),
+      fail ? 'danger' : 'success');
+    setSelected(new Set());
+    reload();
+  };
+
+  const toggleSort = (col: Col) => {
+    const key = col.sort ?? col.key;
+    setSort((cur) => cur?.key === key
+      ? { key, dir: cur.dir === 'asc' ? 'desc' : 'asc' }
+      : { key, dir: 'asc' });
+    setPage(1);
+  };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 12 }}>
+        {searchParam && (
+          <div className="search-box">
+            <Icon name="search" size={18} />
+            <input className="input" type="search" value={q}
+              placeholder={t(searchPlaceholderKey ?? 'common.searchPlaceholder')}
+              aria-label={t('common.search')}
+              onChange={(e) => setQ(e.target.value)} />
+          </div>
+        )}
+        {filters.map((f) => (
+          <label key={f.param} className="field" style={{ marginBottom: 0, minWidth: 150 }}>
+            <span>{t(f.labelKey)}</span>
+            <select value={filterVals[f.param] ?? ''}
+              onChange={(e) => { setFilterVals((cur) => ({ ...cur, [f.param]: e.target.value })); setPage(1); }}>
+              <option value="">{t('common.all')}</option>
+              {f.options.map((o) => (
+                <option key={o.value} value={o.value}>{o.labelKey ? t(o.labelKey) : o.label}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+        {dateRange && (
+          <>
+            <label className="field" style={{ marginBottom: 0 }}>
+              <span>{t('adm.from')}</span>
+              <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+            </label>
+            <label className="field" style={{ marginBottom: 0 }}>
+              <span>{t('adm.to')}</span>
+              <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
+            </label>
+          </>
+        )}
+        <label className="field" style={{ marginBottom: 0 }}>
+          <span>{t('adm.perPage')}</span>
+          <select value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
+            {[10, 20, 50].map((n) => <option key={n} value={n}>{formatNumber(locale, n)}</option>)}
+          </select>
+        </label>
+        <span style={{ flex: 1 }} />
+        {toolbar}
+        <Button variant="secondary" size="sm" icon="refresh" onClick={reload}>{t('adm.refresh')}</Button>
+        <Button variant="secondary" size="sm" icon="download" onClick={() => void doExport()}>
+          {t('adm.exportCsv')}
+        </Button>
+      </div>
+
+      {selectedRows.length > 0 && bulk.length > 0 && (
+        <div className="alert info" role="status" style={{ alignItems: 'center' }}>
+          <strong>{t('adm.selected', { count: selectedRows.length })}</strong>
+          <span className="row-actions">
+            {bulk.map((def) => (
+              <Button key={def.labelKey} size="sm" icon={def.icon}
+                variant={def.danger ? 'danger' : 'secondary'}
+                onClick={() => void runBulk(def)}>{t(def.labelKey)}</Button>
+            ))}
+          </span>
+        </div>
+      )}
+
+      {loading ? <Skeleton rows={5} variant="table" />
+        : error ? <Unavailable error={error} onRetry={reload} />
+        : sortedItems.length === 0 ? <EmptyState icon={emptyIcon} />
+        : (
+          <>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    {selectable && bulk.length > 0 && (
+                      <th scope="col">
+                        <input type="checkbox" checked={allSelected} aria-label={t('adm.selectAll')}
+                          onChange={(e) => setSelected(e.target.checked
+                            ? new Set(sortedItems.map((row, i) => rowId(row, i)))
+                            : new Set())} />
+                      </th>
+                    )}
+                    {columns.map((col) => (
+                      <th key={col.key} scope="col">
+                        <button type="button" className="icon-btn" style={{ width: 'auto', gap: 4, fontWeight: 700 }}
+                          aria-label={t('adm.sortBy', { label: t(col.labelKey) })}
+                          onClick={() => toggleSort(col)}>
+                          {t(col.labelKey)}
+                          {sort?.key === (col.sort ?? col.key) && (
+                            <Icon name={sort.dir === 'asc' ? 'chevronDown' : 'chevronRight'} size={14} />
+                          )}
+                        </button>
+                      </th>
+                    ))}
+                    {rowActions && <th scope="col">{t('common.actions')}</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedItems.map((row, i) => {
+                    const id = rowId(row, i);
+                    return (
+                      <tr key={id}>
+                        {selectable && bulk.length > 0 && (
+                          <td>
+                            <input type="checkbox" checked={selected.has(id)}
+                              aria-label={t('adm.selectRow')}
+                              onChange={(e) => setSelected((cur) => {
+                                const next = new Set(cur);
+                                if (e.target.checked) next.add(id); else next.delete(id);
+                                return next;
+                              })} />
+                          </td>
+                        )}
+                        {columns.map((col) => (
+                          <td key={col.key}>
+                            {col.render ? col.render(row)
+                              : col.key === 'status' || col.key === 'role' || col.key === 'mode'
+                                ? <StatusBadge value={row[col.key]} />
+                                : str(row[col.key]) || <span className="muted">{'—'}</span>}
+                          </td>
+                        ))}
+                        {rowActions && <td><span className="row-actions">{rowActions(row, reload)}</span></td>}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+              <Pagination page={page} pages={pages} onPage={setPage} />
+              <span className="muted">{t('common.total', { count: formatNumber(locale, total) })}</span>
+            </div>
+          </>
+        )}
+    </div>
+  );
+}
+
+/** Standard create/edit/delete CRUD wiring for a REST resource. */
+export function useCrud(resource: string) {
+  const { confirm } = useConsole();
+  const { run, busy } = useAction();
+  const create = (payload: Rec) => run(() => api(`/admin/${resource}`, { method: 'POST', body: payload }), 'common.savedOk');
+  const update = (id: unknown, payload: Rec) =>
+    run(() => api(`/admin/${resource}/${str(id)}`, { method: 'PUT', body: payload }), 'common.savedOk');
+  const remove = async (row: Rec, reload: () => void) => {
+    if (!(await confirm('common.confirmDelete'))) return;
+    if (await run(() => api(`/admin/${resource}/${str(row.id)}`, { method: 'DELETE' }), 'common.deletedOk')) reload();
+  };
+  return { create, update, remove, busy, run };
+}
+
+/** Enum filter/form options localized via status.* keys (bn/en); an
+ *  unmapped value falls back to the raw server enum, never invented text. */
+export const statusOptions = (values: string[]): FieldOption[] =>
+  values.map((v) => {
+    const key = statusKey(v);
+    return key ? { value: v, labelKey: key } : { value: v, label: v }; // scan-allow: raw-enum-fallback (unmapped server enum only)
+  });

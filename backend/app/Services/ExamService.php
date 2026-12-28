@@ -12,6 +12,7 @@ use App\Models\QuestionOption;
 use App\Models\Subject;
 use App\Models\Subscription;
 use App\Models\User;
+use App\Services\SettingsService;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -34,7 +35,76 @@ use Illuminate\Validation\ValidationException;
  */
 class ExamService
 {
-    public function __construct(private readonly ScoringService $scoring) {}
+    public function __construct(
+        private readonly ScoringService $scoring,
+        private readonly ?SettingsService $settings = null,
+    ) {}
+
+    private function settings(): SettingsService
+    {
+        return $this->settings ?? app(SettingsService::class);
+    }
+
+    /**
+     * S-11 entitled-harvesting mitigation. An entitled student can
+     * legitimately see questions (practice reveal is a feature), so
+     * this cannot eliminate harvesting — it bounds its rate and makes
+     * it visible: sustained practice/adhoc attempt creation is capped
+     * per user (40/hour, 150/day, 8000 distinct questions exposed per
+     * day, DB-counted so cache flushes do not reset it), and crossing
+     * half those rates records a deduped security-event anomaly for
+     * admin review. Residual: slow harvesting within caps, and
+     * multi-account harvesting, remain possible (SECURITY_LOOP3.md).
+     */
+    private function assertAttemptRate(User $user): void
+    {
+        $reason = DB::transaction(function () use ($user): ?string {
+            User::query()->lockForUpdate()->find($user->id);
+            $practice = fn () => ExamAttempt::query()->where('user_id', $user->id)
+                ->whereNotIn('mode', ['scheduled', 'model_test']);
+            $hourAttempts = $practice()->where('created_at', '>=', now()->subHour())->count();
+            $dayAttempts = $practice()->where('created_at', '>=', now()->subDay())->count();
+            $dayExposure = (int) DB::table('attempt_questions')
+                ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+                ->where('exam_attempts.user_id', $user->id)
+                ->whereNotIn('exam_attempts.mode', ['scheduled', 'model_test'])
+                ->where('exam_attempts.created_at', '>=', now()->subDay())
+                ->distinct()->count('attempt_questions.question_id');
+            $meta = ['attempts_last_hour' => $hourAttempts, 'attempts_last_day' => $dayAttempts,
+                'distinct_questions_last_day' => $dayExposure];
+
+            $blocked = $hourAttempts >= 40 ? 'attempts_per_hour'
+                : ($dayAttempts >= 150 ? 'attempts_per_day'
+                : ($dayExposure >= 8000 ? 'question_exposure_per_day' : null));
+            if ($blocked !== null) {
+                $this->recordAttemptAnomaly($user, 'attempt_rate_limited', 'warning',
+                    array_merge($meta, ['limit' => $blocked]), 10);
+
+                return $blocked;
+            }
+            if ($hourAttempts >= 20 || $dayExposure >= 4000) {
+                $this->recordAttemptAnomaly($user, 'attempt_harvesting_anomaly', 'warning', $meta, 60);
+            }
+
+            return null;
+        });
+        if ($reason !== null) {
+            throw new ApiException('attempt_rate_limited', 429,
+                'You are starting attempts too quickly. Please wait a while and try again.',
+                'আপনি খুব দ্রুত পরীক্ষা শুরু করছেন। কিছুক্ষণ অপেক্ষা করে আবার চেষ্টা করুন।',
+                ['limit' => $reason]);
+        }
+    }
+
+    /** Deduped security event (one per type per window per user). */
+    private function recordAttemptAnomaly(User $user, string $type, string $severity, array $meta, int $dedupeMinutes): void
+    {
+        $recent = DB::table('security_events')->where('user_id', $user->id)
+            ->where('type', $type)->where('created_at', '>=', now()->subMinutes($dedupeMinutes))->exists();
+        if (! $recent) {
+            \App\Support\SecurityRecorder::event(request(), $type, $severity, (int) $user->id, $meta);
+        }
+    }
 
     /**
      * Start an attempt.
@@ -43,16 +113,34 @@ class ExamService
      */
     public function startAttempt(User $user, array $config): ExamAttempt
     {
+        // S-11 harvesting throttle: practice/adhoc starts are capped
+        // per user (see assertAttemptRate). Scheduled/model exams are
+        // exempt — attempt_limit + window already bound them, and a
+        // student must never be locked out of a live exam by practice.
+        $examMode = ! empty($config['exam_id'])
+            ? Exam::query()->whereKey((int) $config['exam_id'])->value('mode') : null;
+        if (! in_array($examMode, ['scheduled', 'model_test'], true)) {
+            $this->assertAttemptRate($user);
+        }
+
         return DB::transaction(function () use ($user, $config): ExamAttempt {
             $this->lockUserAndClearExpired((int) $user->id);
 
             $exam = null;
             $mode = $config['mode'] ?? 'practice';
-            $questionCount = (int) ($config['question_count'] ?? 10);
+            if (empty($config['exam_id']) && $mode === 'practice'
+                && ! $this->settings()->flagEnabled('practice_mode')) {
+                throw new ApiException('feature_disabled', 403, 'Practice mode is currently unavailable.', 'অনুশীলন মোড এখন উপলব্ধ নয়।', ['feature' => 'practice_mode']);
+            }
+            $questionCount = (int) ($config['question_count']
+                ?? $this->settings()->int('exam.default_question_count', 10));
+            $defaultDuration = $this->settings()->int('exam.default_duration_minutes', 0);
             $duration = isset($config['duration_minutes']) && $config['duration_minutes'] !== null
                 ? (int) $config['duration_minutes']
-                : null;
+                : ($defaultDuration > 0 ? $defaultDuration : null);
             $levelId = isset($config['level_id']) ? (int) $config['level_id'] : null;
+            $negativeMarking = array_key_exists('negative_marking', $config)
+                ? (bool) $config['negative_marking'] : true;
 
             if (! empty($config['exam_id'])) {
                 $exam = Exam::query()->find((int) $config['exam_id']);
@@ -83,10 +171,13 @@ class ExamService
 
                 $attemptLimit = (int) ($exam->attempt_limit ?? 0);
                 if ($attemptLimit > 0) {
+                    // Abandoned starts count for scheduled/model exams:
+                    // no unlimited preview harvesting (S-09).
                     $used = ExamAttempt::query()
                         ->where('user_id', $user->id)
                         ->where('exam_id', $exam->id)
-                        ->where('status', '!=', 'abandoned')
+                        ->when(! in_array($exam->mode, ['scheduled', 'model_test'], true),
+                            fn ($q) => $q->where('status', '!=', 'abandoned'))
                         ->count();
                     if ($used >= $attemptLimit) {
                         throw new ApiException(
@@ -99,14 +190,28 @@ class ExamService
                     }
                 }
 
-                // Exam-defined shape wins over client input.
+                // Exam-defined shape wins over client input, and client
+                // selection filters can never steer the pool (S-10).
                 $mode = $exam->mode;
                 $questionCount = (int) $exam->question_count;
                 $duration = (int) $exam->duration_minutes;
-                $levelId = $exam->level_id !== null ? (int) $exam->level_id : $levelId;
+                $levelId = $exam->level_id !== null ? (int) $exam->level_id : null;
+                $negativeMarking = (bool) $exam->negative_marking;
+                $config = array_merge($config, [
+                    'subject_id' => null, 'chapter_id' => null, 'chapter_ids' => null,
+                    'difficulty' => null, 'exclude_mastered' => false,
+                    'only_wrong' => false, 'only_favourites' => false,
+                    // Whitelist, not denylist (V-3): exam attempts are
+                    // ALWAYS server-shuffled with a per-attempt seed,
+                    // whatever the client sends (randomize=false made
+                    // the scheduled paper deterministic).
+                    'randomize' => true,
+                    'seed' => bin2hex(random_bytes(16)),
+                ]);
             }
 
-            $questionCount = max(1, min($questionCount, 200));
+            $maxQuestions = max(1, min(200, $this->settings()->int('exam.max_question_count', 200)));
+            $questionCount = max(1, min($questionCount, $maxQuestions));
             $duration ??= max(1, $questionCount); // default: ~1 minute per question
             $duration = max(1, min($duration, 600));
 
@@ -117,6 +222,16 @@ class ExamService
                     422,
                     'No questions are available for this selection.',
                     'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।',
+                );
+            }
+            if ($exam !== null && $questions->count() < $questionCount) {
+                // Never rank a partial-pool attempt against full ones (S-34).
+                throw new ApiException(
+                    'subscription_required',
+                    403,
+                    'A subscription is required for the full question set of this exam.',
+                    'এই পরীক্ষার পূর্ণ প্রশ্নের জন্য সাবস্ক্রিপশন প্রয়োজন।',
+                    ['available' => $questions->count(), 'required' => $questionCount],
                 );
             }
 
@@ -135,7 +250,36 @@ class ExamService
                 'question_count_actual' => $questions->count(),
                 'duration_minutes' => $duration,
                 'question_ids' => $questions->pluck('id')->all(),
-            ]);
+                'seed_hash' => isset($config['seed']) ? hash('sha256', (string) $config['seed']) : null,
+            ], $negativeMarking, $exam?->ends_at);
+        });
+    }
+
+    /**
+     * Start a practice attempt from an explicit entitled question set
+     * (wrong-question drill). Caller must entitlement-filter the ids.
+     *
+     * @param  list<int>  $questionIds
+     */
+    public function startFromQuestions(User $user, array $questionIds, string $mode = 'practice', ?int $durationMinutes = null, array $snapshot = []): ExamAttempt
+    {
+        $this->assertAttemptRate($user);
+
+        return DB::transaction(function () use ($user, $questionIds, $mode, $durationMinutes, $snapshot): ExamAttempt {
+            $this->lockUserAndClearExpired((int) $user->id);
+            $questions = Question::query()->whereIn('id', $questionIds)
+                ->where('status', 'active')->get()
+                ->sortBy(fn (Question $q) => array_search($q->id, $questionIds, true))->values();
+            if ($questions->isEmpty()) {
+                throw new ApiException('no_questions_available', 422, 'No questions are available for this selection.', 'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।');
+            }
+            $duration = $durationMinutes ?? max(1, $questions->count());
+
+            return $this->createAttempt($user, $questions, $mode, max(1, min($duration, 600)), null, array_merge($snapshot, [
+                'question_count_actual' => $questions->count(),
+                'duration_minutes' => $duration,
+                'question_ids' => $questions->pluck('id')->all(),
+            ]));
         });
     }
 
@@ -145,6 +289,8 @@ class ExamService
      */
     public function retryIncorrect(User $user, ExamAttempt $source): ExamAttempt
     {
+        $this->assertAttemptRate($user);
+
         return DB::transaction(function () use ($user, $source): ExamAttempt {
             $this->lockUserAndClearExpired((int) $user->id);
 
@@ -164,9 +310,17 @@ class ExamService
                 ->pluck('question_id')
                 ->all();
 
-            $questions = Question::query()
-                ->whereIn('id', $wrongIds)
-                ->where('status', 'active')
+            if ($source->exam_id !== null) {
+                $sourceExam = Exam::query()->find($source->exam_id);
+                if ($sourceExam !== null && in_array($sourceExam->mode, ['scheduled', 'model_test'], true)
+                    && $sourceExam->ends_at !== null && now()->lessThan($sourceExam->ends_at)) {
+                    throw new ApiException('review_not_available', 422, 'Retry is available after the exam window ends.', 'পরীক্ষার সময় শেষ হলে আবার চেষ্টা করা যাবে।');
+                }
+            }
+            // Entitlement re-checked: lapsed subscriptions lose paid
+            // questions from retry drills too (S-33).
+            $questions = \App\Http\Controllers\Api\LearningController::entitledQuestions((int) $user->id)
+                ->whereIn('questions.id', $wrongIds)
                 ->get()
                 ->sortBy(fn (Question $q) => array_search($q->id, $wrongIds, true))
                 ->values();
@@ -325,21 +479,18 @@ class ExamService
             }
 
             if ($idempotencyKey !== null && $idempotencyKey !== '') {
+                // Per-user scope; a key never returns a different attempt (S-37).
                 $other = ExamAttempt::query()
+                    ->where('user_id', $locked->user_id)
                     ->where('idempotency_key', $idempotencyKey)
                     ->where('id', '!=', $locked->id)
                     ->first();
                 if ($other !== null) {
-                    if ((int) $other->user_id === (int) $locked->user_id && $other->status === 'graded') {
-                        // Same user retrying with the same key: return the
-                        // original graded result instead of double-grading.
-                        return $other;
-                    }
                     throw new ApiException(
                         'idempotency_conflict',
                         409,
-                        'This idempotency key was already used.',
-                        'এই আইডেমপোটেন্সি কী ইতিমধ্যে ব্যবহার করা হয়েছে।',
+                        'This idempotency key was already used for another attempt.',
+                        'এই আইডেমপোটেন্সি কী অন্য প্রচেষ্টায় ব্যবহার করা হয়েছে।',
                     );
                 }
                 $locked->forceFill(['idempotency_key' => $idempotencyKey]);
@@ -401,6 +552,19 @@ class ExamService
     public function serializeAttempt(ExamAttempt $attempt): array
     {
         $graded = $attempt->status === 'graded';
+        // Scheduled/model review (correct answers, explanations) is withheld
+        // until the exam window ends, closing the answer oracle (S-11).
+        $reviewAvailable = $graded;
+        $reviewAvailableAt = null;
+        if ($graded && $attempt->exam_id !== null) {
+            $exam = Exam::query()->find($attempt->exam_id);
+            if ($exam !== null && in_array($exam->mode, ['scheduled', 'model_test'], true)
+                && $exam->ends_at !== null && now()->lessThan($exam->ends_at)) {
+                $reviewAvailable = false;
+                $reviewAvailableAt = $exam->ends_at->toIso8601String();
+            }
+        }
+        $graded = $reviewAvailable;
 
         $attemptQuestions = AttemptQuestion::query()
             ->where('attempt_id', $attempt->id)
@@ -459,15 +623,13 @@ class ExamService
             if ($graded) {
                 $data['is_correct'] = $aq->is_correct === null ? null : (bool) $aq->is_correct;
                 $data['awarded_marks'] = $aq->awarded_marks !== null ? (float) $aq->awarded_marks : null;
-                $data['correct_option_ids'] = $options
-                    ->filter(fn (QuestionOption $o) => (bool) $o->is_correct)
-                    ->keys()
-                    ->map(fn ($id) => (int) $id)
-                    ->values()
-                    ->all();
-                $data['correct_numeric_answer'] = $question?->numeric_answer !== null
-                    ? (float) $question->numeric_answer
-                    : null;
+                $snapCorrect = $aq->correct_option_ids;
+                $data['correct_option_ids'] = is_array($snapCorrect) && $snapCorrect !== []
+                    ? array_map('intval', $snapCorrect)
+                    : $options->filter(fn (QuestionOption $o) => (bool) $o->is_correct)
+                        ->keys()->map(fn ($id) => (int) $id)->values()->all();
+                $expectedNumeric = $aq->numeric_answer_snapshot ?? $question?->numeric_answer;
+                $data['correct_numeric_answer'] = $expectedNumeric !== null ? (float) $expectedNumeric : null;
                 $data['explanation_en'] = $question?->explanation_en;
                 $data['explanation_bn'] = $question?->explanation_bn;
             }
@@ -489,13 +651,34 @@ class ExamService
             'questions' => $serializedQuestions,
         ];
 
-        if ($graded) {
+        $data['review_available'] = $reviewAvailable;
+        $data['review_available_at'] = $reviewAvailableAt;
+        if ($attempt->status === 'graded') {
             $data['result'] = $this->scoring->summary($attempt);
             $data['score'] = (float) ($attempt->score ?? 0);
             $data['max_score'] = (float) ($attempt->max_score ?? 0);
             $data['correct_count'] = (int) $attempt->correct_count;
             $data['wrong_count'] = (int) $attempt->wrong_count;
             $data['skipped_count'] = (int) $attempt->skipped_count;
+            $answered = (int) $attempt->correct_count + (int) $attempt->wrong_count;
+            $data['result']['accuracy'] = $answered > 0 ? round((int) $attempt->correct_count / $answered * 100, 2) : 0.0;
+            $timeSeconds = ($attempt->submitted_at !== null && $attempt->started_at !== null)
+                ? max(0, $attempt->submitted_at->diffInSeconds($attempt->started_at, absolute: true)) : null;
+            $data['result']['time_seconds'] = $timeSeconds;
+            $data['result']['avg_seconds_per_question'] = ($timeSeconds !== null && count($serializedQuestions) > 0)
+                ? round($timeSeconds / count($serializedQuestions), 1) : null;
+            if ($reviewAvailable) {
+                $chapters = [];
+                foreach ($serializedQuestions as $q) {
+                    $key = $q['chapter_id'] ?? 0;
+                    $chapters[$key] ??= ['chapter_id' => $q['chapter_id'], 'total' => 0, 'correct' => 0, 'wrong' => 0, 'skipped' => 0];
+                    $chapters[$key]['total']++;
+                    if (($q['is_correct'] ?? null) === true) $chapters[$key]['correct']++;
+                    elseif (($q['is_correct'] ?? null) === false) $chapters[$key]['wrong']++;
+                    else $chapters[$key]['skipped']++;
+                }
+                $data['result']['chapter_breakdown'] = array_values($chapters);
+            }
         }
 
         return $data;
@@ -624,6 +807,33 @@ class ExamService
         if ($chapterId !== null) {
             $query->where('questions.chapter_id', $chapterId);
         }
+        if (! empty($config['chapter_ids']) && is_array($config['chapter_ids'])) {
+            $query->whereIn('questions.chapter_id', array_map('intval', $config['chapter_ids']));
+        }
+        $query->where('subjects.is_active', true);
+        // Inactive chapter/level/track questions are never served (S-41),
+        // not just inactive subjects.
+        $query->join('levels', 'levels.id', '=', 'subjects.level_id')
+            ->leftJoin('tracks', 'tracks.id', '=', 'levels.track_id')
+            ->leftJoin('chapters', 'chapters.id', '=', 'questions.chapter_id')
+            ->where('levels.is_active', true)
+            ->where(fn ($q) => $q->whereNull('tracks.id')->orWhere('tracks.is_active', true))
+            ->where(fn ($q) => $q->whereNull('questions.chapter_id')->orWhere('chapters.is_active', true));
+        if (! empty($config['only_favourites'])) {
+            $query->whereIn('questions.id', \App\Models\Favourite::query()->where('user_id', $user->id)->select('question_id'));
+        }
+        if (! empty($config['only_wrong']) || ! empty($config['exclude_mastered'])) {
+            $wrongIds = \App\Http\Controllers\Api\LearningController::wrongQuestionIds((int) $user->id);
+            if (! empty($config['only_wrong'])) {
+                $query->whereIn('questions.id', $wrongIds === [] ? [0] : $wrongIds);
+            }
+            if (! empty($config['exclude_mastered'])) {
+                $mastered = \App\Http\Controllers\Api\LearningController::masteredQuestionIds((int) $user->id);
+                if ($mastered !== []) {
+                    $query->whereNotIn('questions.id', $mastered);
+                }
+            }
+        }
         if ($subjectId !== null) {
             $query->where('questions.subject_id', $subjectId);
         }
@@ -631,14 +841,31 @@ class ExamService
             $query->where('subjects.level_id', $levelId);
         }
         if ($exam !== null && $exam->track_id !== null && $levelId === null && $subjectId === null && $chapterId === null) {
-            $query->join('levels', 'levels.id', '=', 'subjects.level_id')
-                ->where('levels.track_id', $exam->track_id);
+            $query->where('levels.track_id', $exam->track_id);
         }
         if (! empty($config['difficulty'])) {
             $query->where('questions.difficulty', $config['difficulty']);
         }
 
-        return $query->inRandomOrder()->limit($questionCount)->get();
+        if (($config['randomize'] ?? true) === false && $exam === null) {
+            // Deterministic order is a practice-only convenience; exam
+            // papers never use it (V-3).
+            return $query->orderBy('questions.id')->limit($questionCount)->get();
+        }
+
+        // Per-attempt seeded shuffle over candidate ids.
+        $seed = (string) ($config['seed'] ?? bin2hex(random_bytes(16)));
+        $ids = $query->pluck('questions.id')->map(fn ($id) => (int) $id)->all();
+        usort($ids, fn (int $a, int $b): int => strcmp(
+            hash('sha256', $seed.':'.$a), hash('sha256', $seed.':'.$b)
+        ));
+        $picked = array_slice($ids, 0, $questionCount);
+        if ($picked === []) {
+            return collect();
+        }
+        $byId = Question::query()->whereIn('id', $picked)->get()->keyBy('id');
+
+        return collect($picked)->map(fn (int $id) => $byId->get($id))->filter()->values();
     }
 
     /**
@@ -652,16 +879,23 @@ class ExamService
         int $durationMinutes,
         ?int $examId,
         array $snapshot,
+        bool $negativeMarking = true,
+        $deadlineCap = null,
     ): ExamAttempt {
         $now = now();
+        $deadline = $now->copy()->addMinutes($durationMinutes);
+        if ($deadlineCap !== null && $deadline->greaterThan($deadlineCap)) {
+            $deadline = $deadlineCap->copy(); // never past the exam window (S-32)
+        }
         $attempt = ExamAttempt::create([
             'user_id' => $user->id,
             'exam_id' => $examId,
             'mode' => $mode,
             'status' => 'in_progress',
             'started_at' => $now,
-            'deadline_at' => $now->copy()->addMinutes($durationMinutes),
+            'deadline_at' => $deadline,
             'config_snapshot' => $snapshot,
+            'negative_marking' => $negativeMarking,
         ]);
 
         $optionsByQuestion = QuestionOption::query()
@@ -676,7 +910,13 @@ class ExamService
                 ->pluck('id')
                 ->map(fn ($id) => (int) $id)
                 ->all();
-            shuffle($optionIds);
+            for ($i = count($optionIds) - 1; $i > 0; $i--) {
+                $j = random_int(0, $i);
+                [$optionIds[$i], $optionIds[$j]] = [$optionIds[$j], $optionIds[$i]];
+            }
+            $correctIds = $optionsByQuestion->get($question->id, collect())
+                ->filter(fn (QuestionOption $o) => (bool) $o->is_correct)
+                ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 
             AttemptQuestion::create([
                 'attempt_id' => $attempt->id,
@@ -685,6 +925,11 @@ class ExamService
                 'option_order' => $optionIds,
                 'selected_option_ids' => [],
                 'flagged' => false,
+                'question_type' => $question->type,
+                'marks_snapshot' => $question->marks,
+                'negative_marks_snapshot' => $question->negative_marks,
+                'correct_option_ids' => $correctIds,
+                'numeric_answer_snapshot' => $question->numeric_answer,
             ]);
         }
 

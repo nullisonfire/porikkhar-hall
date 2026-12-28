@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { backoffMs, countUpValue, formatDuration, remainingMs, timerTone } from './logic';
-import { bn, en, translate } from '../i18n/messages';
+import { bn, en, loadCatalogues, translate } from '../i18n/messages';
 
 describe('i18n', () => {
+  // English core is a lazy chunk now (perf P0-1): load it before asserting.
+  beforeAll(async () => { await loadCatalogues([], 'en'); });
   it('translates Bangla by default key with interpolation', () => {
     expect(translate('bn', 'exam.question', { n: 3 })).toContain('3');
     expect(translate('en', 'exam.question', { n: 3 })).toBe('Question 3');

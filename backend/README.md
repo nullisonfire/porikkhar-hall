@@ -180,7 +180,7 @@ php artisan key:generate
 php artisan migrate --force
 SEED_ROOT_EMAIL=... SEED_ROOT_PASSWORD=... php artisan db:seed --force
 php artisan config:cache && php artisan route:cache
-php vendor/bin/phpunit  # SQLite in-memory; 39 tests
+php vendor/bin/phpunit  # SQLite in-memory; 92 tests
 ```
 
 Shared cPanel: point the domain/subdomain document root at `backend/public`
@@ -244,3 +244,52 @@ announcement payloads carry `title_en/title_bn/body_en/body_bn`.
   settings list/show/update (`manage_settings`; secret-like values
   redacted in audit meta), `GET /api/admin/audit-logs`
   (`view_audit_logs`).
+
+
+## Slice D control plane + security hardening (2026-12-28)
+
+268 API routes (was 136). All eight formerly-dead permissions now gate real
+endpoints: `view_results`, `manage_policies`, `manage_backups`,
+`manage_email`, `manage_subscriptions`, `manage_maintenance`,
+`manage_security`, `manage_content` (proof:
+`test_every_seeded_permission_gates_a_route` + route×permission sweep).
+
+Surfaces: public `/site` + `/public/settings` (branding/landing CMS from
+typed `system_settings` registry — settings are actually read: maintenance,
+registration/google/support/voucher/leaderboard/practice/question-bank/
+contact/AI feature flags, exam defaults), `/feature-flags`,
+`/content-blocks`, `/policies` + acceptance gate, `/contact` inbox,
+email center (templates/logs/test/send/broadcast, queued + logged) +
+email verification, admin subscriptions/results (invalidate/regrade),
+security center (events, login attempts, IP block/allow CIDR, hijack
+reports, session revoke by HMAC fingerprint, client errors), ops
+(health detail, cache clear/version, encrypted backups, failed jobs by
+UUID, deep analytics, root-only typed-confirmation platform reset),
+CSV exports (formula-injection guarded), AI import (Gemini, flag-gated,
+501 unconfigured, human-approve drafts, import history), learning
+(dashboard, wrong-questions + drill, entitled question bank, eligible
+count, practice-check), catalog detail counts, sitemap/robots.
+
+Scheduler (`routes/console.php`, one cPanel cron minute): queue bursts
+(`--stop-when-empty --memory=128 --timeout=50`) + heartbeat job, expire
+attempts, warm cache, prune tokens/orders/reservations, daily encrypted
+backup, subscription expiry notices. Backups are Crypt-encrypted at rest
+(`.sql.enc`, APP_KEY); admin download decrypts local copies; escrow
+APP_KEY or backups are unrecoverable. Re-seeding never overwrites
+admin-edited catalog/plans/questions (`firstOrCreate`); production root
+seeding requires `SEED_ROOT_ALLOW=1` once.
+
+Security (upgrade-security + reaudit union): free-plan one-claim ledger,
+database sessions enforced in production boot, permission-takeover and
+demotion stripping, reset/Google session+password invalidation,
+per-email+IP rate limits + trusted-proxy allowlist, generic register,
+scheduled-exam pool/abandon/review-withholding, favourites entitlement,
+payment claims (canonical TxID, double-approve block), voucher
+reservations, upload purpose/quota/content verify, settings secret
+redaction, targeted-announcement leak, masked money audit + creator
+self-dealing blocks, final-root locking. Known residuals: registration
+success/failure remains distinguishable (auto-login contract; generic
+duplicate + Turnstile + throttles mitigate), broad access vouchers can
+still be minted by `manage_vouchers` holders (creator cannot redeem),
+frontend chat-token-in-URL / Cloudflare relay single-use / CI pinning are
+coordinator-owned.

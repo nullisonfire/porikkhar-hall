@@ -96,7 +96,9 @@ class CatalogController extends Controller
 
     public function announcements(Request $request): JsonResponse
     {
-        $query = Announcement::query();
+        // Public catalog: only untargeted announcements, ever (S-19).
+        $query = Announcement::query()
+            ->where(fn (Builder $q) => $q->whereNull('target_type')->orWhere('target_type', 'all'));
 
         // Respect a publication window when the schema has one.
         try {
@@ -165,14 +167,100 @@ class CatalogController extends Controller
         }
     }
 
+    // ---- Detail with counts -------------------------------------------------
+
+    public function trackDetail(int $id): JsonResponse
+    {
+        $track = Track::query()->where('is_active', true)->find($id);
+        if ($track === null) {
+            return $this->detailNotFound();
+        }
+        $levelIds = Level::query()->where('track_id', $id)->where('is_active', true)->pluck('id');
+
+        return $this->detail($track, [
+            'levels_count' => $levelIds->count(),
+            'subjects_count' => Subject::query()->whereIn('level_id', $levelIds)->where('is_active', true)->count(),
+            'questions_count' => $this->questionCount(fn ($q) => $q->whereIn('subjects.level_id', $levelIds)),
+            'free_questions_count' => $this->questionCount(fn ($q) => $q->whereIn('subjects.level_id', $levelIds)->where('questions.access_scope', 'free')),
+            'exams_count' => \Illuminate\Support\Facades\DB::table('exams')->where('track_id', $id)->where('status', 'active')->count(),
+        ]);
+    }
+
+    public function levelDetail(int $id): JsonResponse
+    {
+        $level = Level::query()->where('is_active', true)->find($id);
+        if ($level === null) {
+            return $this->detailNotFound();
+        }
+        $subjectIds = Subject::query()->where('level_id', $id)->where('is_active', true)->pluck('id');
+
+        return $this->detail($level, [
+            'subjects_count' => $subjectIds->count(),
+            'chapters_count' => Chapter::query()->whereIn('subject_id', $subjectIds)->where('is_active', true)->count(),
+            'questions_count' => $this->questionCount(fn ($q) => $q->where('subjects.level_id', $id)),
+            'free_questions_count' => $this->questionCount(fn ($q) => $q->where('subjects.level_id', $id)->where('questions.access_scope', 'free')),
+            'exams_count' => \Illuminate\Support\Facades\DB::table('exams')->where('level_id', $id)->where('status', 'active')->count(),
+        ]);
+    }
+
+    public function subjectDetail(int $id): JsonResponse
+    {
+        $subject = Subject::query()->where('is_active', true)->find($id);
+        if ($subject === null) {
+            return $this->detailNotFound();
+        }
+
+        return $this->detail($subject, [
+            'chapters_count' => Chapter::query()->where('subject_id', $id)->where('is_active', true)->count(),
+            'questions_count' => $this->questionCount(fn ($q) => $q->where('questions.subject_id', $id)),
+            'free_questions_count' => $this->questionCount(fn ($q) => $q->where('questions.subject_id', $id)->where('questions.access_scope', 'free')),
+            'subscription_questions_count' => $this->questionCount(fn ($q) => $q->where('questions.subject_id', $id)->where('questions.access_scope', 'subscription')),
+        ]);
+    }
+
+    public function chapterDetail(int $id): JsonResponse
+    {
+        $chapter = Chapter::query()->where('is_active', true)->find($id);
+        if ($chapter === null) {
+            return $this->detailNotFound();
+        }
+
+        return $this->detail($chapter, [
+            'questions_count' => $this->questionCount(fn ($q) => $q->where('questions.chapter_id', $id)),
+            'free_questions_count' => $this->questionCount(fn ($q) => $q->where('questions.chapter_id', $id)->where('questions.access_scope', 'free')),
+        ]);
+    }
+
+    private function questionCount(callable $scope): int
+    {
+        $q = \Illuminate\Support\Facades\DB::table('questions')
+            ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+            ->where('questions.status', 'active')->where('subjects.is_active', true);
+        $scope($q);
+
+        return (int) $q->count();
+    }
+
+    private function detail(Model $model, array $counts): JsonResponse
+    {
+        return response()->json(['data' => array_merge($this->serialize($model), ['counts' => $counts])])
+            ->header('Cache-Control', 'public, max-age=300');
+    }
+
+    private function detailNotFound(): JsonResponse
+    {
+        throw new \App\Exceptions\ApiException('not_found', 404, 'Not found.', 'পাওয়া যায়নি।');
+    }
+
     /** @return array<string, mixed> */
     private function serialize(Model $model): array
     {
-        $attributes = $model->attributesToArray();
-        // Defence in depth: nothing answer- or credential-shaped leaves here.
-        foreach (['is_correct', 'password', 'remember_token', 'token'] as $key) {
-            unset($attributes[$key]);
-        }
+        // Allowlist serialization: only public catalog fields leave here.
+        $allowed = ['id', 'name_en', 'name_bn', 'slug', 'sort_order', 'is_active', 'is_free',
+            'track_id', 'level_id', 'subject_id', 'price', 'promo_price', 'duration_days', 'title_en', 'title_bn',
+            'body_en', 'body_bn', 'published_at', 'ends_at', 'display_type', 'is_important',
+            'description_en', 'description_bn', 'icon', 'color'];
+        $attributes = array_intersect_key($model->attributesToArray(), array_flip($allowed));
 
         return $attributes;
     }

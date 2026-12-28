@@ -18,6 +18,7 @@ class PermissionSeeder extends Seeder
         'import_questions' => 'প্রশ্ন আমদানি',
         'manage_exams' => 'পরীক্ষা ব্যবস্থাপনা',
         'view_results' => 'ফলাফল দেখা',
+        'manage_results' => 'ফলাফল ব্যবস্থাপনা',
         'manage_students' => 'শিক্ষার্থী ব্যবস্থাপনা',
         'manage_admins' => 'অ্যাডমিন ব্যবস্থাপনা',
         'manage_permissions' => 'অনুমতি ব্যবস্থাপনা',

@@ -222,6 +222,7 @@ class CommerceTest extends TestCase
             'type' => 'access',
             'plan_id' => $plan->id,
             'max_redemptions' => 5,
+            'per_user_limit' => 1,
         ]);
 
         $response->assertCreated()->assertJsonPath('code', 'HASH-ONLY-123');

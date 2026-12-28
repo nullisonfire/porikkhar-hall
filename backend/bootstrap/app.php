@@ -3,8 +3,13 @@
 use App\Exceptions\ApiException;
 use App\Http\Middleware\EnsureAccountActive;
 use App\Http\Middleware\EnsurePermission;
+use App\Http\Middleware\FeatureFlagGate;
+use App\Http\Middleware\IpRestrictionGate;
+use App\Http\Middleware\MaintenanceGate;
+use App\Http\Middleware\PolicyGate;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
+use App\Http\Middleware\SessionLifetimeGate;
 use App\Support\ApiError;
 use App\Support\BilingualValidation;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -32,6 +37,29 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        // API-only backend: there is no web login page/route. Without this,
+        // the framework default guest redirect resolves route('login') for
+        // requests that do not expect JSON, throwing RouteNotFoundException
+        // and turning unauthenticated api/* calls into 500s. Returning null
+        // for api/* lets the AuthenticationException renderer below answer
+        // the 401 JSON envelope regardless of the Accept header.
+        $middleware->redirectGuestsTo(
+            fn (Request $request) => $request->is('api/*') ? null : '/',
+        );
+
+        // Trust only explicitly configured proxies (Cloudflare/cPanel
+        // ranges via TRUSTED_PROXIES, comma-separated; never '*'), so
+        // X-Forwarded-For/Proto are honoured for real client IP + HSTS
+        // without letting clients spoof them (S-07).
+        // '*' is never honoured: trusting every proxy lets any client
+        // spoof X-Forwarded-For and defeat IP throttles (S-07).
+        $trusted = array_filter(
+            array_map('trim', explode(',', (string) env('TRUSTED_PROXIES', ''))),
+            fn (string $proxy): bool => $proxy !== '' && $proxy !== '*',
+        );
+        if ($trusted !== []) {
+            $middleware->trustProxies(at: $trusted);
+        }
         // Stateful, session-cookie API (SPA on the same site) WITHOUT
         // Sanctum: the classic web session stack is appended to the api
         // group, so auth is the `web` guard + CSRF token. Clients first
@@ -45,11 +73,17 @@ return Application::configure(basePath: dirname(__DIR__))
             VerifyCsrfToken::class,
             SecurityHeaders::class,
             EnsureAccountActive::class,
+            IpRestrictionGate::class,
+            MaintenanceGate::class,
+            PolicyGate::class,
+            SessionLifetimeGate::class,
+            'throttle:api-global',
         ]);
 
         $middleware->alias([
             'permission' => EnsurePermission::class,
             'active.account' => EnsureAccountActive::class,
+            'feature' => FeatureFlagGate::class,
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {

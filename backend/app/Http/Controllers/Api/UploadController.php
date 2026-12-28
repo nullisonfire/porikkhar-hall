@@ -39,6 +39,10 @@ class UploadController extends Controller
             'max_bytes' => 5 * 1024 * 1024,
             'types' => ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
         ],
+        'branding' => [
+            'max_bytes' => 5 * 1024 * 1024,
+            'types' => ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/x-icon', 'image/vnd.microsoft.icon'],
+        ],
         'support' => [
             'max_bytes' => 10 * 1024 * 1024,
             'types' => [
@@ -76,6 +80,25 @@ class UploadController extends Controller
         ]);
 
         $purpose = $validated['purpose'] === 'payment_proof' ? 'payment_receipt' : $validated['purpose'];
+
+        // Purpose authorization (S-17): question/branding uploads are staff.
+        $user = $request->user();
+        if ($purpose === 'question_image' && ! $user->hasPermission('manage_questions')) {
+            throw new ApiException('forbidden', 403, 'You do not have permission to do this.', 'এটি করার অনুমতি আপনার নেই।');
+        }
+        if ($purpose === 'branding' && ! $user->hasPermission('manage_content')) {
+            throw new ApiException('forbidden', 403, 'You do not have permission to do this.', 'এটি করার অনুমতি আপনার নেই।');
+        }
+        // Quota: pending cap + total verified bytes per user.
+        $pending = Attachment::query()->where('user_id', $user->id)->where('status', 'pending')->count();
+        if ($pending >= 20) {
+            throw new ApiException('upload_quota_exceeded', 422, 'Too many pending uploads. Verify or delete some first.', 'অনেকগুলো অসমাপ্ত আপলোড আছে। আগে কিছু যাচাই বা মুছুন।');
+        }
+        $usedBytes = (int) Attachment::query()->where('user_id', $user->id)
+            ->where('status', 'verified')->sum('size_bytes');
+        if ($usedBytes + (int) $validated['size_bytes'] > 200 * 1024 * 1024) {
+            throw new ApiException('upload_quota_exceeded', 422, 'Upload storage quota exceeded.', 'আপলোড সংরক্ষণের সীমা শেষ হয়েছে।');
+        }
         $contentType = strtolower(trim($validated['content_type']));
         $sizeBytes = (int) $validated['size_bytes'];
         $rules = self::PURPOSES[$purpose];
@@ -106,10 +129,13 @@ class UploadController extends Controller
             'content_type' => $contentType,
             'size_bytes' => $sizeBytes,
             'status' => 'pending',
-            'original_name' => $validated['original_name'] ?? null,
+            'original_name' => isset($validated['original_name'])
+                ? mb_substr(preg_replace('/[\x00-\x1F\x7F]/u', '', basename($validated['original_name'])), 0, 255)
+                : null,
         ]);
 
-        $presigned = $signer->presignPut($key, $contentType, 600);
+        // Short window + signed content-length (V-5).
+        $presigned = $signer->presignPut($key, $contentType, 300, null, $sizeBytes);
 
         return response()->json([
             'attachment' => $this->serializeAttachment($attachment),
@@ -125,9 +151,12 @@ class UploadController extends Controller
 
     /**
      * POST /uploads/{id}/verify — owner only (404 otherwise).
-     * Confirms the object exists in R2 via a signed HEAD; on failure the
-     * attachment stays pending. R2_SKIP_VERIFY=true skips the HEAD check
-     * (local/testing only).
+     * Fail-closed (V-5): exact size/type, magic bytes, and an ETag are
+     * all required; any sniff error leaves the attachment unverified.
+     * On success the object is copied to a fresh key (rotation) so the
+     * presigned PUT the uploader holds can never overwrite the verified
+     * object, and the ETag is recorded for later integrity checks.
+     * R2_SKIP_VERIFY=true skips storage checks (local/testing only).
      */
     public function verify(Request $request, int $id): JsonResponse
     {
@@ -139,11 +168,22 @@ class UploadController extends Controller
             throw new ApiException('attachment_not_found', 404, 'Attachment not found.', 'সংযুক্তিটি পাওয়া যায়নি।');
         }
 
+        $skipVerify = ! app()->environment('production')
+            && (filter_var(config('services.r2.skip_verify', false), FILTER_VALIDATE_BOOLEAN)
+                || filter_var(env('R2_SKIP_VERIFY', false), FILTER_VALIDATE_BOOLEAN));
+
         if ($attachment->status === 'verified') {
+            // Re-verify is an integrity check, not a free pass (V-5).
+            if (! $skipVerify && $attachment->etag !== null) {
+                $signer = R2Signer::fromEnv() ?? throw self::storageNotConfigured();
+                $this->assertObjectIntact($attachment, $signer);
+            }
+
             return response()->json(['attachment' => $this->serializeAttachment($attachment)]);
         }
-
-        $skipVerify = filter_var(config('services.r2.skip_verify', false), FILTER_VALIDATE_BOOLEAN) || filter_var(env('R2_SKIP_VERIFY', false), FILTER_VALIDATE_BOOLEAN);
+        if ($attachment->status === 'rejected') {
+            throw self::uploadNotVerified();
+        }
 
         if (! $skipVerify) {
             $signer = R2Signer::fromEnv();
@@ -151,21 +191,223 @@ class UploadController extends Controller
                 throw self::storageNotConfigured();
             }
 
-            $head = $signer->signedHead($attachment->r2_key);
+            $head = $this->headObject($signer, $attachment->r2_key);
+            if ($head === null) {
+                throw self::uploadNotVerified();
+            }
+            // Exact size/type/ETag must be present and match (fail closed).
+            if ($head['size'] === null || $head['size'] !== (int) $attachment->size_bytes
+                || $head['type'] === '' || $head['type'] !== strtolower((string) $attachment->content_type)
+                || $head['etag'] === null || $head['etag'] === '') {
+                $attachment->forceFill(['status' => 'rejected'])->save();
+                throw self::uploadNotVerified();
+            }
+            // Magic-byte sniff: errors are failures, never passes (V-5).
             try {
-                $response = Http::timeout(10)->withHeaders($head['headers'])->head($head['url']);
+                $getUrl = $signer->presignGet($attachment->r2_key, 120);
+                $range = Http::timeout(10)->withHeaders(['Range' => 'bytes=0-15'])->get($getUrl);
             } catch (ConnectionException) {
                 throw self::uploadNotVerified();
             }
-
-            if (! $response->successful()) {
+            if (! $range->successful()
+                || ! self::magicMatches((string) $attachment->content_type, $range->body())) {
+                if ($range->successful()) {
+                    $attachment->forceFill(['status' => 'rejected'])->save();
+                }
                 throw self::uploadNotVerified();
             }
+
+            // Key rotation: copy to a key the uploader never saw, then
+            // confirm the copy's identity before marking verified.
+            $extension = self::EXTENSIONS[strtolower((string) $attachment->content_type)] ?? 'bin';
+            $newKey = $attachment->purpose.'/'.$attachment->user_id.'/'.Str::uuid().'.'.$extension;
+            $copy = $signer->signedCopy($attachment->r2_key, $newKey);
+            try {
+                $copyResponse = Http::timeout(15)->withHeaders($copy['headers'])->put($copy['url']);
+            } catch (ConnectionException) {
+                throw self::uploadNotVerified();
+            }
+            if (! $copyResponse->successful()) {
+                throw self::uploadNotVerified();
+            }
+            $destHead = $this->headObject($signer, $newKey);
+            // W-4: the copy must BE the sniffed object. Comparing only
+            // size/etag-presence let a PUT overwriting the original key
+            // (same size/type) between sniff and copy swap the verified
+            // bytes, with the swapped ETag recorded as trusted. Require
+            // dest ETag === source ETag, fail closed on any mismatch.
+            if ($destHead === null || $destHead['etag'] === null
+                || ! hash_equals((string) $head['etag'], $destHead['etag'])
+                || $destHead['size'] !== (int) $attachment->size_bytes
+                || $destHead['type'] !== strtolower((string) $attachment->content_type)) {
+                $this->deleteObjectQuietly($signer, $newKey);
+                $attachment->forceFill(['status' => 'rejected'])->save();
+                \App\Support\AuditLogger::log($request, 'attachment.integrity_failed', Attachment::class, $attachment->id,
+                    ['stage' => 'verify_copy_etag_mismatch']);
+                throw self::uploadNotVerified();
+            }
+            $originalKey = $attachment->r2_key;
+            $attachment->forceFill([
+                'status' => 'verified',
+                'r2_key' => $newKey,
+                'etag' => $destHead['etag'],
+            ])->save();
+            // Remove the original key: the uploader's presigned PUT for
+            // it must not leave a second, unverified copy addressable.
+            $this->deleteObjectQuietly($signer, $originalKey);
+
+            return response()->json(['attachment' => $this->serializeAttachment($attachment->refresh())]);
         }
 
         $attachment->forceFill(['status' => 'verified'])->save();
 
         return response()->json(['attachment' => $this->serializeAttachment($attachment->refresh())]);
+    }
+
+    /** @return array{size: int|null, type: string, etag: string|null}|null */
+    private function headObject(R2Signer $signer, string $key): ?array
+    {
+        $head = $signer->signedHead($key);
+        try {
+            $response = Http::timeout(10)->withHeaders($head['headers'])->head($head['url']);
+        } catch (ConnectionException) {
+            return null;
+        }
+        if (! $response->successful()) {
+            return null;
+        }
+        $size = $response->header('Content-Length');
+        $etag = $response->header('ETag');
+
+        return [
+            'size' => $size !== null && $size !== '' ? (int) $size : null,
+            'type' => strtolower(trim(explode(';', (string) $response->header('Content-Type'))[0])),
+            'etag' => $etag !== null ? trim($etag, '"') : null,
+        ];
+    }
+
+    /** Best-effort object delete; failure never un-verifies (W-4). */
+    private function deleteObjectQuietly(R2Signer $signer, string $key): void
+    {
+        try {
+            $delete = $signer->signedDelete($key);
+            Http::timeout(10)->withHeaders($delete['headers'])->delete($delete['url']);
+        } catch (ConnectionException) {
+            // Orphaned key is unreferenced; prune/ops can sweep it.
+        }
+    }
+
+    /** Verified object must still be the verified bytes (V-5). */
+    private function assertObjectIntact(Attachment $attachment, R2Signer $signer): void
+    {
+        $head = $this->headObject($signer, $attachment->r2_key);
+        if ($head === null || $head['etag'] === null
+            || ! hash_equals((string) $attachment->etag, $head['etag'])
+            || $head['size'] !== (int) $attachment->size_bytes) {
+            $attachment->forceFill(['status' => 'rejected'])->save();
+            \App\Support\AuditLogger::log(request(), 'attachment.integrity_failed', Attachment::class, $attachment->id, []);
+            throw new ApiException('attachment_integrity_failed', 422, 'This file failed its integrity check and cannot be used.', 'এই ফাইলটি যাচাইয়ে ব্যর্থ হয়েছে, ব্যবহার করা যাবে না।');
+        }
+    }
+
+    /** GET /uploads — own attachments (staff see all with manage_content). */
+    public function index(Request $request): JsonResponse
+    {
+        $query = Attachment::query()->orderByDesc('id');
+        if (! $request->user()->hasPermission('manage_content')) {
+            $query->where('user_id', $request->user()->id);
+        }
+        $page = $query->paginate(max(1, min((int) $request->query('per_page', 20), 50)));
+
+        return response()->json([
+            'data' => collect($page->items())->map(fn (Attachment $a) => $this->serializeAttachment($a))->all(),
+            'meta' => ['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(),
+                'per_page' => $page->perPage(), 'total' => $page->total()],
+        ]);
+    }
+
+    /** GET /uploads/{id}/download-url — owner, or staff scoped by purpose (V-7). */
+    public function downloadUrl(Request $request, int $id): JsonResponse
+    {
+        $attachment = Attachment::query()->find($id);
+        $user = $request->user();
+        // Purpose <-> permission map: view_orders reads receipts only,
+        // manage_support reads support files only, etc. Verified only.
+        $purposePermissions = [
+            'payment_receipt' => ['view_orders', 'approve_payments'],
+            'support' => ['manage_support'],
+            'question_image' => ['manage_questions', 'manage_content'],
+            'branding' => ['manage_content'],
+            'avatar' => ['manage_content', 'manage_students'],
+        ];
+        $staffAllowed = false;
+        foreach ($purposePermissions[$attachment?->purpose] ?? [] as $key) {
+            if ($user->hasPermission($key)) {
+                $staffAllowed = true;
+                break;
+            }
+        }
+        $allowed = $attachment !== null
+            && $attachment->status === 'verified'
+            && ((int) $attachment->user_id === (int) $user->id || $staffAllowed);
+        if (! $allowed) {
+            throw new ApiException('attachment_not_found', 404, 'Attachment not found.', 'সংযুক্তিটি পাওয়া যায়নি।');
+        }
+        $signer = R2Signer::fromEnv();
+        if ($signer === null) {
+            throw self::storageNotConfigured();
+        }
+        // ETag integrity re-check before handing out a URL (V-5).
+        $skipVerify = ! app()->environment('production')
+            && (filter_var(config('services.r2.skip_verify', false), FILTER_VALIDATE_BOOLEAN)
+                || filter_var(env('R2_SKIP_VERIFY', false), FILTER_VALIDATE_BOOLEAN));
+        if (! $skipVerify && $attachment->etag !== null) {
+            $this->assertObjectIntact($attachment, $signer);
+        }
+
+        return response()->json([
+            'url' => $signer->presignGet($attachment->r2_key, 300),
+            'expires_in' => 300,
+            'attachment' => $this->serializeAttachment($attachment),
+        ]);
+    }
+
+    /** DELETE /uploads/{id} — owner or staff; linked attachments kept. */
+    public function destroy(Request $request, int $id): JsonResponse
+    {
+        $attachment = Attachment::query()->find($id);
+        $allowed = $attachment !== null
+            && ((int) $attachment->user_id === (int) $request->user()->id
+                || $request->user()->hasPermission('manage_content'));
+        if (! $allowed) {
+            throw new ApiException('attachment_not_found', 404, 'Attachment not found.', 'সংযুক্তিটি পাওয়া যায়নি।');
+        }
+        if (! empty($attachment->linked_to) || $attachment->used_at !== null) {
+            throw new ApiException('attachment_in_use', 422, 'This attachment is linked and cannot be deleted.', 'এই সংযুক্তিটি ব্যবহৃত হচ্ছে, মুছা যাবে না।');
+        }
+        $attachment->delete();
+        \App\Support\AuditLogger::log($request, 'attachment.deleted', Attachment::class, $id, []);
+
+        return response()->json(['status' => 'ok', 'deleted' => true,
+            'message_en' => 'Attachment deleted.', 'message_bn' => 'সংযুক্তি মুছে ফেলা হয়েছে।']);
+    }
+
+    private static function magicMatches(string $contentType, string $bytes): bool
+    {
+        if ($bytes === '') {
+            return false;
+        }
+        return match ($contentType) {
+            'image/jpeg' => str_starts_with($bytes, "\xFF\xD8\xFF"),
+            'image/png' => str_starts_with($bytes, "\x89PNG"),
+            'image/gif' => str_starts_with($bytes, 'GIF8'),
+            'image/webp' => str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WEBP',
+            'application/pdf' => str_starts_with($bytes, '%PDF'),
+            'audio/mpeg' => str_starts_with($bytes, 'ID3') || str_starts_with($bytes, "\xFF\xFB"),
+            'audio/ogg' => str_starts_with($bytes, 'OggS'),
+            'audio/wav', 'audio/x-wav' => str_starts_with($bytes, 'RIFF'),
+            default => true, // mp4/webm/icon containers vary; HEAD checks apply
+        };
     }
 
     private static function storageNotConfigured(): ApiException
@@ -198,6 +440,7 @@ class UploadController extends Controller
             'size_bytes' => (int) $attachment->size_bytes,
             'status' => $attachment->status,
             'original_name' => $attachment->original_name,
+            'linked_to' => $attachment->linked_to ?? null,
             'created_at' => $attachment->created_at?->toIso8601String(),
         ];
     }

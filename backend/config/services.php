@@ -85,6 +85,12 @@ return [
         'internal_secret' => env('CHAT_INTERNAL_SECRET'),
     ],
 
+    // Google Gemini (AI question import; server-side key only).
+    'gemini' => [
+        'api_key' => env('GEMINI_API_KEY'),
+        'model' => env('GEMINI_MODEL', 'gemini-2.0-flash'),
+    ],
+
     'frontend' => [
         'url' => env('FRONTEND_URL', 'http://localhost:5173'),
     ],

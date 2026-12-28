@@ -6,3 +6,15 @@ node_modules/
 dist/
 storage/*.key
 .phpunit.result.cache
+
+# SPA build artifacts copied into the docroot at deploy time
+# (frontend/dist -> backend/public). Tracked there: .htaccess, index.php,
+# favicon.ico, robots.txt. Never commit the copies or pulls will conflict.
+backend/public/index.html
+backend/public/assets/
+backend/public/favicon-*.png
+backend/public/images/
+backend/public/manifest.webmanifest
+backend/public/og-image.jpg
+backend/public/sitemap.xml
+backend/public/fonts/

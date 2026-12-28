@@ -1,1 +1,21 @@
-{"compilerOptions":{"forceConsistentCasingInFileNames":true,"isolatedModules":true,"lib":["ES2022"],"module":"ESNext","moduleResolution":"bundler","noEmit":true,"noUncheckedIndexedAccess":true,"skipLibCheck":true,"strict":true,"target":"ES2022","types":["@cloudflare/workers-types"]},"include":["src/**/*.ts"]}
+{
+  "compilerOptions": {
+    "forceConsistentCasingInFileNames": true,
+    "isolatedModules": true,
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": ["@cloudflare/workers-types"],
+    // src/protocol.ts imports "./token.ts" with an explicit extension so
+    // Node's type-stripping loader can run the unit tests (node --test)
+    // without a build step. Wrangler/esbuild resolves it the same way.
+    // Requires noEmit (set above).
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src/**/*.ts"]
+}

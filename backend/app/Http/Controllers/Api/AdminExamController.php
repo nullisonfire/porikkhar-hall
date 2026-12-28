@@ -5,6 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Exam;
+use App\Models\ExamAttempt;
+use App\Services\ScoringService;
+use App\Support\AuditLogger;
 use App\Support\ExamSerializer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -32,6 +35,10 @@ class AdminExamController extends Controller
         $paginator = Exam::query()
             ->when($request->filled('mode'), fn ($q) => $q->where('mode', $request->query('mode')))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
+            ->when($request->filled('q'), function ($q) use ($request) {
+                $term = '%'.addcslashes((string) $request->query('q'), '%_\\').'%';
+                $q->where(fn ($w) => $w->where('title_en', 'like', $term)->orWhere('title_bn', 'like', $term));
+            })
             ->orderByRaw('starts_at IS NULL, starts_at DESC')
             ->orderByDesc('id')
             ->paginate($perPage);
@@ -52,6 +59,7 @@ class AdminExamController extends Controller
     {
         $data = $this->validated($request, creating: true);
         $exam = Exam::create(array_merge($data, ['created_by' => $request->user()->id]));
+        AuditLogger::log($request, 'exam.created', Exam::class, $exam->id, ['mode' => $exam->mode, 'status' => $exam->status]);
 
         return response()->json(['exam' => ExamSerializer::make($exam)], 201);
     }
@@ -66,23 +74,70 @@ class AdminExamController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $exam = $this->find($id);
+        $before = ExamSerializer::make($exam);
         $exam->fill($this->validated($request, creating: false, existing: $exam))->save();
+        AuditLogger::log($request, 'exam.updated', Exam::class, $exam->id,
+            ['before' => $before, 'after' => ExamSerializer::make($exam->refresh())]);
 
         return response()->json(['exam' => ExamSerializer::make($exam->refresh())]);
     }
 
     /** DELETE /admin/exams/{id} — archive instead of hard-delete once attempts exist. */
-    public function destroy(int $id): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse
     {
         $exam = $this->find($id);
         if ($exam->attempts()->exists()) {
             $exam->forceFill(['status' => 'archived'])->save();
+            AuditLogger::log($request, 'exam.archived', Exam::class, $exam->id, []);
 
             return response()->json(['status' => 'ok', 'archived' => true, 'message_en' => 'Exam archived.', 'message_bn' => 'পরীক্ষা আর্কাইভ করা হয়েছে।']);
         }
         $exam->delete();
+        AuditLogger::log($request, 'exam.deleted', Exam::class, $id, []);
 
         return response()->json(['status' => 'ok', 'deleted' => true, 'message_en' => 'Exam deleted.', 'message_bn' => 'পরীক্ষা মুছে ফেলা হয়েছে।']);
+    }
+
+    /**
+     * POST /admin/exams/{id}/force-close (permission:manage_exams in routes).
+     * Archives the exam (no new attempts: start requires status=active and
+     * ends_at in future), pulls ends_at to now so result review unlocks, and
+     * auto-grades every in-progress/submitted attempt from its autosaved
+     * answers. Idempotent: re-running grades any stragglers and reports 0
+     * once none remain. Each attempt grades in its own transaction
+     * (ScoringService), so one bad attempt cannot roll back the rest.
+     */
+    public function forceClose(Request $request, int $id, ScoringService $scoring): JsonResponse
+    {
+        $exam = $this->find($id);
+        $exam->forceFill([
+            'status' => 'archived',
+            'ends_at' => $exam->ends_at !== null && $exam->ends_at->isPast()
+                ? $exam->ends_at : now(),
+        ])->save();
+
+        $graded = 0;
+        ExamAttempt::query()
+            ->where('exam_id', $exam->id)
+            ->whereIn('status', ['in_progress', 'submitted'])
+            ->orderBy('id')
+            ->chunkById(100, function ($attempts) use ($scoring, &$graded): void {
+                foreach ($attempts as $attempt) {
+                    $scoring->grade($attempt);
+                    $graded++;
+                }
+            });
+
+        AuditLogger::log($request, 'exam.force_closed', Exam::class, $exam->id,
+            ['graded_attempts' => $graded]);
+
+        return response()->json([
+            'status' => 'ok',
+            'exam' => ExamSerializer::make($exam->refresh()),
+            'graded_attempts' => $graded,
+            'message_en' => 'Exam closed and in-progress attempts graded.',
+            'message_bn' => 'পরীক্ষা বন্ধ হয়েছে এবং চলমান প্রচেষ্টাগুলো নম্বর পেয়েছে।',
+        ]);
     }
 
     private function find(int $id): Exam

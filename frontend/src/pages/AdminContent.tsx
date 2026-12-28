@@ -1,0 +1,896 @@
+// Slice C academic sections: taxonomy, question bank (+ JSON import, AI
+// import, import history), exams, reported questions.
+import { useEffect, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { api, ApiError } from '../lib/api';
+import { localized, str, unwrapRecord, num } from '../lib/adapters';
+import type { Rec } from '../lib/adapters';
+import type { MessageKey } from '../i18n/messages';
+import { Icon } from '../components/icons';
+import {
+  Badge, Button, EmptyState, Field, MathText, Modal, SegmentedControl, Skeleton, StatusBadge, Switch,
+} from '../components/ui';
+import {
+  BoolBadge, CascadePicker, DateCell, DetailModal, FormModal, NumCell, Picker, TableSection,
+  Unavailable, clearOptionCache, emptyCascade, isUnavailable, statusOptions, useAction,
+  useConsole, useCrud, useOptions,
+} from './AdminShared';
+import type { CascadeValue, FieldDef } from './AdminShared';
+
+// --- Taxonomy -----------------------------------------------------------------
+type TaxKind = 'tracks' | 'levels' | 'subjects' | 'chapters';
+const TAX_PARENT: Record<TaxKind, { field: string; resource: TaxKind } | null> = {
+  tracks: null,
+  levels: { field: 'track_id', resource: 'tracks' },
+  subjects: { field: 'level_id', resource: 'levels' },
+  chapters: { field: 'subject_id', resource: 'subjects' },
+};
+
+function TaxonomyKind({ kind }: { kind: TaxKind }) {
+  const { t, locale } = useApp();
+  const { variant, can } = useConsole();
+  const { run: runAction } = useAction();
+  const [rows, setRows] = useState<Rec[]>([]);
+  const [total, setTotal] = useState(0);
+  const crud = useCrud(kind);
+  const parent = TAX_PARENT[kind];
+  const parentRows = useOptions(parent?.resource ?? 'tracks');
+  const [editing, setEditing] = useState<Rec | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [parentFilter, setParentFilter] = useState('');
+  const [parentValue, setParentValue] = useState('');
+  const parentName = (id: unknown) => {
+    const row = parentRows.find((r) => str(r.id) === str(id));
+    return row ? localized(row, 'name', locale) : str(id);
+  };
+  const fields: FieldDef[] = [
+    { name: 'name_bn', labelKey: 'common.nameBn', required: true },
+    { name: 'name_en', labelKey: 'common.nameEn', required: true },
+    { name: 'slug', labelKey: 'common.slug' },
+    { name: 'description_bn', labelKey: 'common.descriptionBn', kind: 'textarea' },
+    { name: 'description_en', labelKey: 'common.descriptionEn', kind: 'textarea' },
+    ...(kind === 'levels' ? [{ name: 'is_free', labelKey: 'adm.tax.isFree', kind: 'switch' } as FieldDef] : []),
+    ...(kind === 'tracks' ? [
+      { name: 'color', labelKey: 'adm.tax.color' } as FieldDef,
+      { name: 'icon', labelKey: 'adm.tax.icon' } as FieldDef,
+    ] : []),
+    { name: 'sort_order', labelKey: 'common.sortOrder', kind: 'number' },
+    { name: 'is_active', labelKey: 'common.active', kind: 'switch' },
+  ];
+  const save = async (payload: Rec) => {
+    const body = { ...payload };
+    if (parent) body[parent.field] = parentValue ? Number(parentValue) : null;
+    const ok = editing ? await crud.update(editing.id, body) : await crud.create(body);
+    if (ok) { clearOptionCache(); setEditing(null); setCreating(false); }
+    return ok;
+  };
+  const parentPicker = () => parent ? (
+    <Picker labelKey="adm.parent" rows={parentRows} value={parentValue} required
+      onChange={setParentValue} />
+  ) : null;
+  // Reorder renumbers sort_order for the ids sent, so it is only safe when
+  // the table shows the complete sibling set: no parent (tracks), or a
+  // parent filter chosen, and every row fits on the current page.
+  const canReorder = can(`manage_${kind}`) && rows.length > 1
+    && rows.length >= total && (!parent || !!parentFilter);
+  const move = async (row: Rec, dir: -1 | 1, reload: () => void) => {
+    const ordered = [...rows].sort((a, b) => num(a.sort_order) - num(b.sort_order));
+    const idx = ordered.findIndex((r) => str(r.id) === str(row.id));
+    const swap = idx + dir;
+    if (idx < 0 || swap < 0 || swap >= ordered.length) return;
+    [ordered[idx], ordered[swap]] = [ordered[swap], ordered[idx]];
+    const ok = await runAction(() => api(`/admin/${kind}/reorder`, {
+      method: 'POST', body: { ids: ordered.map((r) => num(r.id)) },
+    }), 'adm.tax.reordered');
+    if (ok) { clearOptionCache(); reload(); }
+  };
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 12 }}>
+        {parent && (
+          <div style={{ minWidth: 220 }}>
+            <Picker labelKey="adm.parent" rows={parentRows} value={parentFilter}
+              allKey="common.all" onChange={setParentFilter} />
+          </div>
+        )}
+        <span style={{ flex: 1 }} />
+        <Button variant={variant} icon="plus" onClick={() => { setParentValue(parentFilter); setCreating(true); }}>{t('admin.newItem')}</Button>
+      </div>
+      <p className="muted">{t('adm.tax.reorderHint')}</p>
+      <TableSection
+        endpoint={`/admin/${kind}`} searchParam="search" emptyIcon="layers"
+        onData={(items, raw) => {
+          setRows(items);
+          setTotal(Number((raw.meta as Rec | undefined)?.total) || items.length);
+        }}
+        extraParams={parent && parentFilter ? { [parent.field]: parentFilter } : undefined}
+        columns={[
+          { key: 'name', labelKey: 'common.name', sort: 'sort_order',
+            render: (r) => <strong>{localized(r, 'name', locale) || str(r.id)}</strong> },
+          ...(parent ? [{ key: parent.field, labelKey: 'adm.parent' as MessageKey,
+            render: (r: Rec) => parentName(r[parent.field]) }] : []),
+          { key: 'slug', labelKey: 'common.slug', render: (r) => <span className="mono">{str(r.slug)}</span> },
+          ...(kind === 'levels' ? [{ key: 'is_free', labelKey: 'adm.tax.isFree' as MessageKey,
+            render: (r: Rec) => <BoolBadge value={r.is_free} /> }] : []),
+          { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
+          { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={r.is_active !== false && r.is_active !== 0} /> },
+        ]}
+        bulk={[
+          { labelKey: 'adm.bulkActivate', icon: 'checkCircle', run: async (rows) => {
+            for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'PUT', body: { is_active: true } });
+          } },
+          { labelKey: 'adm.bulkDeactivate', icon: 'ban', run: async (rows) => {
+            for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'PUT', body: { is_active: false } });
+          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
+            for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'DELETE' });
+          } },
+        ]}
+        rowActions={(row, reload) => (
+          <>
+            {canReorder && (
+              <>
+                <Button variant="ghost" size="sm" icon="chevronUp"
+                  aria-label={t('adm.tax.moveUp')} title={t('adm.tax.moveUp')}
+                  onClick={() => void move(row, -1, reload)} />
+                <Button variant="ghost" size="sm" icon="chevronDown"
+                  aria-label={t('adm.tax.moveDown')} title={t('adm.tax.moveDown')}
+                  onClick={() => void move(row, 1, reload)} />
+              </>
+            )}
+            <Button variant="secondary" size="sm" icon="pencil" onClick={() => { setParentValue(parent ? str(row[parent.field]) : ''); setEditing(row); }}>{t('common.edit')}</Button>
+            {can(`manage_${kind}`) && (
+              <Button variant="danger" size="sm" icon="trash" onClick={() => void crud.remove(row, reload)}>{t('common.delete')}</Button>
+            )}
+          </>
+        )}
+      />
+      <FormModal open={creating} titleKey="admin.newItem" fields={fields}
+        initial={{ is_active: true }} onClose={() => setCreating(false)} onSubmit={save}>
+        {parentPicker()}
+      </FormModal>
+      <FormModal open={!!editing} titleKey="admin.editItem" fields={fields} initial={editing}
+        onClose={() => setEditing(null)} onSubmit={save}>
+        {parentPicker()}
+      </FormModal>
+    </div>
+  );
+}
+
+export function TaxonomySection() {
+  const { t } = useApp();
+  const { can } = useConsole();
+  const kinds = (['tracks', 'levels', 'subjects', 'chapters'] as TaxKind[])
+    .filter((k) => can(`manage_${k}`));
+  const [kind, setKind] = useState<TaxKind>(kinds[0] ?? 'tracks');
+  if (!kinds.length) return <EmptyState icon="lock" titleKey="adm.denied.title" bodyKey="adm.denied.body" />;
+  return (
+    <div>
+      <p className="muted">{t('adm.tax.countsHint')}</p>
+      <SegmentedControl value={kind} onChange={setKind} ariaLabel={t('adm.sec.taxonomy')}
+        options={kinds.map((k) => ({
+          value: k,
+          label: t(k === 'tracks' ? 'admin.tracks' : k === 'levels' ? 'admin.levels'
+            : k === 'subjects' ? 'admin.subjects' : 'admin.chapters'),
+        }))} />
+      <div style={{ marginTop: 16 }}><TaxonomyKind key={kind} kind={kind} /></div>
+    </div>
+  );
+}
+
+// --- Questions ------------------------------------------------------------------
+interface QOption { body_bn: string; body_en: string; is_correct: boolean }
+
+function QuestionEditor({ open, initial, onClose, onSaved }: {
+  open: boolean; initial: Rec | null; onClose: () => void; onSaved: () => void;
+}) {
+  const { t, locale } = useApp();
+  const { variant } = useConsole();
+  const { run, busy } = useAction();
+  const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
+  const [form, setForm] = useState<Record<string, string>>({});
+  const [options, setOptions] = useState<QOption[]>([]);
+  const [preview, setPreview] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const r = initial ?? {};
+    setCascade({ track_id: '', level_id: '', subject_id: str(r.subject_id), chapter_id: str(r.chapter_id) });
+    setForm({
+      body_bn: str(r.body_bn), body_en: str(r.body_en),
+      explanation_bn: str(r.explanation_bn), explanation_en: str(r.explanation_en),
+      type: str(r.type) || 'single_choice', difficulty: str(r.difficulty) || 'medium',
+      access_scope: str(r.access_scope) || 'subscription', status: str(r.status) || 'draft',
+      marks: str(r.marks) || '1', negative_marks: str(r.negative_marks) || '0',
+      source: str(r.source), tags: Array.isArray(r.tags) ? r.tags.join(', ') : str(r.tags),
+      image_url: str(r.image_url),
+    });
+    const opts = Array.isArray(r.options) ? (r.options as Rec[]) : [];
+    setOptions(opts.length
+      ? opts.map((o) => ({ body_bn: str(o.body_bn), body_en: str(o.body_en), is_correct: o.is_correct === true || o.is_correct === 1 }))
+      : Array.from({ length: 4 }, (_, i) => ({ body_bn: '', body_en: '', is_correct: i === 0 })));
+    setPreview(false);
+  }, [open, initial]);
+  if (!open) return null;
+  const set = (k: string, v: string) => setForm((cur) => ({ ...cur, [k]: v }));
+  const save = async () => {
+    const payload: Rec = {
+      subject_id: Number(cascade.subject_id),
+      chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
+      type: form.type, difficulty: form.difficulty, access_scope: form.access_scope,
+      status: form.status, body_bn: form.body_bn || null, body_en: form.body_en || null,
+      explanation_bn: form.explanation_bn || null, explanation_en: form.explanation_en || null,
+      marks: Number(form.marks) || 1, negative_marks: Number(form.negative_marks) || 0,
+      source: form.source || null,
+      tags: form.tags ? form.tags.split(',').map((s) => s.trim()).filter(Boolean) : null,
+      image_url: form.image_url || null,
+      options: options.map((o, i) => ({ ...o, sort_order: i })),
+    };
+    const ok = await run(() => initial?.id
+      ? api(`/admin/questions/${str(initial.id)}`, { method: 'PUT', body: payload })
+      : api('/admin/questions', { method: 'POST', body: payload }), 'common.savedOk');
+    if (ok) { onClose(); onSaved(); }
+  };
+  const previewBody = locale === 'bn' ? form.body_bn || form.body_en : form.body_en || form.body_bn;
+  return (
+    <Modal open={open} onClose={onClose} wide
+      titleKey={initial?.id ? 'admin.editItem' : 'admin.newItem'}>
+      <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
+        <div className="grid cols-2" style={{ gap: 12 }}>
+          <Field labelKey="admin.questionBodyBn">
+            <textarea value={form.body_bn ?? ''} onChange={(e) => set('body_bn', e.target.value)} rows={3} />
+          </Field>
+          <Field labelKey="admin.questionBodyEn">
+            <textarea value={form.body_en ?? ''} onChange={(e) => set('body_en', e.target.value)} rows={3} />
+          </Field>
+        </div>
+        <h3>{t('admin.options')}</h3>
+        {options.map((o, i) => (
+          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+            <label className="field" style={{ flex: '1 1 200px', marginBottom: 8 }}>
+              <span>{t('admin.optionBn', { n: i + 1 })}</span>
+              <input value={o.body_bn} onChange={(e) => setOptions((cur) =>
+                cur.map((x, j) => (j === i ? { ...x, body_bn: e.target.value } : x)))} />
+            </label>
+            <label className="field" style={{ flex: '1 1 200px', marginBottom: 8 }}>
+              <span>{t('admin.optionEn', { n: i + 1 })}</span>
+              <input value={o.body_en} onChange={(e) => setOptions((cur) =>
+                cur.map((x, j) => (j === i ? { ...x, body_en: e.target.value } : x)))} />
+            </label>
+            <label className="perm-item" style={{ marginBottom: 8 }}>
+              <input type="radio" name="correct-option" checked={o.is_correct}
+                onChange={() => setOptions((cur) => cur.map((x, j) => ({ ...x, is_correct: j === i })))} />
+              {t('adm.q.correct')}
+            </label>
+            {options.length > 2 && (
+              <Button variant="ghost" size="sm" icon="trash" aria-label={t('adm.q.removeOption')}
+                onClick={() => setOptions((cur) => cur.filter((_, j) => j !== i))} />
+            )}
+          </div>
+        ))}
+        {options.length < 10 && (
+          <Button variant="secondary" size="sm" icon="plus"
+            onClick={() => setOptions((cur) => [...cur, { body_bn: '', body_en: '', is_correct: false }])}>
+            {t('adm.q.addOption')}
+          </Button>
+        )}
+        <div className="grid cols-3" style={{ gap: 12, marginTop: 12 }}>
+          <Field labelKey="admin.questionType">
+            <select value={form.type} onChange={(e) => set('type', e.target.value)}>
+              {['single_choice', 'multiple_choice', 'true_false'].map((v) => (
+                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
+              ))}
+            </select>
+          </Field>
+          <Field labelKey="adm.q.difficulty">
+            <select value={form.difficulty} onChange={(e) => set('difficulty', e.target.value)}>
+              {['easy', 'medium', 'hard'].map((v) => (
+                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
+              ))}
+            </select>
+          </Field>
+          <Field labelKey="admin.accessScope">
+            <select value={form.access_scope} onChange={(e) => set('access_scope', e.target.value)}>
+              {['free', 'subscription'].map((v) => (
+                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
+              ))}
+            </select>
+          </Field>
+          <Field labelKey="adm.q.status">
+            <select value={form.status} onChange={(e) => set('status', e.target.value)}>
+              {statusOptions(['draft', 'active', 'published', 'inactive', 'archived']).map((o) => (
+                <option key={o.value} value={o.value}>{o.labelKey ? t(o.labelKey) : o.label}</option>
+              ))}
+            </select>
+          </Field>
+          <Field labelKey="admin.marks">
+            <input type="number" step="any" min="0" value={form.marks}
+              onChange={(e) => set('marks', e.target.value)} />
+          </Field>
+          <Field labelKey="admin.negativeMarks">
+            <input type="number" step="any" min="0" value={form.negative_marks}
+              onChange={(e) => set('negative_marks', e.target.value)} />
+          </Field>
+          <Field labelKey="adm.q.source">
+            <input value={form.source} onChange={(e) => set('source', e.target.value)} />
+          </Field>
+          <Field labelKey="adm.q.tags">
+            <input value={form.tags} onChange={(e) => set('tags', e.target.value)} />
+          </Field>
+          <Field labelKey="adm.q.imageUrl">
+            <input value={form.image_url} onChange={(e) => set('image_url', e.target.value)} />
+          </Field>
+        </div>
+        <div className="grid cols-2" style={{ gap: 12 }}>
+          <Field labelKey="admin.explanationBn">
+            <textarea value={form.explanation_bn ?? ''} rows={2}
+              onChange={(e) => set('explanation_bn', e.target.value)} />
+          </Field>
+          <Field labelKey="admin.explanationEn">
+            <textarea value={form.explanation_en ?? ''} rows={2}
+              onChange={(e) => set('explanation_en', e.target.value)} />
+          </Field>
+        </div>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
+          <Switch checked={preview} onChange={setPreview} label={t('adm.studentPreview')} />
+          <span>{t('adm.studentPreview')}</span>
+        </div>
+        {preview && (
+          <div className="card" style={{ marginBottom: 12 }}>
+            <p className="question-text"><MathText text={previewBody} /></p>
+            {form.image_url ? <img src={form.image_url} alt={t('adm.preview')} style={{ maxWidth: '100%' }} /> : null}
+            <div className="row-list">
+              {options.map((o, i) => (
+                <div key={i} className="option" aria-disabled="true">
+                  <MathText text={(locale === 'bn' ? o.body_bn || o.body_en : o.body_en || o.body_bn)} />
+                  {o.is_correct && <Badge tone="success" icon="check">{t('adm.q.correct')}</Badge>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="exam-actions">
+          <Button variant={variant} type="submit" loading={busy} icon="check">{t('common.save')}</Button>
+          <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function QuestionBank() {
+  const { t, locale } = useApp();
+  const { variant, can } = useConsole();
+  const crud = useCrud('questions');
+  const subjects = useOptions('subjects');
+  const [editing, setEditing] = useState<Rec | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const subjectName = (id: unknown) => {
+    const row = subjects.find((r) => str(r.id) === str(id));
+    return row ? localized(row, 'name', locale) : str(id);
+  };
+  const bulkStatus = (status: string) => async (rows: Rec[]) => {
+    await api('/admin/questions/bulk-status', { method: 'POST', body: { ids: rows.map((r) => num(r.id)), status } });
+  };
+  return (
+    <div>
+      <TableSection
+        endpoint="/admin/questions" searchParam="search" emptyIcon="fileCheck"
+        searchPlaceholderKey="adm.q.searchHint" exportType="questions" reloadKey={reloadKey}
+        filters={[
+          { param: 'status', labelKey: 'adm.q.status', options: statusOptions(['draft', 'active', 'published', 'inactive', 'archived']) },
+          { param: 'difficulty', labelKey: 'adm.q.difficulty', options: [
+            { value: 'easy', labelKey: 'status.easy' }, { value: 'medium', labelKey: 'status.medium' },
+            { value: 'hard', labelKey: 'status.hard' }] },
+          { param: 'access_scope', labelKey: 'admin.accessScope', options: [
+            { value: 'free', labelKey: 'status.free' }, { value: 'subscription', labelKey: 'status.subscription' }] },
+          { param: 'subject_id', labelKey: 'adm.subject',
+            options: subjects.map((s) => ({ value: str(s.id), label: localized(s, 'name', locale) })) },
+        ]}
+        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        columns={[
+          { key: 'body', labelKey: 'admin.question', render: (r) => (
+            <span><MathText text={localized(r, 'body', locale).slice(0, 140)} />
+              <span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{subjectName(r.subject_id)}</span></span>) },
+          { key: 'difficulty', labelKey: 'adm.q.difficulty', render: (r) => <StatusBadge value={r.difficulty} /> },
+          { key: 'access_scope', labelKey: 'admin.accessScope', render: (r) => <StatusBadge value={r.access_scope} /> },
+          { key: 'status', labelKey: 'common.status' },
+          { key: 'marks', labelKey: 'admin.marks', render: (r) => <NumCell value={r.marks} /> },
+          { key: 'source', labelKey: 'adm.q.source' },
+        ]}
+        bulk={[
+          { labelKey: 'adm.bulkActivate', icon: 'checkCircle', run: bulkStatus('active') },
+          { labelKey: 'adm.archive', icon: 'archive', run: bulkStatus('archived') },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
+            for (const r of rows) await api(`/admin/questions/${str(r.id)}`, { method: 'DELETE' });
+          } },
+        ]}
+        rowActions={(row, reload) => (
+          <>
+            <Button variant="secondary" size="sm" icon="pencil" onClick={() => setEditing(row)}>{t('common.edit')}</Button>
+            <Button variant="danger" size="sm" icon="trash" onClick={() => void crud.remove(row, reload)}>{t('common.delete')}</Button>
+          </>
+        )}
+      />
+      {!can('import_questions') && null}
+      <QuestionEditor open={creating} initial={null} onClose={() => setCreating(false)}
+        onSaved={() => setReloadKey((v) => v + 1)} />
+      <QuestionEditor open={!!editing} initial={editing} onClose={() => setEditing(null)}
+        onSaved={() => setReloadKey((v) => v + 1)} />
+    </div>
+  );
+}
+
+function JsonImport() {
+  const { t, locale } = useApp();
+  const { variant } = useConsole();
+  const { run, busy } = useAction();
+  const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
+  const [text, setText] = useState('');
+  interface Preview {
+    fingerprint: string; total: number; valid: number; invalid: number;
+    options: number; types: string; first: string; errors: string[];
+  }
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [committed, setCommitted] = useState<number | null>(null);
+  const fingerprint = `${text.length}:${cascade.subject_id}:${cascade.chapter_id}:${
+    [...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7)}`;
+  const parse = (): Rec[] | null => {
+    try {
+      const data = JSON.parse(text) as unknown;
+      const items = Array.isArray(data) ? data
+        : Array.isArray((data as Rec).questions) ? (data as Rec).questions as unknown[] : null;
+      return items as Rec[] | null;
+    } catch { return null; }
+  };
+  // Dry-run: client-side validation + counts only, nothing is sent.
+  const dryRun = () => {
+    setCommitted(null);
+    const items = parse();
+    if (!items) {
+      setPreview({
+        fingerprint, total: 0, valid: 0, invalid: 0, options: 0,
+        types: '', first: '', errors: [t('adm.site.invalidJson')],
+      });
+      return;
+    }
+    const errors: string[] = [];
+    const bad = new Set<number>();
+    const typeCounts = new Map<string, number>();
+    let optionTotal = 0;
+    items.forEach((item, i) => {
+      const opts = Array.isArray(item.options) ? item.options as Rec[] : [];
+      optionTotal += opts.length;
+      const type = str(item.type) || 'single_choice';
+      typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+      const fail = (error: string) => {
+        bad.add(i);
+        errors.push(t('adm.q.importItemError', { n: i + 1, error }));
+      };
+      if (!item.body_bn && !item.body_en) fail(t('admin.questionBodyEn'));
+      if (opts.length < 2) fail(t('admin.options'));
+      if (!opts.some((o) => o.is_correct === true)) fail(t('adm.q.correct'));
+      if (!item.subject_id && !cascade.subject_id) fail(t('adm.subject'));
+    });
+    setPreview({
+      fingerprint, total: items.length, valid: items.length - bad.size,
+      invalid: bad.size, options: optionTotal,
+      types: [...typeCounts.entries()].map(([k, v]) => `${k}: ${v}`).join(', '),
+      first: items.length ? localized(items[0], 'body', locale).slice(0, 120) : '',
+      errors,
+    });
+  };
+  const previewCurrent = preview !== null && preview.fingerprint === fingerprint;
+  const canCommit = previewCurrent && preview.invalid === 0 && preview.total > 0;
+  const commit = async () => {
+    const items = parse();
+    if (!items || !canCommit) return;
+    const questions = items.map((item) => ({
+      ...item,
+      subject_id: item.subject_id ?? (cascade.subject_id ? Number(cascade.subject_id) : undefined),
+      chapter_id: item.chapter_id ?? (cascade.chapter_id ? Number(cascade.chapter_id) : undefined),
+    }));
+    await run(async () => {
+      const res = await api<Rec>('/admin/questions/import', { method: 'POST', body: { questions } });
+      setCommitted(Number(res.imported ?? questions.length));
+      setPreview(null);
+    }, 'common.doneOk');
+  };
+  return (
+    <div className="card">
+      <p className="muted">{t('admin.importHint')} {t('adm.q.importTargetHint')}</p>
+      <CascadePicker value={cascade} onChange={setCascade} />
+      <Field labelKey="admin.importJson">
+        <textarea value={text} rows={10} className="mono" onChange={(e) => setText(e.target.value)} />
+      </Field>
+      <div className="row-actions">
+        <label className="btn secondary small" style={{ cursor: 'pointer' }}>
+          <Icon name="upload" size={16} />{t('adm.q.importFile')}
+          <input type="file" accept=".json,application/json" hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void file.text().then(setText);
+            }} />
+        </label>
+        <Button variant="secondary" icon="fileCheck" disabled={!text.trim()}
+          onClick={dryRun}>{t('adm.q.importDryRun')}</Button>
+        <Button variant={variant} icon="upload" loading={busy} disabled={!canCommit}
+          onClick={() => void commit()}>{t('adm.q.importCommit')}</Button>
+      </div>
+      <p className="muted">{t('adm.q.importCommitHint')}</p>
+      {committed !== null && (
+        <div className="alert ok" role="status" style={{ marginTop: 12 }}>
+          <strong>{t('adm.q.importValid', { count: committed })}</strong>
+        </div>
+      )}
+      {preview && (
+        <div className={`alert ${preview.errors.length ? 'error' : 'ok'}`} role="status" style={{ marginTop: 12 }}>
+          <div>
+            <strong>{t('adm.q.importPreview', {
+              total: preview.total, valid: preview.valid,
+              invalid: preview.invalid, options: preview.options,
+            })}</strong>
+            {preview.types && <p style={{ margin: '4px 0' }}>{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
+            {preview.first && <p style={{ margin: '4px 0' }}>{t('adm.q.importPreviewFirst', { body: preview.first })}</p>}
+            {!previewCurrent && <p style={{ margin: '4px 0' }}>{t('adm.q.importCommitHint')}</p>}
+            {preview.errors.slice(0, 20).map((e, i) => <p key={i} style={{ margin: '4px 0' }}>{e}</p>)}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ImportBatchDetail({ batch, onClose, onDone }: {
+  batch: Rec; onClose: () => void; onDone: () => void;
+}) {
+  const { t, locale } = useApp();
+  const { variant } = useConsole();
+  const { run, busy } = useAction();
+  const [drafts, setDrafts] = useState<Rec[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    let live = true;
+    api<unknown>(`/admin/imports/${str(batch.id)}`)
+      .then((data) => {
+        if (!live) return;
+        const rec = unwrapRecord(data, 'import_batch', 'data');
+        let list: unknown = rec.draft_questions ?? rec.drafts ?? [];
+        if (typeof list === 'string') { try { list = JSON.parse(list); } catch { list = []; } }
+        const arr = Array.isArray(list) ? list as Rec[] : [];
+        setDrafts(arr);
+        setPicked(new Set(arr.map((_, i) => i)));
+      })
+      .catch((e: unknown) => { if (live) setError(e); });
+    return () => { live = false; };
+  }, [batch.id]);
+  const approve = async (all: boolean) => {
+    const ok = await run(() => api(`/admin/imports/${str(batch.id)}/approve`, {
+      method: 'POST',
+      body: all ? {} : { indexes: [...picked].sort((a, b) => a - b) },
+    }), 'common.doneOk');
+    if (ok) { onClose(); onDone(); }
+  };
+  const reject = async () => {
+    const ok = await run(() => api(`/admin/imports/${str(batch.id)}/reject`, { method: 'POST', body: {} }),
+      'common.doneOk');
+    if (ok) { onClose(); onDone(); }
+  };
+  return (
+    <Modal open onClose={onClose} wide titleKey="adm.q.historyTab">
+      {error ? <Unavailable error={error} />
+        : drafts === null ? <Skeleton rows={4} variant="table" />
+        : (
+          <>
+            <p><strong>{t('adm.q.draftQuestions', { count: drafts.length })}</strong>{' '}
+              <StatusBadge value={batch.status} /></p>
+            <div className="row-list" style={{ maxHeight: 380, overflowY: 'auto' }}>
+              {drafts.map((d, i) => (
+                <label key={i} className="card" style={{ display: 'flex', gap: 10, padding: 12 }}>
+                  <input type="checkbox" checked={picked.has(i)} aria-label={t('adm.selectRow')}
+                    onChange={(e) => setPicked((cur) => {
+                      const next = new Set(cur);
+                      if (e.target.checked) next.add(i); else next.delete(i);
+                      return next;
+                    })} />
+                  <span>
+                    <MathText text={localized(d, 'body', locale)} />
+                    <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>
+                      {(Array.isArray(d.options) ? d.options as Rec[] : [])
+                        .map((o) => `${o.is_correct ? '✓ ' : ''}${localized(o, 'body', locale)}`).join(' · ')}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="exam-actions" style={{ marginTop: 12 }}>
+              <Button variant={variant} icon="check" loading={busy} disabled={!picked.size}
+                onClick={() => void approve(false)}>{t('adm.q.approveSelected')}</Button>
+              <Button variant="secondary" icon="checkCircle" loading={busy}
+                onClick={() => void approve(true)}>{t('adm.q.approveAll')}</Button>
+              <Button variant="danger" icon="x" loading={busy}
+                onClick={() => void reject()}>{t('adm.q.rejectBatch')}</Button>
+            </div>
+          </>
+        )}
+    </Modal>
+  );
+}
+
+function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
+  const { t } = useApp();
+  const { variant, toast } = useConsole();
+  const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
+  const [text, setText] = useState('');
+  const [count, setCount] = useState('10');
+  const [busy, setBusy] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const extract = async () => {
+    setBusy(true); setUnavailable(false);
+    try {
+      const res = await api<Rec>('/admin/questions/ai-import', {
+        method: 'POST',
+        body: {
+          subject_id: Number(cascade.subject_id),
+          chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
+          text, count: Number(count) || 10,
+        },
+      });
+      const batch = unwrapRecord(res, 'import_batch', 'data');
+      toast(t('adm.q.pendingReview'));
+      onBatch(batch);
+    } catch (e) {
+      if (isUnavailable(e) || (e instanceof ApiError && (e.status === 403 || e.status === 501))) {
+        setUnavailable(true);
+      } else {
+        toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+      }
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="card">
+      <p className="muted">{t('adm.q.aiHint')}</p>
+      {unavailable && <div className="alert warn" role="alert"><Icon name="alert" size={18} />{t('adm.q.aiUnavailable')}</div>}
+      <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
+      <Field labelKey="adm.q.aiText">
+        <textarea value={text} rows={8} onChange={(e) => setText(e.target.value)} />
+      </Field>
+      <Field labelKey="adm.q.aiCount">
+        <input type="number" min="1" max="50" value={count} onChange={(e) => setCount(e.target.value)} />
+      </Field>
+      <Button variant={variant} icon="sparkles" loading={busy}
+        disabled={!cascade.subject_id || !text.trim()} onClick={() => void extract()}>
+        {t('adm.q.aiExtract')}
+      </Button>
+    </div>
+  );
+}
+
+function ImportHistory() {
+  const { t } = useApp();
+  const [detail, setDetail] = useState<Rec | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  return (
+    <div>
+      <TableSection endpoint="/admin/imports" searchParam={null} emptyIcon="history" reloadKey={reloadKey}
+        filters={[
+          { param: 'source', labelKey: 'adm.q.importSource', options: statusOptions(['json', 'ai']) },
+          { param: 'status', labelKey: 'common.status',
+            options: statusOptions(['pending_review', 'committed', 'rejected', 'draft']) },
+        ]}
+        columns={[
+          { key: 'id', labelKey: 'adm.key', render: (r) => <span className="mono">{str(r.id)}</span> },
+          { key: 'source', labelKey: 'adm.q.importSource' },
+          { key: 'status', labelKey: 'common.status' },
+          { key: 'question_count', labelKey: 'admin.questionCount', render: (r) => <NumCell value={r.question_count} /> },
+          { key: 'imported_count', labelKey: 'adm.q.importedCount', render: (r) => <NumCell value={r.imported_count} /> },
+          { key: 'created_at', labelKey: 'common.createdAt', render: (r) => <DateCell value={r.created_at} /> },
+        ]}
+        rowActions={(row) => (
+          <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
+        )} />
+      {detail && (
+        <ImportBatchDetail batch={detail} onClose={() => setDetail(null)}
+          onDone={() => setReloadKey((v) => v + 1)} />
+      )}
+    </div>
+  );
+}
+
+export function QuestionsSection() {
+  const { t } = useApp();
+  const { can } = useConsole();
+  const [tab, setTab] = useState<'bank' | 'json' | 'ai' | 'history'>('bank');
+  const [batch, setBatch] = useState<Rec | null>(null);
+  const options = [
+    { value: 'bank' as const, label: t('adm.q.bankTab'), icon: 'fileCheck' as const },
+    ...(can('import_questions') ? [
+      { value: 'json' as const, label: t('adm.q.importTab'), icon: 'upload' as const },
+      { value: 'ai' as const, label: t('adm.q.aiTab'), icon: 'sparkles' as const },
+      { value: 'history' as const, label: t('adm.q.historyTab'), icon: 'history' as const },
+    ] : []),
+  ];
+  return (
+    <div>
+      <SegmentedControl value={tab} onChange={setTab} ariaLabel={t('adm.sec.questions')} options={options} />
+      <div style={{ marginTop: 16 }}>
+        {tab === 'bank' && <QuestionBank />}
+        {tab === 'json' && <JsonImport />}
+        {tab === 'ai' && <AiImport onBatch={setBatch} />}
+        {tab === 'history' && <ImportHistory />}
+      </div>
+      {batch && <ImportBatchDetail batch={batch} onClose={() => setBatch(null)} onDone={() => setTab('history')} />}
+    </div>
+  );
+}
+
+// --- Exams ----------------------------------------------------------------------
+export function ExamsSection() {
+  const { t, locale } = useApp();
+  const { variant, confirm, toast } = useConsole();
+  const crud = useCrud('exams');
+  const levels = useOptions('levels');
+  const tracks = useOptions('tracks');
+  const [editing, setEditing] = useState<Rec | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const fields: FieldDef[] = [
+    { name: 'title_bn', labelKey: 'common.titleBn' },
+    { name: 'title_en', labelKey: 'common.titleEn', required: true },
+    { name: 'mode', labelKey: 'admin.mode', kind: 'select', required: true, options: [
+      { value: 'practice', labelKey: 'status.practice' }, { value: 'adhoc', labelKey: 'status.adhoc' },
+      { value: 'scheduled', labelKey: 'status.scheduled' }, { value: 'model_test', labelKey: 'status.model_test' }] },
+    { name: 'track_id', labelKey: 'adm.track', kind: 'select',
+      options: tracks.map((r) => ({ value: str(r.id), label: localized(r, 'name', locale) })) },
+    { name: 'level_id', labelKey: 'adm.level', kind: 'select',
+      options: levels.map((r) => ({ value: str(r.id), label: localized(r, 'name', locale) })) },
+    { name: 'starts_at', labelKey: 'admin.windowStart', kind: 'datetime' },
+    { name: 'ends_at', labelKey: 'admin.windowEnd', kind: 'datetime' },
+    { name: 'duration_minutes', labelKey: 'admin.durationMinutes', kind: 'number' },
+    { name: 'question_count', labelKey: 'admin.questionCount', kind: 'number' },
+    { name: 'attempt_limit', labelKey: 'admin.attemptLimit', kind: 'number' },
+    { name: 'negative_marking', labelKey: 'adm.exam.negativeMarking', kind: 'switch' },
+    { name: 'leaderboard_enabled', labelKey: 'admin.leaderboard', kind: 'switch' },
+    { name: 'status', labelKey: 'common.status', kind: 'select',
+      options: statusOptions(['draft', 'active', 'archived']) },
+  ];
+  const save = async (payload: Rec) => {
+    const body = { ...payload,
+      track_id: payload.track_id ? Number(payload.track_id) : null,
+      level_id: payload.level_id ? Number(payload.level_id) : null };
+    const ok = editing ? await crud.update(editing.id, body) : await crud.create(body);
+    if (ok) { setEditing(null); setCreating(false); setReloadKey((v) => v + 1); }
+    return ok;
+  };
+  const forceClose = async (row: Rec, reload: () => void) => {
+    const ok = await confirm('adm.exam.forceCloseBody', {
+      titleKey: 'adm.exam.forceCloseTitle', confirmKey: 'adm.exam.forceCloseYes', danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api<Rec>(`/admin/exams/${str(row.id)}/force-close`,
+        { method: 'POST', body: {} });
+      toast(t('adm.exam.forceClosed', { count: num(res.graded_attempts) }));
+      reload();
+    } catch (e) {
+      toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+    }
+  };
+  const clone = async (row: Rec, reload: () => void) => {
+    const { id: _id, created_at: _c, updated_at: _u, ...rest } = row;
+    if (await crud.create({ ...rest, status: 'draft' })) reload();
+  };
+  return (
+    <div>
+      <TableSection endpoint="/admin/exams" searchParam={null} emptyIcon="clipboard" reloadKey={reloadKey}
+        filters={[
+          { param: 'mode', labelKey: 'admin.mode', options: [
+            { value: 'practice', labelKey: 'status.practice' }, { value: 'adhoc', labelKey: 'status.adhoc' },
+            { value: 'scheduled', labelKey: 'status.scheduled' }, { value: 'model_test', labelKey: 'status.model_test' }] },
+          { param: 'status', labelKey: 'common.status', options: statusOptions(['draft', 'active', 'archived']) },
+        ]}
+        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        columns={[
+          { key: 'title', labelKey: 'common.titleEn', render: (r) => <strong>{localized(r, 'title', locale)}</strong> },
+          { key: 'mode', labelKey: 'admin.mode' },
+          { key: 'status', labelKey: 'common.status' },
+          { key: 'starts_at', labelKey: 'admin.windowStart', render: (r) => <DateCell value={r.starts_at} /> },
+          { key: 'ends_at', labelKey: 'admin.windowEnd', render: (r) => <DateCell value={r.ends_at} /> },
+          { key: 'question_count', labelKey: 'admin.questionCount', render: (r) => <NumCell value={r.question_count} /> },
+          { key: 'attempt_limit', labelKey: 'admin.attemptLimit', render: (r) => <NumCell value={r.attempt_limit} /> },
+        ]}
+        bulk={[
+          { labelKey: 'adm.bulkActivate', icon: 'checkCircle', run: async (rows) => {
+            for (const r of rows) await api(`/admin/exams/${str(r.id)}`, { method: 'PUT', body: { status: 'active' } });
+          } },
+          { labelKey: 'adm.archive', icon: 'archive', run: async (rows) => {
+            for (const r of rows) await api(`/admin/exams/${str(r.id)}`, { method: 'PUT', body: { status: 'archived' } });
+          } },
+        ]}
+        rowActions={(row, reload) => (
+          <>
+            <Button variant="secondary" size="sm" icon="pencil" onClick={() => setEditing(row)}>{t('common.edit')}</Button>
+            <Button variant="secondary" size="sm" icon="copy" onClick={() => void clone(row, reload)}>{t('adm.exam.clone')}</Button>
+            {str(row.status) === 'active' && (
+              <Button variant="danger" size="sm" icon="ban" onClick={() => void forceClose(row, reload)}>
+                {t('adm.exam.forceClose')}
+              </Button>
+            )}
+            <Button variant="danger" size="sm" icon="trash" onClick={() => void crud.remove(row, reload)}>{t('common.delete')}</Button>
+          </>
+        )} />
+      <FormModal open={creating} titleKey="admin.newItem" fields={fields}
+        initial={{ mode: 'scheduled', status: 'draft', leaderboard_enabled: true }}
+        onClose={() => setCreating(false)} onSubmit={save} />
+      <FormModal open={!!editing} titleKey="admin.editItem" fields={fields} initial={editing}
+        onClose={() => setEditing(null)} onSubmit={save} />
+    </div>
+  );
+}
+
+// --- Reported questions -----------------------------------------------------------
+export function ReportsSection() {
+  const { t, locale } = useApp();
+  const { run } = useAction();
+  const [detail, setDetail] = useState<Rec | null>(null);
+  const [fixing, setFixing] = useState<Rec | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const resolve = async (row: Rec, status: string, reload: () => void) => {
+    if (await run(() => api(`/admin/question-reports/${str(row.id)}/resolve`,
+      { method: 'POST', body: { status } }), 'common.doneOk')) reload();
+  };
+  const openFix = async (row: Rec) => {
+    try {
+      const data = await api<unknown>(`/admin/questions/${str(row.question_id)}`);
+      setFixing(unwrapRecord(data, 'data', 'question'));
+    } catch { setFixing({ id: row.question_id }); }
+  };
+  return (
+    <div>
+      <TableSection endpoint="/admin/question-reports" searchParam={null} emptyIcon="flag" reloadKey={reloadKey}
+        filters={[{ param: 'status', labelKey: 'common.status',
+          options: statusOptions(['open', 'reviewed', 'resolved', 'rejected']) }]}
+        columns={[
+          { key: 'question', labelKey: 'admin.question', render: (r) => {
+            const q = (r.question ?? {}) as Rec;
+            return <MathText text={localized(q, 'body', locale).slice(0, 120)} />;
+          } },
+          { key: 'reason', labelKey: 'admin.reportReason' },
+          { key: 'user', labelKey: 'admin.reportedBy', render: (r) => {
+            const u = (r.user ?? {}) as Rec;
+            return <span>{str(u.name)}<span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{str(u.email)}</span></span>;
+          } },
+          { key: 'status', labelKey: 'common.status' },
+          { key: 'created_at', labelKey: 'common.createdAt', render: (r) => <DateCell value={r.created_at} /> },
+        ]}
+        bulk={[
+          { labelKey: 'adm.report.markResolved', icon: 'checkCircle', run: async (rows) => {
+            for (const r of rows) await api(`/admin/question-reports/${str(r.id)}/resolve`, { method: 'POST', body: { status: 'resolved' } });
+          } },
+          { labelKey: 'adm.report.markRejected', icon: 'x', danger: true, run: async (rows) => {
+            for (const r of rows) await api(`/admin/question-reports/${str(r.id)}/resolve`, { method: 'POST', body: { status: 'rejected' } });
+          } },
+        ]}
+        rowActions={(row, reload) => (
+          <>
+            <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
+            <Button variant="secondary" size="sm" icon="pencil" onClick={() => void openFix(row)}>{t('adm.report.quickFix')}</Button>
+            <Button variant="secondary" size="sm" icon="check" onClick={() => void resolve(row, 'resolved', reload)}>
+              {t('adm.report.markResolved')}
+            </Button>
+          </>
+        )} />
+      <DetailModal open={!!detail} titleKey="adm.sec.reports" onClose={() => setDetail(null)}
+        rows={detail ? [
+          ['admin.reportReason', str(detail.reason)],
+          ['common.status', <StatusBadge value={detail.status} />],
+          ['adm.report.resolutionNote', str(detail.resolution_note)],
+          ['common.createdAt', <DateCell value={detail.created_at} />],
+        ] : []} />
+      <QuestionEditor open={!!fixing} initial={fixing} onClose={() => setFixing(null)}
+        onSaved={() => setReloadKey((v) => v + 1)} />
+    </div>
+  );
+}

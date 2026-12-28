@@ -32,6 +32,8 @@ class User extends Authenticatable
     {
         return [
             'email_verified_at' => 'datetime',
+            'restricted_until' => 'datetime',
+            'email_preferences' => 'array',
             'password' => 'hashed',
         ];
     }
@@ -57,6 +59,11 @@ class User extends Authenticatable
         if ($this->isRoot()) {
             return true;
         }
+        // Grants only count for admin role: a demoted admin (or a student
+        // who somehow holds grant rows) has no admin powers (S-04).
+        if ($this->role !== 'admin') {
+            return false;
+        }
 
         if ($this->relationLoaded('permissions')) {
             return $this->permissions->contains('key', $key);
@@ -73,6 +80,11 @@ class User extends Authenticatable
     public function permissionGrants(): HasMany
     {
         return $this->hasMany(AdminPermissionGrant::class);
+    }
+
+    public function policyAcceptances(): HasMany
+    {
+        return $this->hasMany(PolicyAcceptance::class);
     }
 
     public function oauthAccounts(): HasMany

@@ -24,7 +24,7 @@ use Throwable;
  */
 class AdminQuestionController extends Controller
 {
-    private const TYPES = ['single_choice', 'multiple_choice', 'true_false', 'mcq', 'single', 'multiple'];
+    private const TYPES = ['single_choice', 'multiple_choice', 'true_false', 'mcq', 'single', 'multiple', 'numeric'];
 
     private const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
@@ -60,7 +60,10 @@ class AdminQuestionController extends Controller
         }
 
         $perPage = min(100, max(1, (int) $request->query('per_page', 50)));
-        $page = $query->orderByDesc('id')->paginate($perPage);
+        $sort = in_array($request->query('sort'), ['id', 'created_at', 'marks'], true)
+            ? $request->query('sort') : 'id';
+        $page = $query->orderBy($sort, $request->query('direction') === 'asc' ? 'asc' : 'desc')
+            ->paginate($perPage);
 
         return response()->json([
             'data' => collect($page->items())->map(fn (Question $q) => $this->serialize($q))->all(),
@@ -77,7 +80,12 @@ class AdminQuestionController extends Controller
     {
         $data = $this->validateQuestion($request->all());
 
-        $question = DB::transaction(fn () => $this->createQuestion($data));
+        $question = DB::transaction(function () use ($data) {
+            $question = $this->createQuestion($data);
+            $this->claimImage($data, $question);
+
+            return $question;
+        });
 
         AuditLogger::log($request, 'questions.created', Question::class, $question->getKey());
 
@@ -94,10 +102,11 @@ class AdminQuestionController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $question = Question::query()->findOrFail($id);
-        $data = $this->validateQuestion($request->all(), creating: false);
+        $data = $this->validateQuestion($request->all(), creating: false, existing: $question);
 
         DB::transaction(function () use ($question, $data) {
-            $question->forceFill($this->writableQuestion($data))->save();
+            $question->forceFill($this->writableQuestion($data, creating: false))->save();
+            $this->claimImage($data, $question);
 
             if (array_key_exists('options', $data) && is_array($data['options'])) {
                 // Full option replacement keeps correctness unambiguous.
@@ -114,6 +123,14 @@ class AdminQuestionController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $question = Question::query()->findOrFail($id);
+        if (DB::table('attempt_questions')->where('question_id', $id)->exists()) {
+            $question->forceFill(['status' => 'archived'])->save();
+            AuditLogger::log($request, 'questions.archived', Question::class, $id, []);
+
+            return response()->json(['status' => 'ok', 'archived' => true, 'deleted' => false,
+                'message_en' => 'Question was attempted, so it was archived instead of deleted.',
+                'message_bn' => 'প্রশ্নটি ব্যবহৃত হওয়ায় মুছে না ফেলে আর্কাইভ করা হয়েছে।']);
+        }
 
         DB::transaction(function () use ($question) {
             QuestionOption::query()->where('question_id', $question->getKey())->delete();
@@ -141,9 +158,14 @@ class AdminQuestionController extends Controller
             ]);
         }
 
-        if (count($items) > 500) {
+        if (strlen((string) json_encode($items)) > 2 * 1024 * 1024) {
             throw ValidationException::withMessages([
-                'questions' => ['Import at most 500 questions at a time.'],
+                'questions' => ['Import payload is too large (max 2 MB).'],
+            ]);
+        }
+        if (count($items) > 200) {
+            throw ValidationException::withMessages([
+                'questions' => ['Import at most 200 questions at a time.'],
             ]);
         }
 
@@ -170,12 +192,19 @@ class AdminQuestionController extends Controller
         $ids = DB::transaction(function () use ($validated) {
             $ids = [];
             foreach ($validated as $data) {
-                $ids[] = $this->createQuestion($data)->getKey();
+                $question = $this->createQuestion($data);
+                $this->claimImage($data, $question);
+                $ids[] = $question->getKey();
             }
 
             return $ids;
         });
 
+        \App\Models\ImportBatch::create([
+            'user_id' => $request->user()->id, 'source' => 'json', 'status' => 'committed',
+            'question_count' => count($ids),
+            'meta' => ['question_ids' => $ids],
+        ]);
         AuditLogger::log($request, 'questions.imported', Question::class, null, ['count' => count($ids)]);
 
         return response()->json([
@@ -184,12 +213,30 @@ class AdminQuestionController extends Controller
         ], 201);
     }
 
+    /** POST /admin/questions/bulk-status */
+    public function bulkStatus(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'ids' => ['required', 'array', 'min:1', 'max:500'],
+            'ids.*' => ['integer', 'min:1'],
+            'status' => ['required', Rule::in(self::STATUSES)],
+        ]);
+        $updated = Question::query()->whereIn('id', $v['ids'])->update(['status' => $v['status']]);
+        AuditLogger::log($request, 'questions.bulk_status', Question::class, null,
+            ['status' => $v['status'], 'updated' => $updated]);
+
+        return response()->json(['status' => 'ok', 'updated' => $updated,
+            'message_en' => 'Questions updated.', 'message_bn' => 'প্রশ্ন হালনাগাদ হয়েছে।']);
+    }
+
     // ------------------------------------------------------------------
 
     /** @param array<string, mixed> $input @return array<string, mixed> */
-    private function validateQuestion(array $input, bool $creating = true): array
+    private function validateQuestion(array $input, bool $creating = true, ?Question $existing = null): array
     {
         $req = $creating ? 'required' : 'sometimes';
+        // Merged type (V-8): PATCH type alone is judged with stored fields.
+        $mergedType = (string) ($input['type'] ?? $existing?->type ?? 'single_choice');
 
         $validator = Validator::make($input, [
             'subject_id' => [$req, 'integer', 'min:1', Rule::exists('subjects', 'id')],
@@ -203,8 +250,17 @@ class AdminQuestionController extends Controller
             'explanation_en' => ['sometimes', 'nullable', 'string', 'max:20000'],
             'explanation_bn' => ['sometimes', 'nullable', 'string', 'max:20000'],
             'marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
+            'numeric_answer' => ['sometimes', 'nullable', 'numeric'],
+            'image_attachment_id' => ['sometimes', 'nullable', 'integer', 'min:1', 'exists:attachments,id'],
+            'image_url' => ['sometimes', 'nullable', 'string', 'max:2048', 'regex:/^(https:\/\/|\/)[^\s]*$/'],
+            'source' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'tags' => ['sometimes', 'nullable', 'array', 'max:20'],
+            'tags.*' => ['string', 'max:64'],
             'negative_marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
-            'options' => [$req, 'array', 'min:2', 'max:10'],
+            // Choice questions need at least 2 options (V-8: 0-option MCQ
+            // entered the bank before); true_false exactly 2 (below).
+            'options' => [$mergedType === 'numeric' ? 'sometimes' : $req, 'array',
+                'min:'.($mergedType === 'numeric' ? 0 : 2), 'max:10'],
             'options.*.body_en' => ['sometimes', 'nullable', 'string', 'max:5000'],
             'options.*.body_bn' => ['sometimes', 'nullable', 'string', 'max:5000'],
             'options.*.text_en' => ['sometimes', 'nullable', 'string', 'max:5000'],
@@ -215,12 +271,56 @@ class AdminQuestionController extends Controller
             'options.*.sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
         ]);
 
-        $validator->after(function ($validator) use ($input, $creating) {
+        $validator->after(function ($validator) use ($input, $creating, $existing, $mergedType) {
             if ($creating) {
                 $hasBody = collect(['body_en', 'body_bn'])
                     ->contains(fn ($k) => isset($input[$k]) && trim((string) $input[$k]) !== '');
                 if (! $hasBody) {
                     $validator->errors()->add('body_en', 'A question body (English or Bangla) is required.');
+                }
+            }
+
+            // Chapter must belong to the subject — merged coherence
+            // (V-8): PATCH chapter_id alone is checked vs stored subject,
+            // and PATCH subject_id alone vs stored chapter.
+            $mergedSubject = $input['subject_id'] ?? $existing?->subject_id;
+            $mergedChapter = array_key_exists('chapter_id', $input)
+                ? $input['chapter_id'] : $existing?->chapter_id;
+            if (! empty($mergedChapter) && ! empty($mergedSubject)) {
+                $chapterSubject = DB::table('chapters')->where('id', $mergedChapter)->value('subject_id');
+                if ($chapterSubject !== null && (int) $chapterSubject !== (int) $mergedSubject) {
+                    $validator->errors()->add('chapter_id', 'Chapter does not belong to the subject.');
+                }
+            }
+            // Numeric needs an answer in merged state (PATCH-to-numeric too).
+            $mergedNumeric = array_key_exists('numeric_answer', $input)
+                ? $input['numeric_answer'] : $existing?->numeric_answer;
+            if ($mergedType === 'numeric' && ($mergedNumeric === null || $mergedNumeric === '')) {
+                $validator->errors()->add('numeric_answer', 'Numeric questions need numeric_answer.');
+            }
+            // Choice type needs >=2 options in merged state.
+            if ($mergedType !== 'numeric' && ! array_key_exists('options', $input) && $existing !== null
+                && $existing->options()->count() < 2) {
+                $validator->errors()->add('options', 'Choice questions need at least two options.');
+            }
+            if ($mergedType === 'true_false' && isset($input['options'])
+                && is_array($input['options']) && count($input['options']) !== 2) {
+                $validator->errors()->add('options', 'True/false questions need exactly two options.');
+            }
+            // Image attachment scope (V-7/V-8): own (or content-manager),
+            // question_image purpose, verified, unused or already this
+            // question's image. Cross-purpose reuse is blocked.
+            if (! empty($input['image_attachment_id'])) {
+                $att = DB::table('attachments')->where('id', (int) $input['image_attachment_id'])->first();
+                $actor = auth()->user();
+                $ownOrManager = $att !== null && $actor !== null
+                    && ((int) $att->user_id === (int) $actor->id
+                        || $actor->isRoot() || $actor->hasPermission('manage_content'));
+                $unusedOrMine = $att !== null && ($att->used_at === null
+                    || ($existing !== null && $att->linked_to === 'question:'.$existing->id));
+                if ($att === null || $att->purpose !== 'question_image'
+                    || $att->status !== 'verified' || ! $ownOrManager || ! $unusedOrMine) {
+                    $validator->errors()->add('image_attachment_id', 'Image must be your verified question image and not already used elsewhere.');
                 }
             }
 
@@ -235,7 +335,7 @@ class AdminQuestionController extends Controller
                 }
 
                 $correct = collect($options)->filter(fn ($o) => is_array($o) && filter_var($o['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN))->count();
-                $type = (string) ($input['type'] ?? 'single_choice');
+                $type = $mergedType;
 
                 if ($correct === 0) {
                     $validator->errors()->add('options', 'At least one option must be correct.');
@@ -247,6 +347,19 @@ class AdminQuestionController extends Controller
         });
 
         return $validator->validate();
+    }
+
+    /** Atomically claim the question image for this question (V-7). */
+    private function claimImage(array $data, Question $question): void
+    {
+        if (! empty($data['image_attachment_id'])
+            && ! \App\Models\Attachment::claim(
+                (int) $data['image_attachment_id'], null, 'question_image',
+                'question:'.$question->getKey())) {
+            throw ValidationException::withMessages([
+                'image_attachment_id' => 'This image was already used elsewhere.',
+            ]);
+        }
     }
 
     /** @param array<string, mixed> $data */
@@ -264,17 +377,20 @@ class AdminQuestionController extends Controller
     }
 
     /** @param array<string, mixed> $data @return array<string, mixed> */
-    private function writableQuestion(array $data): array
+    private function writableQuestion(array $data, bool $creating = true): array
     {
         unset($data['options']);
-        $data += [
-            'type' => 'single_choice',
-            'difficulty' => 'medium',
-            'access_scope' => 'free',
-            'status' => 'draft',
-            'marks' => 1,
-            'negative_marks' => 0,
-        ];
+        if ($creating) {
+            // Defaults on create only: PATCH must never reset fields (S-40).
+            $data += [
+                'type' => 'single_choice',
+                'difficulty' => 'medium',
+                'access_scope' => 'free',
+                'status' => 'draft',
+                'marks' => 1,
+                'negative_marks' => 0,
+            ];
+        }
 
         $table = (new Question)->getTable();
 

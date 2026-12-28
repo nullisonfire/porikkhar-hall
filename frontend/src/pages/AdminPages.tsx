@@ -1,799 +1,466 @@
-import { useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+// Slice C console router: deep-linkable /admin/* (indigo) and /root/*
+// (amber) sections, grouped permission-gated nav with pending badges,
+// executive dashboard. Section components live in AdminContent/AdminPeople/
+// AdminMoney/AdminComms/AdminOps; shared kit in AdminShared.
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
-import {
-  ConfirmDialog, DataTable, Field, ListState, Pagination, Skeleton,
-  StatusBadge, Toast, useFetch, useToast,
-} from '../components/ui';
-import type { Column } from '../components/ui';
-import { api, ApiError } from '../lib/api';
-import {
-  can, formatDate, formatMoney, localized, num, str, unwrapList, unwrapRecord,
-} from '../lib/adapters';
+import { api } from '../lib/api';
+import { can, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
+import { formatNumber } from '../i18n/messages';
+import { LineChart, Sparkline } from '../components/charts';
+import { Icon } from '../components/icons';
+import type { IconName } from '../components/icons';
+import {
+  Badge, Button, ConfirmDialog, EmptyState, PageHeader, SegmentedControl, Skeleton,
+  StatusBadge, ToastStack, useToasts,
+} from '../components/ui';
+import type { Tone } from '../components/ui';
+import {
+  ConsoleProvider, DateCell, Denied, MoneyCell, NumCell, PersonCell, Unavailable,
+} from './AdminShared';
+import type { ConsoleCtx } from './AdminShared';
+// Section modules are lazy per group (perf P0-1): opening /admin/users no
+// longer downloads money/comms/ops code. Dashboard stays eager (landing).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type SectionModule = Record<string, React.ComponentType<any>>;
+const lazySection = (load: () => Promise<unknown>, name: string) =>
+  lazy(() => load().then((m) => ({ default: (m as SectionModule)[name] })));
+const TaxonomySection = lazySection(() => import('./AdminContent'), 'TaxonomySection');
+const QuestionsSection = lazySection(() => import('./AdminContent'), 'QuestionsSection');
+const ExamsSection = lazySection(() => import('./AdminContent'), 'ExamsSection');
+const ReportsSection = lazySection(() => import('./AdminContent'), 'ReportsSection');
+const UsersSection = lazySection(() => import('./AdminPeople'), 'UsersSection');
+const PermissionsSection = lazySection(() => import('./AdminPeople'), 'PermissionsSection');
+const ResultsSection = lazySection(() => import('./AdminPeople'), 'ResultsSection');
+const SubscriptionsSection = lazySection(() => import('./AdminPeople'), 'SubscriptionsSection');
+const PlansSection = lazySection(() => import('./AdminMoney'), 'PlansSection');
+const PaymentAccountsSection = lazySection(() => import('./AdminMoney'), 'PaymentAccountsSection');
+const OrdersSection = lazySection(() => import('./AdminMoney'), 'OrdersSection');
+const PaymentsSection = lazySection(() => import('./AdminMoney'), 'PaymentsSection');
+const VouchersSection = lazySection(() => import('./AdminMoney'), 'VouchersSection');
+const AnnouncementsSection = lazySection(() => import('./AdminComms'), 'AnnouncementsSection');
+const EmailSection = lazySection(() => import('./AdminComms'), 'EmailSection');
+const ContactSection = lazySection(() => import('./AdminComms'), 'ContactSection');
+const SupportSection = lazySection(() => import('./AdminComms'), 'SupportSection');
+const AnalyticsSection = lazySection(() => import('./AdminOps'), 'AnalyticsSection');
+const AuditSection = lazySection(() => import('./AdminOps'), 'AuditSection');
+const BackupsSection = lazySection(() => import('./AdminOps'), 'BackupsSection');
+const ContentSection = lazySection(() => import('./AdminOps'), 'ContentSection');
+const DangerSection = lazySection(() => import('./AdminOps'), 'DangerSection');
+const FlagsSection = lazySection(() => import('./AdminOps'), 'FlagsSection');
+const MaintenanceSection = lazySection(() => import('./AdminOps'), 'MaintenanceSection');
+const OpsSection = lazySection(() => import('./AdminOps'), 'OpsSection');
+const PoliciesSection = lazySection(() => import('./AdminOps'), 'PoliciesSection');
+const SecuritySection = lazySection(() => import('./AdminOps'), 'SecuritySection');
+const SiteSettingsSection = lazySection(() => import('./AdminOps'), 'SiteSettingsSection');
 
-// Admin console. Every label/status/toast/aria text is an i18n key (bn+en);
-// record content (names, titles) renders in the active locale with fallback.
-// Sections hide when the user lacks the permission; the server re-checks.
-
-const PERMISSIONS = [
-  'manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters',
-  'manage_questions', 'import_questions', 'manage_exams', 'view_results',
-  'manage_students', 'manage_admins', 'manage_permissions', 'manage_plans',
-  'view_orders', 'approve_payments', 'reject_payments', 'manage_vouchers',
-  'manage_announcements', 'manage_support', 'view_analytics', 'manage_settings',
-  'manage_policies', 'view_audit_logs', 'manage_backups', 'manage_email',
-  'manage_reports', 'manage_subscriptions', 'manage_payment_accounts',
-  'manage_maintenance', 'manage_security', 'manage_content',
-] as const;
-
-interface FieldDef {
-  name: string; labelKey: MessageKey;
-  labelParams?: Record<string, string | number>;
-  type?: 'text' | 'number' | 'textarea' | 'select' | 'checkbox' | 'datetime-local';
-  options?: { value: string; labelKey: MessageKey }[];
-  required?: boolean;
-}
-const opts = (...values: string[]) =>
-  values.map((v) => ({ value: v, labelKey: `status.${v}` as MessageKey }));
-
-function GenericForm({ fields, initial, onSubmit, onCancel }: {
-  fields: FieldDef[]; initial: Rec;
-  onSubmit: (values: Rec) => Promise<void>; onCancel: () => void;
-}) {
-  const { t } = useApp();
-  const [values, setValues] = useState<Rec>(() => {
-    const v: Rec = {};
-    for (const f of fields) v[f.name] = initial[f.name] ?? (f.type === 'checkbox' ? false : '');
-    return v;
-  });
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [formError, setFormError] = useState<string | null>(null);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const errs: Record<string, string> = {};
-    for (const f of fields) {
-      if (f.required && !str(values[f.name]).trim()) errs[f.name] = t('common.required');
-    }
-    setErrors(errs);
-    if (Object.keys(errs).length) return;
-    setBusy(true); setFormError(null);
-    const payload: Rec = {};
-    for (const f of fields) {
-      const v = values[f.name];
-      if (f.type === 'checkbox') payload[f.name] = !!v;
-      else if (f.type === 'number') payload[f.name] = v === '' ? null : Number(v);
-      else if (str(v) !== '') payload[f.name] = v;
-    }
-    try { await onSubmit(payload); }
-    catch (err) {
-      if (err instanceof ApiError && err.fields) {
-        const mapped: Record<string, string> = {};
-        for (const k of Object.keys(err.fields)) mapped[k] = t('error.validation');
-        setErrors(mapped);
-      }
-      setFormError(err instanceof ApiError ? t(err.messageKey) : t('common.error.body'));
-    } finally { setBusy(false); }
-  }
-
-  return (
-    <form className="card form-card" onSubmit={submit} noValidate>
-      {formError && <div className="alert error" role="alert">{formError}</div>}
-      {fields.map((f) => (
-        <Field key={f.name} labelKey={f.labelKey} labelParams={f.labelParams} error={errors[f.name]}>
-          {f.type === 'textarea' ? (
-            <textarea rows={4} value={str(values[f.name])} aria-invalid={!!errors[f.name]}
-              onChange={(e) => setValues({ ...values, [f.name]: e.target.value })} />
-          ) : f.type === 'select' ? (
-            <select value={str(values[f.name])} aria-invalid={!!errors[f.name]}
-              onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}>
-              <option value="">{t('common.select')}</option>
-              {(f.options ?? []).map((o) => (
-                <option key={o.value} value={o.value}>{t(o.labelKey)}</option>
-              ))}
-            </select>
-          ) : f.type === 'checkbox' ? (
-            <input type="checkbox" checked={!!values[f.name]}
-              onChange={(e) => setValues({ ...values, [f.name]: e.target.checked })} />
-          ) : (
-            <input type={f.type ?? 'text'} value={str(values[f.name])}
-              aria-invalid={!!errors[f.name]}
-              onChange={(e) => setValues({ ...values, [f.name]: e.target.value })} />
-          )}
-        </Field>
-      ))}
-      <div className="exam-actions">
-        <button type="submit" className="btn" disabled={busy}>{t('common.save')}</button>
-        <button type="button" className="btn secondary" onClick={onCancel}>{t('common.cancel')}</button>
-      </div>
-    </form>
-  );
+interface SectionDef {
+  id: string;
+  labelKey: MessageKey;
+  icon: IconName;
+  group: MessageKey;
+  permissions: string[]; // any-of; empty = any staff; root bypasses
+  rootOnly?: boolean;
+  badgeKey?: string; // dashboard stats key for pending badge
+  render: () => ReactNode;
 }
 
-interface CrudProps {
-  endpoint: string; fields: FieldDef[]; columns: Column[];
-  canCreate?: boolean; canEdit?: boolean; canDelete?: boolean;
-  wrapKeys?: string[]; extra?: (reload: () => void, toast: (m: string) => void) => ReactNode;
-  transform?: (values: Rec) => Rec; rowKey?: string;
-  // Custom submit for endpoints that are not plain POST/PUT CRUD
-  // (e.g. settings PUT-by-key, report POST .../resolve).
-  onCreate?: (values: Rec) => Promise<unknown>;
-  onEdit?: (row: Rec, values: Rec) => Promise<unknown>;
-}
-
-function CrudSection({ endpoint, fields, columns, canCreate = true, canEdit = true,
-  canDelete = true, wrapKeys = [], extra, transform, rowKey = 'id',
-  onCreate, onEdit }: CrudProps) {
-  const { t } = useApp();
-  const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<Rec | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [deleting, setDeleting] = useState<Rec | null>(null);
-  const [toast, showToast] = useToast();
-  const { data, error, loading, reload } =
-    useFetch<unknown>(`${endpoint}?page=${page}&per_page=20`);
-  const list = unwrapList(data);
-
-  const actionColumn: Column = {
-    labelKey: 'common.actions',
-    render: (row) => (
-      <span className="row-actions">
-        {canEdit && (
-          <button type="button" className="btn secondary small"
-            onClick={() => { setCreating(false); setEditing(row); }}>{t('common.edit')}</button>
-        )}
-        {canDelete && (
-          <button type="button" className="btn danger small"
-            onClick={() => setDeleting(row)}>{t('common.delete')}</button>
-        )}
-      </span>
-    ),
-  };
-
-  return (
-    <div>
-      <Toast message={toast} />
-      {extra?.(reload, showToast)}
-      {canCreate && !creating && !editing && (
-        <p><button type="button" className="btn" onClick={() => setCreating(true)}>
-          {t('admin.newItem')}</button></p>
-      )}
-      {(creating || editing) && (
-        <GenericForm fields={fields} initial={editing ?? {}}
-          onCancel={() => { setCreating(false); setEditing(null); }}
-          onSubmit={async (values) => {
-            const payload = transform ? transform(values) : values;
-            if (editing) {
-              if (onEdit) await onEdit(editing, payload);
-              else await api(`${endpoint}/${str(editing[rowKey])}`, { method: 'PUT', body: payload });
-            } else {
-              const res = onCreate ? await onCreate(payload)
-                : await api(endpoint, { method: 'POST', body: payload });
-              const rec = unwrapRecord(res, ...wrapKeys);
-              if (rec.code) showToast(`${t('admin.codeShownOnce')} ${str(rec.code)}`);
-              else showToast(t('common.savedOk'));
-            }
-            if (editing) showToast(t('common.savedOk'));
-            setCreating(false); setEditing(null); reload();
-          }} />
-      )}
-      <ListState loading={loading} error={error} empty={list.items.length === 0} onRetry={reload}>
-        <DataTable columns={[...columns, actionColumn]} rows={list.items} rowKey={rowKey} />
-        <Pagination page={list.page} pages={list.pages} onPage={setPage} />
-      </ListState>
-      <ConfirmDialog open={!!deleting} messageKey="common.confirmDelete"
-        onCancel={() => setDeleting(null)}
-        onConfirm={async () => {
-          if (!deleting) return;
-          try {
-            await api(`${endpoint}/${str(deleting[rowKey])}`, { method: 'DELETE' });
-            showToast(t('common.deletedOk'));
-          } catch (e) {
-            showToast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'));
-          }
-          setDeleting(null); reload();
-        }} />
-    </div>
-  );
-}
-
-const nameCols = (locale: 'bn' | 'en'): Column[] => [
-  { labelKey: 'common.id', render: (r) => str(r.id) },
-  { labelKey: 'common.name', render: (r) => localized(r, 'name', locale) || localized(r, 'title', locale) },
-  { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status ?? (r.is_active === false ? 'inactive' : 'active')} /> },
-];
-const taxonomyFields = (parent?: FieldDef): FieldDef[] => [
-  ...(parent ? [parent] : []),
-  { name: 'name_bn', labelKey: 'common.nameBn' },
-  { name: 'name_en', labelKey: 'common.nameEn' },
-  { name: 'slug', labelKey: 'common.slug' },
-  { name: 'sort_order', labelKey: 'common.sortOrder', type: 'number' },
-  { name: 'is_active', labelKey: 'common.active', type: 'checkbox' },
+const SECTIONS: SectionDef[] = [
+  { id: 'dashboard', labelKey: 'adm.sec.dashboard', icon: 'dashboard', group: 'adm.group.overview',
+    permissions: ['view_analytics'], render: () => <DashboardSection /> },
+  { id: 'analytics', labelKey: 'adm.sec.analytics', icon: 'trending', group: 'adm.group.overview',
+    permissions: ['view_analytics'], render: () => <AnalyticsSection /> },
+  { id: 'taxonomy', labelKey: 'adm.sec.taxonomy', icon: 'layers', group: 'adm.group.academic',
+    permissions: ['manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters'],
+    render: () => <TaxonomySection /> },
+  { id: 'questions', labelKey: 'adm.sec.questions', icon: 'fileCheck', group: 'adm.group.academic',
+    permissions: ['manage_questions', 'import_questions'], render: () => <QuestionsSection /> },
+  { id: 'exams', labelKey: 'adm.sec.exams', icon: 'clipboard', group: 'adm.group.academic',
+    permissions: ['manage_exams'], render: () => <ExamsSection /> },
+  { id: 'reports', labelKey: 'adm.sec.reports', icon: 'flag', group: 'adm.group.academic',
+    permissions: ['manage_reports'], badgeKey: 'reports_open', render: () => <ReportsSection /> },
+  { id: 'results', labelKey: 'adm.sec.results', icon: 'trophy', group: 'adm.group.academic',
+    permissions: ['view_results'], render: () => <ResultsSection /> },
+  { id: 'users', labelKey: 'adm.sec.users', icon: 'users', group: 'adm.group.people',
+    permissions: ['manage_students', 'manage_admins'], render: () => <UsersSection /> },
+  { id: 'admins', labelKey: 'adm.sec.admins', icon: 'userCog', group: 'adm.group.people',
+    permissions: ['manage_admins'], render: () => <UsersSection adminsOnly /> },
+  { id: 'permissions', labelKey: 'adm.sec.permissions', icon: 'key', group: 'adm.group.governance',
+    permissions: ['manage_permissions'], render: () => <PermissionsSection /> },
+  { id: 'plans', labelKey: 'adm.sec.plans', icon: 'card', group: 'adm.group.money',
+    permissions: ['manage_plans'], render: () => <PlansSection /> },
+  { id: 'payment-accounts', labelKey: 'adm.sec.paymentAccounts', icon: 'building', group: 'adm.group.money',
+    permissions: ['manage_payment_accounts'], render: () => <PaymentAccountsSection /> },
+  { id: 'orders', labelKey: 'adm.sec.orders', icon: 'receipt', group: 'adm.group.money',
+    permissions: ['view_orders'], badgeKey: 'orders_pending', render: () => <OrdersSection /> },
+  { id: 'payments', labelKey: 'adm.sec.payments', icon: 'wallet', group: 'adm.group.money',
+    permissions: ['view_orders', 'approve_payments', 'reject_payments'],
+    badgeKey: 'payments_pending', render: () => <PaymentsSection /> },
+  { id: 'subscriptions', labelKey: 'adm.sec.subscriptions', icon: 'receipt', group: 'adm.group.money',
+    permissions: ['manage_subscriptions'], render: () => <SubscriptionsSection /> },
+  { id: 'vouchers', labelKey: 'adm.sec.vouchers', icon: 'ticket', group: 'adm.group.money',
+    permissions: ['manage_vouchers'], render: () => <VouchersSection /> },
+  { id: 'announcements', labelKey: 'adm.sec.announcements', icon: 'megaphone', group: 'adm.group.comms',
+    permissions: ['manage_announcements'], render: () => <AnnouncementsSection /> },
+  { id: 'email', labelKey: 'adm.sec.email', icon: 'mail', group: 'adm.group.comms',
+    permissions: ['manage_email'], render: () => <EmailSection /> },
+  { id: 'contact', labelKey: 'adm.sec.contact', icon: 'message', group: 'adm.group.comms',
+    permissions: ['manage_content'], render: () => <ContactSection /> },
+  { id: 'support', labelKey: 'adm.sec.support', icon: 'headset', group: 'adm.group.comms',
+    permissions: ['manage_support'], badgeKey: 'support_open', render: () => <SupportSection /> },
+  { id: 'security', labelKey: 'adm.sec.security', icon: 'shieldAlert', group: 'adm.group.governance',
+    permissions: ['manage_security'], render: () => <SecuritySection /> },
+  { id: 'policies', labelKey: 'adm.sec.policies', icon: 'file', group: 'adm.group.governance',
+    permissions: ['manage_policies'], render: () => <PoliciesSection /> },
+  { id: 'maintenance', labelKey: 'adm.sec.maintenance', icon: 'wrench', group: 'adm.group.ops',
+    permissions: ['manage_maintenance'], render: () => <MaintenanceSection /> },
+  { id: 'backups', labelKey: 'adm.sec.backups', icon: 'archive', group: 'adm.group.ops',
+    permissions: ['manage_backups'], render: () => <BackupsSection /> },
+  { id: 'ops', labelKey: 'adm.sec.ops', icon: 'activity', group: 'adm.group.ops',
+    permissions: ['manage_security', 'manage_settings'], render: () => <OpsSection /> },
+  { id: 'flags', labelKey: 'adm.sec.flags', icon: 'flag', group: 'adm.group.ops',
+    permissions: ['manage_settings'], render: () => <FlagsSection /> },
+  { id: 'site', labelKey: 'adm.sec.site', icon: 'globe', group: 'adm.group.ops',
+    permissions: ['manage_settings'], render: () => <SiteSettingsSection /> },
+  { id: 'content', labelKey: 'adm.sec.content', icon: 'grid', group: 'adm.group.ops',
+    permissions: ['manage_content'], render: () => <ContentSection /> },
+  { id: 'audit', labelKey: 'adm.sec.audit', icon: 'list', group: 'adm.group.oversight',
+    permissions: ['view_audit_logs'], render: () => <AuditSection /> },
+  { id: 'danger', labelKey: 'adm.sec.danger', icon: 'alert', group: 'adm.group.governance',
+    permissions: [], rootOnly: true, render: () => <DangerSection /> },
 ];
 
-function Dashboard() {
-  const { t, locale } = useApp();
-  const { data, error, loading, reload } = useFetch<Rec>('/admin/dashboard');
-  if (loading) return <Skeleton rows={4} />;
-  if (error || !data) {
-    return (
-      <div className="state card" role="alert">
-        <h2>{t('admin.dashboard')}</h2><p>{t('common.notAvailable')}</p>
-        <button type="button" className="btn" onClick={reload}>{t('common.retry')}</button>
-      </div>
-    );
-  }
-  const stats = unwrapRecord(data, 'stats', 'data');
-  const cards: [MessageKey, string][] = [
-    ['admin.stats.users', 'users_total'], ['admin.stats.questions', 'questions_active'],
-    ['admin.stats.attempts', 'attempts_total'], ['admin.stats.orders', 'orders_pending'],
-    ['admin.stats.pendingPayments', 'payments_pending'],
-    ['admin.stats.supportOpen', 'support_open'], ['admin.stats.revenue', 'revenue_approved'],
+/** Deep-link aliases (shell nav + original console paths). */
+const ALIASES: Record<string, string> = {
+  '': 'dashboard', overview: 'dashboard', home: 'dashboard',
+  settings: 'site', 'site-settings': 'site', branding: 'site',
+  health: 'ops', cache: 'ops', 'failed-jobs': 'ops',
+  'audit-logs': 'audit', emails: 'email', 'email-center': 'email',
+  'payment-verification': 'payments', 'hijack-reports': 'security',
+  'question-reports': 'reports', 'feature-flags': 'flags',
+  'landing': 'content', 'content-blocks': 'content',
+  'contact-messages': 'contact', 'danger-zone': 'danger',
+};
+
+function sectionFromPath(pathname: string): string {
+  const parts = pathname.split('/').filter(Boolean);
+  const raw = parts[1] ?? '';
+  return ALIASES[raw] ?? raw;
+}
+
+// --- Executive dashboard ----------------------------------------------------------
+function DashboardSection() {
+  const { t, locale, navigate } = useApp();
+  const [stats, setStats] = useState<Rec | null>(null);
+  const [analytics, setAnalytics] = useState<Rec | null>(null);
+  const [analyticsFailed, setAnalyticsFailed] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [days, setDays] = useState('30');
+  const [recent, setRecent] = useState<Record<string, Rec[]>>({});
+  const base = window.location.pathname.startsWith('/root') ? '/root' : '/admin';
+
+  useEffect(() => {
+    let live = true;
+    api<Rec>('/admin/dashboard')
+      .then((d) => { if (live) setStats(unwrapRecord(d, 'stats', 'data')); })
+      .catch((e: unknown) => { if (live) setError(e); });
+    const loadRecent = (key: string, path: string) =>
+      api<unknown>(path)
+        .then((d) => { if (live) setRecent((cur) => ({ ...cur, [key]: unwrapList(d).items.slice(0, 5) })); })
+        .catch(() => undefined);
+    void loadRecent('orders', '/admin/orders?per_page=5');
+    void loadRecent('payments', '/admin/payments?per_page=5');
+    void loadRecent('support', '/admin/support/conversations?per_page=5');
+    void loadRecent('audit', '/admin/audit-logs?per_page=5');
+    return () => { live = false; };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    setAnalyticsFailed(false);
+    api<Rec>(`/admin/analytics/deep?days=${days}`)
+      .then((d) => { if (live) setAnalytics(unwrapRecord(d, 'analytics', 'data')); })
+      .catch(() => { if (live) { setAnalytics(null); setAnalyticsFailed(true); } });
+    return () => { live = false; };
+  }, [days]);
+
+  if (error && !stats) return <Unavailable error={error} />;
+  if (!stats) return <Skeleton rows={4} variant="cards" />;
+  const revenue = (analytics?.revenue ?? {}) as Rec;
+  const signups = (analytics?.signups ?? {}) as Rec;
+  const attempts = (analytics?.attempts ?? {}) as Rec;
+  const seriesOf = (rec: Rec) => (Array.isArray(rec.series) ? rec.series as Rec[] : [])
+    .map((p) => ({ label: str(p.day).slice(5), value: Number(p.value) || 0 }));
+  const cards: { icon: IconName; labelKey: MessageKey; value: ReactNode; hint?: ReactNode; tone?: Tone; to?: string }[] = [
+    { icon: 'users', labelKey: 'admin.stats.users', value: <NumCell value={stats.users_total} />,
+      hint: `${t('adm.dash.signups7d')}: ${formatNumber(locale, Number(stats.users_new_7d) || 0)}`, to: 'users' },
+    { icon: 'wallet', labelKey: 'adm.dash.revenue', value: <MoneyCell value={stats.revenue_approved} />,
+      tone: 'success', to: 'payments' },
+    { icon: 'fileCheck', labelKey: 'admin.stats.questions', value: <NumCell value={stats.questions_active} />, to: 'questions' },
+    { icon: 'clipboard', labelKey: 'admin.stats.attempts', value: <NumCell value={stats.attempts_total} />,
+      hint: `${t('adm.dash.attemptsToday')}: ${formatNumber(locale, Number(stats.attempts_today) || 0)}`, to: 'results' },
+    { icon: 'card', labelKey: 'adm.dash.activeSubs', value: <NumCell value={stats.subscriptions_active} />, to: 'subscriptions' },
+    { icon: 'receipt', labelKey: 'adm.dash.pendingOrders', value: <NumCell value={stats.orders_pending} />,
+      tone: Number(stats.orders_pending) ? 'warning' : 'neutral', to: 'orders' },
+    { icon: 'wallet', labelKey: 'admin.stats.pendingPayments', value: <NumCell value={stats.payments_pending} />,
+      tone: Number(stats.payments_pending) ? 'warning' : 'neutral', to: 'payments' },
+    { icon: 'headset', labelKey: 'admin.stats.supportOpen', value: <NumCell value={stats.support_open} />,
+      tone: Number(stats.support_open) ? 'warning' : 'neutral', to: 'support' },
+    { icon: 'flag', labelKey: 'adm.dash.openReports', value: <NumCell value={stats.reports_open} />,
+      tone: Number(stats.reports_open) ? 'danger' : 'neutral', to: 'reports' },
+    { icon: 'calendar', labelKey: 'admin.exams', value: <NumCell value={stats.exams_active} />, to: 'exams' },
   ];
-  return (
-    <div className="grid cols-3">
-      {cards.filter(([, k]) => stats[k] !== undefined).map(([label, k]) => (
-        <article className="card" key={k}>
-          <h2>{t(label)}</h2>
-          <p className="score-big">
-            {k === 'revenue_approved' ? formatMoney(locale, stats[k])
-              : new Intl.NumberFormat(locale === 'bn' ? 'bn-BD' : 'en-GB').format(num(stats[k]))}
-          </p>
-        </article>
-      ))}
-    </div>
-  );
-}
-
-function QuestionsSection() {
-  const { t, locale } = useApp();
-  const [importText, setImportText] = useState('');
-  const [showImport, setShowImport] = useState(false);
-  return (
-    <CrudSection endpoint="/admin/questions"
-      fields={[
-        { name: 'subject_id', labelKey: 'admin.subjectId', type: 'number', required: true },
-        { name: 'chapter_id', labelKey: 'admin.chapterId', type: 'number' },
-        { name: 'body_bn', labelKey: 'admin.questionBodyBn', type: 'textarea' },
-        { name: 'body_en', labelKey: 'admin.questionBodyEn', type: 'textarea' },
-        { name: 'type', labelKey: 'admin.questionType', type: 'select',
-          options: opts('single_choice', 'multiple_choice', 'true_false', 'numeric') },
-        { name: 'difficulty', labelKey: 'setup.difficulty', type: 'select', options: opts('easy', 'medium', 'hard') },
-        { name: 'access_scope', labelKey: 'admin.accessScope', type: 'select', options: opts('free', 'subscription') },
-        { name: 'status', labelKey: 'common.status', type: 'select', options: opts('draft', 'active', 'archived') },
-        { name: 'marks', labelKey: 'admin.marks', type: 'number' },
-        { name: 'negative_marks', labelKey: 'admin.negativeMarks', type: 'number' },
-        { name: 'explanation_bn', labelKey: 'admin.explanationBn', type: 'textarea' },
-        { name: 'explanation_en', labelKey: 'admin.explanationEn', type: 'textarea' },
-        ...[1, 2, 3, 4].flatMap((n): FieldDef[] => [
-          { name: `option_${n}_bn`, labelKey: 'admin.optionBn', labelParams: { n } },
-          { name: `option_${n}_en`, labelKey: 'admin.optionEn', labelParams: { n } },
-        ]),
-        { name: 'correct_option', labelKey: 'admin.correctOption', type: 'number' },
-      ]}
-      transform={(v) => {
-        const { correct_option, ...rest } = v;
-        const options = [1, 2, 3, 4]
-          .map((n) => ({
-            body_bn: str(v[`option_${n}_bn`]), body_en: str(v[`option_${n}_en`]),
-            is_correct: num(correct_option) === n,
-          }))
-          .filter((o) => o.body_bn || o.body_en);
-        const clean: Rec = { ...rest };
-        for (const n of [1, 2, 3, 4]) { delete clean[`option_${n}_bn`]; delete clean[`option_${n}_en`]; }
-        return options.length ? { ...clean, options } : clean;
-      }}
-      columns={[
-        { labelKey: 'common.id', render: (r) => str(r.id) },
-        { labelKey: 'admin.question', render: (r) => localized(r, 'body', locale) },
-        { labelKey: 'admin.questionType', render: (r) => <StatusBadge value={r.type} /> },
-        { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-      ]}
-      extra={(reload, toast) => (
-        <div>
-          <p><button type="button" className="btn secondary"
-            onClick={() => setShowImport((v) => !v)}>{t('admin.importJson')}</button></p>
-          {showImport && (
-            <form className="card form-card" onSubmit={async (e) => {
-              e.preventDefault();
-              try {
-                const parsed = JSON.parse(importText) as unknown;
-                const res = await api<Rec>('/admin/questions/import',
-                  { method: 'POST', body: Array.isArray(parsed) ? { questions: parsed } : parsed });
-                toast(t('admin.importOk', { count: num(res.imported) }));
-                setImportText(''); reload();
-              } catch (err) {
-                toast(err instanceof ApiError ? t(err.messageKey) : t('error.validation'));
-              }
-            }}>
-              <Field labelKey="admin.importJson">
-                <textarea rows={8} value={importText} placeholder={t('admin.importHint')}
-                  aria-label={t('admin.importHint')}
-                  onChange={(e) => setImportText(e.target.value)} />
-              </Field>
-              <button type="submit" className="btn">{t('common.submit')}</button>
-            </form>
-          )}
-        </div>
-      )} />
-  );
-}
-
-function UsersSection() {
-  const { t } = useApp();
-  const [page, setPage] = useState(1);
-  const [editing, setEditing] = useState<Rec | null>(null);
-  const [toast, showToast] = useToast();
-  const { data, error, loading, reload } =
-    useFetch<unknown>(`/admin/users?page=${page}&per_page=20`);
-  const list = unwrapList(data);
-  const [perms, setPerms] = useState<string[]>([]);
-  return (
-    <div>
-      <Toast message={toast} />
-      {editing && (
-        <GenericForm
-          fields={[
-            { name: 'name', labelKey: 'common.name' },
-            { name: 'role', labelKey: 'common.role', type: 'select', options: opts('student', 'admin', 'root') },
-            { name: 'status', labelKey: 'admin.userStatus', type: 'select', options: opts('active', 'suspended', 'banned') },
-          ]}
-          initial={editing}
-          onCancel={() => setEditing(null)}
-          onSubmit={async (values) => {
-            await api(`/admin/users/${str(editing.id)}`,
-              { method: 'PUT', body: values });
-            await api(`/admin/users/${str(editing.id)}/permissions`,
-              { method: 'PUT', body: { permissions: perms } });
-            showToast(t('common.savedOk')); setEditing(null); reload();
-          }} />
-      )}
-      {editing && (
-        <fieldset className="card form-card">
-          <legend>{t('admin.grantPermissions')}</legend>
-          <div className="perm-grid">
-            {PERMISSIONS.map((p) => (
-              <label key={p} className="perm-item">
-                <input type="checkbox" checked={perms.includes(p)}
-                  onChange={(e) => setPerms(e.target.checked
-                    ? [...perms, p] : perms.filter((x) => x !== p))} />
-                {t(`perm.${p}` as MessageKey)}
-              </label>
-            ))}
-          </div>
-        </fieldset>
-      )}
-      <ListState loading={loading} error={error} empty={list.items.length === 0} onRetry={reload}>
-        <DataTable rows={list.items} columns={[
-          { labelKey: 'common.id', render: (r) => str(r.id) },
-          { labelKey: 'common.name', render: (r) => str(r.name) },
-          { labelKey: 'common.email', render: (r) => str(r.email) },
-          { labelKey: 'common.role', render: (r) => <StatusBadge value={r.role} /> },
-          { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-          { labelKey: 'common.actions', render: (r) => (
-            <button type="button" className="btn secondary small" onClick={() => {
-              setEditing(r);
-              setPerms(Array.isArray(r.permissions) ? r.permissions.map(str) : []);
-            }}>{t('common.edit')}</button>
-          ) },
-        ]} />
-        <Pagination page={list.page} pages={list.pages} onPage={setPage} />
-      </ListState>
-    </div>
-  );
-}
-
-function OrdersSection() {
-  const { t, locale } = useApp();
-  const [page, setPage] = useState(1);
-  const [toast, showToast] = useToast();
-  const [rejecting, setRejecting] = useState<Rec | null>(null);
-  const [reason, setReason] = useState('');
-  const orders = useFetch<unknown>(`/admin/orders?page=${page}&per_page=20`);
-  const payments = useFetch<unknown>('/admin/payments?per_page=50');
-  const orderList = unwrapList(orders.data);
-  const paymentRows: Rec[] = payments.data
-    ? unwrapList(payments.data).items
-    : orderList.items.flatMap((o) =>
-      (Array.isArray(o.payments) ? o.payments as Rec[] : []));
-  async function act(path: string, body: Rec = {}) {
-    try {
-      await api(path, { method: 'POST', body });
-      showToast(t('common.doneOk')); orders.reload(); payments.reload();
-    } catch (e) {
-      showToast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'));
-    }
-  }
-  return (
-    <div>
-      <Toast message={toast} />
-      <h2>{t('admin.orders')}</h2>
-      <ListState loading={orders.loading} error={orders.error}
-        empty={orderList.items.length === 0} onRetry={orders.reload}>
-        <DataTable rows={orderList.items} columns={[
-          { labelKey: 'admin.orderCode', render: (r) => str(r.public_code ?? r.code ?? r.id) },
-          { labelKey: 'admin.customer', render: (r) => str((r.user as Rec | undefined)?.name ?? r.user_id) },
-          { labelKey: 'common.amount', render: (r) => formatMoney(locale, r.total ?? r.amount) },
-          { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-          { labelKey: 'common.createdAt', render: (r) => formatDate(locale, r.created_at) },
-        ]} />
-        <Pagination page={orderList.page} pages={orderList.pages} onPage={setPage} />
-      </ListState>
-      <h2>{t('admin.payments')}</h2>
-      {paymentRows.length === 0 && !payments.loading
-        ? <p className="muted">{t('common.empty.title')}</p>
-        : (
-          <DataTable rows={paymentRows} columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'admin.paymentMethod', render: (r) => str(r.method) },
-            { labelKey: 'admin.transactionId', render: (r) => str(r.transaction_id) },
-            { labelKey: 'common.amount', render: (r) => formatMoney(locale, r.amount) },
-            { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-            { labelKey: 'common.actions', render: (r) => (
-              <span className="row-actions">
-                <button type="button" className="btn small"
-                  onClick={() => void act(`/admin/payments/${str(r.id)}/approve`)}>
-                  {t('admin.approve')}</button>
-                <button type="button" className="btn danger small"
-                  onClick={() => setRejecting(r)}>{t('admin.reject')}</button>
-              </span>
-            ) },
-          ]} />
-        )}
-      {rejecting && (
-        <form className="card form-card" onSubmit={async (e) => {
-          e.preventDefault();
-          await act(`/admin/payments/${str(rejecting.id)}/reject`, { reason });
-          setRejecting(null); setReason('');
-        }}>
-          <Field labelKey="admin.rejectReason">
-            <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
-          </Field>
-          <div className="exam-actions">
-            <button type="submit" className="btn danger">{t('admin.reject')}</button>
-            <button type="button" className="btn secondary"
-              onClick={() => setRejecting(null)}>{t('common.cancel')}</button>
-          </div>
-        </form>
-      )}
-    </div>
-  );
-}
-
-function SupportInbox() {
-  const { t, locale, me } = useApp();
-  const [page, setPage] = useState(1);
-  const [open, setOpen] = useState<Rec | null>(null);
-  const [reply, setReply] = useState('');
-  const [toast, showToast] = useToast();
-  const listFetch = useFetch<unknown>(`/admin/support/conversations?page=${page}&per_page=20`);
-  const detail = useFetch<Rec>(open ? `/support/conversations/${str(open.id)}` : null);
-  const list = unwrapList(listFetch.data);
-  const messages = detail.data
-    ? (Array.isArray(detail.data.messages) ? detail.data.messages as Rec[] : []) : [];
-  return (
-    <div>
-      <Toast message={toast} />
-      <ListState loading={listFetch.loading} error={listFetch.error}
-        empty={list.items.length === 0} onRetry={listFetch.reload}>
-        <DataTable rows={list.items} columns={[
-          { labelKey: 'common.id', render: (r) => str(r.id) },
-          { labelKey: 'admin.subject', render: (r) => str(r.subject) },
-          { labelKey: 'admin.customer', render: (r) => str((r.user as Rec | undefined)?.name ?? r.user_id) },
-          { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-          { labelKey: 'common.createdAt', render: (r) => formatDate(locale, r.created_at) },
-          { labelKey: 'common.actions', render: (r) => (
-            <button type="button" className="btn secondary small"
-              onClick={() => setOpen(r)}>{t('common.view')}</button>
-          ) },
-        ]} />
-        <Pagination page={list.page} pages={list.pages} onPage={setPage} />
-      </ListState>
-      {open && (
-        <section className="card" aria-label={t('admin.supportInbox')}>
-          <h2>{str(open.subject)}</h2>
-          {detail.loading ? <Skeleton rows={3} /> : (
-            <div className="chat-log">
-              {messages.map((m) => (
-                <div key={str(m.id)}
-                  className={`bubble${String(m.sender_id) === String(me?.user.id) ? ' mine' : ''}`}>
-                  <small>{String(m.sender_id) === String(me?.user.id)
-                    ? t('support.staff') : t('support.you')}</small>
-                  {str(m.body)}
-                </div>
-              ))}
+  const recentBlock = (titleKey: MessageKey, rows: Rec[] | undefined, render: (r: Rec) => ReactNode, to: string) => (
+    <section className="card">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <h3 style={{ margin: 0, flex: 1 }}>{t(titleKey)}</h3>
+        <Button variant="ghost" size="sm" icon="arrowRight" onClick={() => navigate(`${base}/${to}`)}>
+          {t('common.view')}
+        </Button>
+      </div>
+      {!rows?.length ? <p className="muted">{t('common.empty.title')}</p> : (
+        <div className="row-list" style={{ marginTop: 10 }}>
+          {rows.map((r, i) => (
+            <div key={str(r.id ?? i)} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ flex: 1, minWidth: 160 }}>{render(r)}</span>
+              <StatusBadge value={r.status} />
+              <DateCell value={r.created_at ?? r.last_message_at} />
             </div>
-          )}
-          <form className="chat-form" onSubmit={async (e) => {
-            e.preventDefault();
-            if (!reply.trim()) return;
-            try {
-              await api(`/support/conversations/${str(open.id)}/messages`,
-                { method: 'POST', body: { body: reply } });
-              setReply(''); detail.reload();
-            } catch (err) {
-              showToast(err instanceof ApiError ? t(err.messageKey) : t('common.error.body'));
-            }
-          }}>
-            <input value={reply} placeholder={t('support.placeholder')}
-              aria-label={t('support.placeholder')}
-              onChange={(e) => setReply(e.target.value)} />
-            <button type="submit" className="btn">{t('admin.reply')}</button>
-          </form>
-          <p>
-            <button type="button" className="btn danger" onClick={async () => {
-              try {
-                await api(`/admin/support/conversations/${str(open.id)}/close`,
-                  { method: 'POST', body: {} });
-                showToast(t('common.doneOk')); setOpen(null); listFetch.reload();
-              } catch (err) {
-                showToast(err instanceof ApiError ? t(err.messageKey) : t('common.notAvailable'));
-              }
-            }}>{t('admin.closeConversation')}</button>
-          </p>
-        </section>
-      )}
-    </div>
-  );
-}
-
-interface Section {
-  id: string; labelKey: MessageKey; permissions: string[]; render: () => ReactNode;
-}
-
-export function AdminConsolePage() {
-  const { t, locale, me, authLoading } = useApp();
-  const [section, setSection] = useState('dashboard');
-  const [taxonomy, setTaxonomy] = useState('tracks');
-  if (authLoading) return <Skeleton rows={4} />;
-  const perms = me?.permissions ?? [];
-  const role = me?.user.role;
-  const taxonomySections: Record<string, { endpoint: string; fields: FieldDef[] }> = {
-    tracks: { endpoint: '/admin/tracks', fields: taxonomyFields() },
-    levels: {
-      endpoint: '/admin/levels',
-      fields: [...taxonomyFields({ name: 'track_id', labelKey: 'admin.trackId', type: 'number', required: true }),
-        { name: 'is_free', labelKey: 'admin.isFree', type: 'checkbox' }],
-    },
-    subjects: {
-      endpoint: '/admin/subjects',
-      fields: taxonomyFields({ name: 'level_id', labelKey: 'admin.levelId', type: 'number', required: true }),
-    },
-    chapters: {
-      endpoint: '/admin/chapters',
-      fields: taxonomyFields({ name: 'subject_id', labelKey: 'admin.subjectId', type: 'number', required: true }),
-    },
-  };
-  const sections: Section[] = [
-    { id: 'dashboard', labelKey: 'admin.dashboard', permissions: [], render: () => <Dashboard /> },
-    {
-      id: 'taxonomy', labelKey: 'admin.taxonomy',
-      permissions: ['manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters'],
-      render: () => (
-        <div>
-          <div className="tabs" role="tablist" aria-label={t('admin.taxonomy')}>
-            {(Object.keys(taxonomySections) as string[]).map((k) => (
-              <button key={k} type="button" role="tab" aria-selected={taxonomy === k}
-                className={taxonomy === k ? 'btn small' : 'btn secondary small'}
-                onClick={() => setTaxonomy(k)}>{t(`admin.${k}` as MessageKey)}</button>
-            ))}
-          </div>
-          <CrudSection key={taxonomy} endpoint={taxonomySections[taxonomy].endpoint}
-            fields={taxonomySections[taxonomy].fields} columns={nameCols(locale)} />
+          ))}
         </div>
-      ),
-    },
-    { id: 'questions', labelKey: 'admin.questions', permissions: ['manage_questions'],
-      render: () => <QuestionsSection /> },
-    {
-      id: 'exams', labelKey: 'admin.exams', permissions: ['manage_exams'],
-      render: () => (
-        <CrudSection endpoint="/admin/exams"
-          fields={[
-            { name: 'title_bn', labelKey: 'common.titleBn' },
-            { name: 'title_en', labelKey: 'common.titleEn', required: true },
-            { name: 'mode', labelKey: 'admin.mode', type: 'select', required: true,
-              options: opts('practice', 'adhoc', 'scheduled', 'model_test') },
-            { name: 'track_id', labelKey: 'admin.trackId', type: 'number' },
-            { name: 'level_id', labelKey: 'admin.levelId', type: 'number' },
-            { name: 'starts_at', labelKey: 'admin.windowStart', type: 'datetime-local' },
-            { name: 'ends_at', labelKey: 'admin.windowEnd', type: 'datetime-local' },
-            { name: 'duration_minutes', labelKey: 'admin.durationMinutes', type: 'number' },
-            { name: 'question_count', labelKey: 'admin.questionCount', type: 'number' },
-            { name: 'attempt_limit', labelKey: 'admin.attemptLimit', type: 'number' },
-            { name: 'negative_marking', labelKey: 'admin.negativeMarking', type: 'checkbox' },
-            { name: 'leaderboard_enabled', labelKey: 'admin.leaderboard', type: 'checkbox' },
-            { name: 'status', labelKey: 'common.status', type: 'select', options: opts('draft', 'active', 'archived') },
-          ]}
-          columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'common.name', render: (r) => localized(r, 'title', locale) },
-            { labelKey: 'admin.mode', render: (r) => <StatusBadge value={r.mode} /> },
-            { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-            { labelKey: 'admin.windowStart', render: (r) => formatDate(locale, r.starts_at) },
-          ]} />
-      ),
-    },
-    { id: 'users', labelKey: 'admin.users',
-      permissions: ['manage_students', 'manage_admins', 'manage_permissions'],
-      render: () => <UsersSection /> },
-    {
-      id: 'plans', labelKey: 'admin.plans', permissions: ['manage_plans'],
-      render: () => (
-        <CrudSection endpoint="/admin/plans"
-          fields={[
-            { name: 'name_bn', labelKey: 'common.nameBn' },
-            { name: 'name_en', labelKey: 'common.nameEn' },
-            { name: 'description_bn', labelKey: 'common.descriptionBn', type: 'textarea' },
-            { name: 'description_en', labelKey: 'common.descriptionEn', type: 'textarea' },
-            { name: 'price', labelKey: 'common.price', type: 'number', required: true },
-            { name: 'duration_days', labelKey: 'admin.durationDays', type: 'number', required: true },
-            { name: 'level_id', labelKey: 'admin.levelId', type: 'number' },
-            { name: 'is_active', labelKey: 'common.active', type: 'checkbox' },
-          ]}
-          columns={[...nameCols(locale),
-            { labelKey: 'common.price', render: (r) => formatMoney(locale, r.price) },
-            { labelKey: 'admin.durationDays', render: (r) => str(r.duration_days) }]} />
-      ),
-    },
-    {
-      id: 'paymentAccounts', labelKey: 'admin.paymentAccounts',
-      permissions: ['manage_payment_accounts'],
-      render: () => (
-        <CrudSection endpoint="/admin/payment-accounts"
-          fields={[
-            { name: 'method', labelKey: 'orders.method', required: true },
-            { name: 'name_bn', labelKey: 'common.nameBn', required: true },
-            { name: 'name_en', labelKey: 'common.nameEn', required: true },
-            { name: 'account_number', labelKey: 'orders.accountNumber', required: true },
-            { name: 'account_name', labelKey: 'orders.accountName' },
-            { name: 'instructions_bn', labelKey: 'orders.instructions', type: 'textarea' },
-            { name: 'instructions_en', labelKey: 'orders.instructions', type: 'textarea' },
-            { name: 'sort_order', labelKey: 'common.sortOrder', type: 'number' },
-            { name: 'is_active', labelKey: 'common.active', type: 'checkbox' },
-          ]}
-          columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'orders.method', render: (r) => str(r.method) },
-            { labelKey: 'common.name', render: (r) => localized(r, 'name', locale) },
-            { labelKey: 'orders.accountNumber', render: (r) => str(r.account_number) },
-            { labelKey: 'common.status', render: (r) => <StatusBadge value={r.is_active === false ? 'inactive' : 'active'} /> },
-          ]} />
-      ),
-    },
-    { id: 'orders', labelKey: 'admin.orders',
-      permissions: ['view_orders', 'approve_payments', 'reject_payments'],
-      render: () => <OrdersSection /> },
-    {
-      id: 'vouchers', labelKey: 'admin.vouchers', permissions: ['manage_vouchers'],
-      render: () => (
-        <CrudSection endpoint="/admin/vouchers" canEdit={false} wrapKeys={['voucher']}
-          fields={[
-            { name: 'code', labelKey: 'admin.voucherCode' },
-            { name: 'type', labelKey: 'admin.voucherType', type: 'select', required: true, options: opts('access', 'discount') },
-            { name: 'discount_type', labelKey: 'admin.discountType', type: 'select', options: opts('percent', 'fixed') },
-            { name: 'discount_value', labelKey: 'admin.discountValue', type: 'number' },
-            { name: 'plan_id', labelKey: 'admin.planId', type: 'number' },
-            { name: 'level_id', labelKey: 'admin.levelId', type: 'number' },
-            { name: 'max_redemptions', labelKey: 'admin.maxRedemptions', type: 'number' },
-            { name: 'per_user_limit', labelKey: 'admin.perUserLimit', type: 'number' },
-            { name: 'starts_at', labelKey: 'common.startsAt', type: 'datetime-local' },
-            { name: 'expires_at', labelKey: 'common.expiresAt', type: 'datetime-local' },
-            { name: 'is_active', labelKey: 'common.active', type: 'checkbox' },
-          ]}
-          columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'admin.voucherType', render: (r) => <StatusBadge value={r.type} /> },
-            { labelKey: 'admin.discountValue', render: (r) => str(r.discount_value) },
-            { labelKey: 'admin.maxRedemptions', render: (r) => str(r.max_redemptions) },
-            { labelKey: 'common.status', render: (r) => <StatusBadge value={r.is_active === false ? 'inactive' : 'active'} /> },
-            { labelKey: 'common.expiresAt', render: (r) => formatDate(locale, r.expires_at) },
-          ]} />
-      ),
-    },
-    {
-      id: 'announcements', labelKey: 'admin.announcements', permissions: ['manage_announcements'],
-      render: () => (
-        <CrudSection endpoint="/admin/announcements"
-          fields={[
-            { name: 'title_bn', labelKey: 'common.titleBn' },
-            { name: 'title_en', labelKey: 'common.titleEn' },
-            { name: 'body_bn', labelKey: 'common.bodyBn', type: 'textarea' },
-            { name: 'body_en', labelKey: 'common.bodyEn', type: 'textarea' },
-            { name: 'starts_at', labelKey: 'common.startsAt', type: 'datetime-local' },
-            { name: 'ends_at', labelKey: 'common.endsAt', type: 'datetime-local' },
-            { name: 'is_active', labelKey: 'common.active', type: 'checkbox' },
-          ]}
-          columns={[...nameCols(locale),
-            { labelKey: 'common.createdAt', render: (r) => formatDate(locale, r.created_at) }]} />
-      ),
-    },
-    {
-      id: 'reports', labelKey: 'admin.reports', permissions: ['manage_reports'],
-      render: () => (
-        <CrudSection endpoint="/admin/question-reports" canCreate={false} canDelete={false}
-          onEdit={async (row, values) => api(
-            `/admin/question-reports/${str(row.id)}/resolve`,
-            { method: 'POST', body: values })}
-          fields={[
-            { name: 'status', labelKey: 'admin.reportStatus', type: 'select', required: true,
-              options: opts('reviewed', 'resolved', 'rejected') },
-            { name: 'resolution_note', labelKey: 'admin.resolutionNote', type: 'textarea' },
-          ]}
-          columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'admin.question', render: (r) => str(r.question_id) },
-            { labelKey: 'admin.reportReason', render: (r) => str(r.reason) },
-            { labelKey: 'admin.reportedBy', render: (r) => str((r.user as Rec | undefined)?.name ?? r.user_id) },
-            { labelKey: 'common.status', render: (r) => <StatusBadge value={r.status} /> },
-          ]} />
-      ),
-    },
-    { id: 'support', labelKey: 'admin.support', permissions: ['manage_support'],
-      render: () => <SupportInbox /> },
-    {
-      id: 'settings', labelKey: 'admin.settings', permissions: ['manage_settings'],
-      render: () => (
-        <CrudSection endpoint="/admin/settings" canDelete={false}
-          onCreate={async (values) => api(
-            `/admin/settings/${encodeURIComponent(str(values.key))}`,
-            { method: 'PUT', body: { value: values.value ?? '' } })}
-          onEdit={async (row, values) => api(
-            `/admin/settings/${encodeURIComponent(str(row.key))}`,
-            { method: 'PUT', body: { value: values.value ?? '' } })}
-          fields={[
-            { name: 'key', labelKey: 'admin.settingKey', required: true },
-            { name: 'value', labelKey: 'admin.settingValue', type: 'textarea' },
-          ]}
-          columns={[
-            { labelKey: 'admin.settingKey', render: (r) => str(r.key) },
-            { labelKey: 'admin.settingValue', render: (r) => str(r.value) },
-          ]} rowKey="key" />
-      ),
-    },
-    {
-      id: 'audit', labelKey: 'admin.auditLogs', permissions: ['view_audit_logs'],
-      render: () => (
-        <CrudSection endpoint="/admin/audit-logs" canCreate={false} canEdit={false} canDelete={false}
-          fields={[]}
-          columns={[
-            { labelKey: 'common.id', render: (r) => str(r.id) },
-            { labelKey: 'admin.actor', render: (r) => str((r.user as Rec | undefined)?.name ?? r.user_id) },
-            { labelKey: 'admin.actionName', render: (r) => str(r.action) },
-            { labelKey: 'admin.target', render: (r) => str(r.target_type ?? r.subject_type) },
-            { labelKey: 'admin.ipAddress', render: (r) => str(r.ip_address ?? r.ip) },
-            { labelKey: 'common.createdAt', render: (r) => formatDate(locale, r.created_at) },
-          ]} />
-      ),
-    },
-  ];
-  const allowed = sections.filter((s) =>
-    s.permissions.length === 0
-      ? !!me && (perms.length > 0 || role === 'root' || role === 'admin')
-      : can(perms, role, ...s.permissions));
-  if (!me || allowed.length === 0) {
-    return (
-      <div className="state card" role="alert">
-        <h1>{t('admin.title')}</h1><p>{t('admin.denied')}</p>
-      </div>
-    );
-  }
-  const current = allowed.find((s) => s.id === section) ?? allowed[0];
+      )}
+    </section>
+  );
   return (
-    <div className="page">
-      <h1>{t('admin.title')}</h1>
-      <p className="muted">{t('auth.welcome', { name: me.user.name })}</p>
-      <div className="tabs" role="tablist" aria-label={t('admin.title')}>
-        {allowed.map((s) => (
-          <button key={s.id} type="button" role="tab" aria-selected={current.id === s.id}
-            className={current.id === s.id ? 'btn small' : 'btn secondary small'}
-            onClick={() => setSection(s.id)}>{t(s.labelKey)}</button>
+    <div>
+      <div className="grid cols-4">
+        {cards.map((c) => (
+          <button key={c.labelKey} type="button" className="card stat-card hover-lift press-subtle"
+            style={{ textAlign: 'start', cursor: 'pointer', font: 'inherit', color: 'inherit' }}
+            onClick={() => c.to && navigate(`${base}/${c.to}`)}>
+            <span className={`icon-tile tone-${c.tone ?? 'accent'}`} aria-hidden="true">
+              <Icon name={c.icon} size={22} />
+            </span>
+            <span>
+              <span className="stat-value" style={{ display: 'block' }}>{c.value}</span>
+              <span className="stat-label" style={{ display: 'block' }}>{t(c.labelKey)}</span>
+              {c.hint && <span className="muted stat-hint" style={{ display: 'block' }}>{c.hint}</span>}
+            </span>
+          </button>
         ))}
       </div>
-      <section aria-label={t(current.labelKey)}>{current.render()}</section>
+
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '20px 0 12px', flexWrap: 'wrap' }}>
+        <h2 style={{ margin: 0, flex: 1 }}>{t('adm.sec.analytics')}</h2>
+        <SegmentedControl value={days} onChange={setDays} ariaLabel={t('adm.dash.range')}
+          options={[
+            { value: '7', label: t('adm.dash.days7') },
+            { value: '30', label: t('adm.dash.days30') },
+            { value: '90', label: t('adm.dash.days90') },
+          ]} />
+        <Button variant="secondary" size="sm" icon="trending"
+          onClick={() => navigate(`${base}/analytics`)}>{t('common.view')}</Button>
+      </div>
+      {analytics ? (
+        <div className="grid cols-3" style={{ alignItems: 'start' }}>
+          {([
+            ['adm.dash.revenueChart', revenue],
+            ['adm.dash.signupsChart', signups],
+            ['adm.dash.attemptsChart', attempts],
+          ] as [MessageKey, Rec][]).map(([labelKey, rec]) => (
+            <section key={labelKey} className="card">
+              <h3 style={{ marginTop: 0 }}>{t(labelKey)}</h3>
+              {seriesOf(rec).length ? (
+                <>
+                  <LineChart points={seriesOf(rec)} ariaLabel={t(labelKey)} height={130}
+                    format={(v) => formatNumber(locale, Math.round(v))} />
+                  <Sparkline values={seriesOf(rec).map((p) => p.value)} ariaLabel={t(labelKey)} />
+                </>
+              ) : <p className="muted">{t('common.empty.title')}</p>}
+            </section>
+          ))}
+        </div>
+      ) : analyticsFailed
+        ? <div className="alert warning" role="status">{t('adm.unavailable.body')}</div>
+        : <Skeleton rows={2} variant="cards" />}
+
+      <div className="grid cols-2" style={{ marginTop: 16, alignItems: 'start' }}>
+        {recentBlock('adm.dash.recentOrders', recent.orders, (r) => (
+          <span><span className="mono">{str(r.public_code ?? r.id)}</span>{' '}
+            <PersonCell rec={r.user} fallback={r.user_id} /> · <MoneyCell value={r.total_amount} /></span>
+        ), 'orders')}
+        {recentBlock('adm.dash.recentPayments', recent.payments, (r) => (
+          <span>{str(r.method)} · <span className="mono">{str(r.transaction_id)}</span>{' '}
+            · <MoneyCell value={r.amount} /></span>
+        ), 'payments')}
+        {recentBlock('adm.dash.recentSupport', recent.support, (r) => (
+          <span><PersonCell rec={r.user} fallback={r.user_id} /> · {str(r.subject)}</span>
+        ), 'support')}
+        {recentBlock('adm.dash.recentAudit', recent.audit, (r) => (
+          <span><span className="mono">{str(r.action)}</span>{' '}
+            <PersonCell rec={r.user} fallback={r.user_id} /></span>
+        ), 'audit')}
+      </div>
     </div>
+  );
+}
+
+// --- Console shell ---------------------------------------------------------------------
+export function AdminConsolePage() {
+  const { t, me, authLoading, navigate, path } = useApp();
+  const pathname = path.split('?')[0];
+  const isRootConsole = pathname === '/root' || pathname.startsWith('/root/');
+  const base = isRootConsole ? '/root' : '/admin';
+  const sectionId = sectionFromPath(pathname);
+  const [toasts, pushToast] = useToasts();
+  const [stats, setStats] = useState<Rec>({});
+  const confirmRef = useRef<((ok: boolean) => void) | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    messageKey: MessageKey; titleKey?: MessageKey; confirmKey?: MessageKey;
+    danger: boolean; params?: Record<string, string | number>;
+  } | null>(null);
+
+  const role = me?.user.role;
+  const isRoot = role === 'root';
+  const canFn = useCallback(
+    (...keys: string[]) => can(me?.permissions, role, ...keys),
+    [me?.permissions, role],
+  );
+
+  useEffect(() => {
+    if (!me || !canFn('view_analytics')) return;
+    let live = true;
+    api<Rec>('/admin/dashboard')
+      .then((d) => { if (live) setStats(unwrapRecord(d, 'stats', 'data')); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [me, canFn]);
+
+  const ctx = useMemo<ConsoleCtx>(() => ({
+    variant: isRootConsole ? 'root' : 'admin',
+    isRoot,
+    can: canFn,
+    toast: pushToast,
+    confirm: (messageKey, opts) => new Promise<boolean>((resolve) => {
+      confirmRef.current = resolve;
+      setConfirmState({
+        messageKey, titleKey: opts?.titleKey, confirmKey: opts?.confirmKey,
+        danger: opts?.danger ?? true, params: opts?.params,
+      });
+    }),
+  }), [isRootConsole, isRoot, canFn, pushToast]);
+
+  const settleConfirm = (ok: boolean) => {
+    confirmRef.current?.(ok);
+    confirmRef.current = null;
+    setConfirmState(null);
+  };
+
+  if (authLoading) return <Skeleton rows={5} variant="cards" />;
+  if (!me) {
+    return (
+      <EmptyState icon="lock" titleKey="common.loginRequired" bodyKey="adm.denied.body"
+        action={<Button icon="login" onClick={() => navigate('/login')}>{t('adm.goLogin')}</Button>} />
+    );
+  }
+  if (isRootConsole && !isRoot) return <Denied rootOnly />;
+  const isStaff = isRoot || role === 'admin' || (me.permissions?.length ?? 0) > 0;
+  if (!isStaff) return <Denied />;
+
+  const visible = SECTIONS.filter((s) => {
+    if (s.rootOnly) return isRoot;
+    if (!s.permissions.length) return true;
+    return canFn(...s.permissions);
+  });
+  const active = SECTIONS.find((s) => s.id === sectionId);
+  const groups = [...new Set(visible.map((s) => s.group))];
+
+  return (
+    <ConsoleProvider value={ctx}>
+      <div data-console={isRootConsole ? 'root' : 'admin'}>
+        <PageHeader
+          titleKey={isRootConsole ? 'adm.console.root' : 'adm.console.admin'}
+          bodyKey={isRootConsole ? 'adm.console.rootBody' : 'adm.console.adminBody'}
+          eyebrowKey={active?.labelKey}
+          actions={(
+            <span className="row-actions">
+              <Badge tone={isRootConsole ? 'warning' : 'accent'} icon={isRootConsole ? 'crown' : 'shield'}>
+                {isRootConsole ? t('status.root') : t('status.admin')}
+              </Badge>
+              {isRoot && !isRootConsole && (
+                <Button variant="root" size="sm" icon="crown" onClick={() => navigate('/root')}>
+                  {t('adm.console.root')}
+                </Button>
+              )}
+              {isRootConsole && (
+                <Button variant="admin" size="sm" icon="dashboard" onClick={() => navigate('/admin')}>
+                  {t('adm.console.admin')}
+                </Button>
+              )}
+            </span>
+          )} />
+
+        <nav aria-label={t(isRootConsole ? 'adm.console.root' : 'adm.console.admin')}
+          style={{ display: 'grid', gap: 14, marginBottom: 20 }}>
+          {groups.map((group) => (
+            <div key={group}>
+              <p className="eyebrow" style={{ margin: '0 0 6px' }}>{t(group)}</p>
+              <div className="tabs" style={{ margin: 0 }} role="group" aria-label={t(group)}>
+                {visible.filter((s) => s.group === group).map((s) => {
+                  const badge = s.badgeKey ? Number(stats[s.badgeKey]) || 0 : 0;
+                  const isActive = s.id === sectionId;
+                  return (
+                    <button key={s.id} type="button" aria-current={isActive ? 'page' : undefined}
+                      className={`btn small ${isActive ? (isRootConsole ? 'root' : 'admin') : 'secondary'}`}
+                      onClick={() => navigate(s.id === 'dashboard' ? base : `${base}/${s.id}`)}>
+                      <Icon name={s.icon} size={16} />
+                      {t(s.labelKey)}
+                      {badge > 0 && (
+                        <span className="nav-badge" aria-label={t('adm.pending', { count: badge })}>
+                          {formatNumber('en', badge)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        <div>
+          {!active ? (
+            <EmptyState icon="search" titleKey="common.empty.title" bodyKey="adm.denied.body"
+              action={(
+                <Button icon="dashboard" onClick={() => navigate(base)}>{t('adm.sec.dashboard')}</Button>
+              )} />
+          ) : active.rootOnly && !isRoot ? <Denied rootOnly />
+            : active.permissions.length && !canFn(...active.permissions) ? <Denied />
+            : (
+              <section aria-label={t(active.labelKey)}>
+                <h2 style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 0 }}>
+                  <span className="icon-tile tone-accent" aria-hidden="true">
+                    <Icon name={active.icon} size={20} />
+                  </span>
+                  {t(active.labelKey)}
+                </h2>
+                <Suspense fallback={<Skeleton rows={4} />}>{active.render()}</Suspense>
+              </section>
+            )}
+        </div>
+
+        {confirmState && (
+          <ConfirmDialog open messageKey={confirmState.messageKey}
+            titleKey={confirmState.titleKey} confirmKey={confirmState.confirmKey}
+            danger={confirmState.danger}
+            onConfirm={() => settleConfirm(true)}
+            onCancel={() => settleConfirm(false)} />
+        )}
+        <ToastStack items={toasts} />
+      </div>
+    </ConsoleProvider>
   );
 }

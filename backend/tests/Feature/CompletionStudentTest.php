@@ -73,9 +73,12 @@ class CompletionStudentTest extends TestCase {
         DB::table('sessions')->insert(['id'=>'mine-1','user_id'=>$user->id,'payload'=>'x','last_activity'=>time()]);
         $other=$this->makeUser();
         DB::table('sessions')->insert(['id'=>'theirs-1','user_id'=>$other->id,'payload'=>'x','last_activity'=>time()]);
-        $this->actingAs($user)->getJson('/api/auth/sessions')->assertOk();
+        $sessions=$this->actingAs($user)->getJson('/api/auth/sessions')->assertOk()->json('data');
+        // Raw session ids are bearer credentials and must never be returned.
+        $this->assertStringNotContainsString('mine-1',json_encode($sessions));
+        $mine=collect($sessions)->firstWhere('is_current',false);
         $this->assertErrorEnvelope($this->actingAs($user)->deleteJson('/api/auth/sessions/theirs-1'),404,'session_not_found');
-        $this->actingAs($user)->deleteJson('/api/auth/sessions/mine-1')->assertOk();
+        $this->actingAs($user)->deleteJson('/api/auth/sessions/'.$mine['id'])->assertOk();
     }
     public function test_analytics_aggregates_and_catalog_tree_and_current_index(): void {
         ['subject'=>$subject,'level'=>$level]=$this->makeCatalog();

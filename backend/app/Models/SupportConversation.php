@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class SupportConversation extends Model
 {
-    protected $fillable = ['user_id', 'subject', 'status', 'assigned_to', 'last_message_at'];
+    protected $fillable = ['user_id', 'subject', 'status', 'assigned_to', 'last_message_at', 'internal_note'];
 
     protected function casts(): array
     {

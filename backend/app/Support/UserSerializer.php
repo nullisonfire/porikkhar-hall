@@ -23,6 +23,9 @@ class UserSerializer
             'status' => $user->status ?? 'active',
             'locale' => $user->locale ?? 'bn',
             'phone' => $user->phone ?? null,
+            'email_verified_at' => $user->email_verified_at?->toIso8601String(),
+            'avatar_attachment_id' => $user->avatar_attachment_id !== null ? (int) $user->avatar_attachment_id : null,
+            'email_preferences' => $user->email_preferences ?? new \stdClass,
         ];
 
         if (in_array($data['role'], ['admin', 'root'], true)) {

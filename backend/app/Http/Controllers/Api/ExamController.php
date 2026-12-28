@@ -35,6 +35,13 @@ class ExamController extends Controller
             'level_id' => ['nullable', 'integer', 'min:1'],
             'subject_id' => ['nullable', 'integer', 'min:1'],
             'chapter_id' => ['nullable', 'integer', 'min:1'],
+            'chapter_ids' => ['nullable', 'array', 'max:100'],
+            'chapter_ids.*' => ['integer', 'min:1'],
+            'exclude_mastered' => ['sometimes', 'boolean'],
+            'only_wrong' => ['sometimes', 'boolean'],
+            'only_favourites' => ['sometimes', 'boolean'],
+            'negative_marking' => ['sometimes', 'boolean'],
+            'randomize' => ['sometimes', 'boolean'],
             'difficulty' => ['nullable', Rule::in(['easy', 'medium', 'hard'])],
             'question_count' => ['nullable', 'integer', 'min:1', 'max:200'],
             'duration_minutes' => ['nullable', 'integer', 'min:1', 'max:600'],
@@ -90,6 +97,54 @@ class ExamController extends Controller
         return response()->json(['attempt' => $this->exams->serializeAttempt($attempt)]);
     }
 
+    /**
+     * POST /exams/attempts/{id}/practice-check {question_id}
+     * Instant reveal in PRACTICE mode only: attempt must be own, mode
+     * practice, question in attempt and already answered (autosaved).
+     * Never available for scheduled/model/adhoc exam attempts.
+     */
+    public function practiceCheck(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate(['question_id' => ['required', 'integer', 'min:1']]);
+        $attempt = $this->ownAttempt($request, $id);
+        if ($attempt->mode !== 'practice') {
+            throw new ApiException('practice_check_unavailable', 403,
+                'Instant check is only available in practice mode.',
+                'তাৎক্ষণিক যাচাই শুধু অনুশীলন মোডে পাওয়া যায়।');
+        }
+        $aq = \App\Models\AttemptQuestion::query()
+            ->where('attempt_id', $attempt->id)
+            ->where('question_id', $validated['question_id'])->first();
+        if ($aq === null) {
+            throw new ApiException('question_not_found', 404, 'Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
+        }
+        $selected = is_array($aq->selected_option_ids) ? $aq->selected_option_ids : [];
+        if ($selected === [] && $aq->numeric_answer === null) {
+            throw new ApiException('question_not_answered', 422,
+                'Answer the question before checking.', 'যাচাইয়ের আগে প্রশ্নের উত্তর দিন।');
+        }
+        $question = Question::query()->find($aq->question_id);
+        $correctIds = is_array($aq->correct_option_ids) && $aq->correct_option_ids !== []
+            ? array_map('intval', $aq->correct_option_ids)
+            : QuestionOption::query()->where('question_id', $aq->question_id)
+                ->where('is_correct', true)->pluck('id')->map(fn ($i) => (int) $i)->all();
+        $type = (string) ($aq->question_type ?? $question?->type ?? 'single_choice');
+        $result = \App\Services\ScoringService::evaluate(
+            $type, $correctIds, $selected, $aq->numeric_answer,
+            $aq->numeric_answer_snapshot ?? $question?->numeric_answer,
+        );
+
+        return response()->json([
+            'question_id' => (int) $aq->question_id,
+            'is_correct' => $result['is_correct'],
+            'correct_option_ids' => $correctIds,
+            'correct_numeric_answer' => ($aq->numeric_answer_snapshot ?? $question?->numeric_answer) !== null
+                ? (float) ($aq->numeric_answer_snapshot ?? $question->numeric_answer) : null,
+            'explanation_en' => $question?->explanation_en,
+            'explanation_bn' => $question?->explanation_bn,
+        ]);
+    }
+
     /** POST /exams/attempts/{id}/abandon */
     public function abandon(Request $request, int $id): JsonResponse
     {
@@ -107,6 +162,9 @@ class ExamController extends Controller
         $paginator = ExamAttempt::query()
             ->where('user_id', $request->user()->id)
             ->where('status', 'graded')
+            ->when($request->query('mode'), fn ($q, $v) => $q->where('mode', $v))
+            ->when($request->query('from'), fn ($q, $v) => $q->whereDate('submitted_at', '>=', $v))
+            ->when($request->query('to'), fn ($q, $v) => $q->whereDate('submitted_at', '<=', $v))
             ->orderByDesc('submitted_at')
             ->orderByDesc('id')
             ->paginate($perPage);
@@ -155,7 +213,6 @@ class ExamController extends Controller
         $used = ExamAttempt::query()
             ->where('user_id', $userId)
             ->whereIn('exam_id', $exams->pluck('id')->all())
-            ->where('status', '!=', 'abandoned')
             ->selectRaw('exam_id, COUNT(*) as used')
             ->groupBy('exam_id')
             ->pluck('used', 'exam_id');
@@ -190,7 +247,7 @@ class ExamController extends Controller
         if ($exam === null || $exam->status !== 'active') {
             throw new ApiException('exam_not_found', 404, 'Exam not found.', 'পরীক্ষাটি পাওয়া যায়নি।');
         }
-        if (! $exam->leaderboard_enabled) {
+        if (! app(\App\Services\SettingsService::class)->flagEnabled('leaderboard') || ! $exam->leaderboard_enabled) {
             throw new ApiException(
                 'leaderboard_disabled', 403,
                 'The leaderboard is not enabled for this exam.',
@@ -209,7 +266,7 @@ class ExamController extends Controller
             ? 'TIMESTAMPDIFF(SECOND, started_at, submitted_at)'
             : "(strftime('%s', submitted_at) - strftime('%s', started_at))";
         $ranked = \Illuminate\Support\Facades\DB::table('exam_attempts')
-            ->where('exam_id', $exam->id)->where('status', 'graded')
+            ->where('exam_id', $exam->id)->where('status', 'graded')->whereNull('invalidated_at')
             ->selectRaw("exam_attempts.*, {$duration} as duration_seconds,
                 ROW_NUMBER() OVER (PARTITION BY user_id
                     ORDER BY score DESC, {$duration} ASC, submitted_at ASC, id ASC) as rn");
@@ -259,8 +316,8 @@ class ExamController extends Controller
             ->paginate($perPage);
 
         $favourites = collect($paginator->items());
-        $questions = Question::query()
-            ->whereIn('id', $favourites->pluck('question_id')->all())
+        $questions = LearningController::entitledQuestions((int) $request->user()->id)
+            ->whereIn('questions.id', $favourites->pluck('question_id')->all())
             ->get()
             ->keyBy('id');
         $options = QuestionOption::query()
@@ -301,7 +358,8 @@ class ExamController extends Controller
             'note' => ['nullable', 'string', 'max:1000'],
         ]);
 
-        $question = Question::query()->find($validated['question_id']);
+        $question = LearningController::entitledQuestions((int) $request->user()->id)
+            ->where('questions.id', $validated['question_id'])->first();
         if ($question === null) {
             throw new ApiException('question_not_found', 404, 'Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
         }
@@ -343,7 +401,8 @@ class ExamController extends Controller
             'details' => ['nullable', 'string', 'max:2000'],
         ]);
 
-        $question = Question::query()->find($id);
+        $question = LearningController::entitledQuestions((int) $request->user()->id)
+            ->where('questions.id', $id)->first();
         if ($question === null) {
             throw new ApiException('question_not_found', 404, 'Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
         }

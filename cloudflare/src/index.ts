@@ -8,13 +8,16 @@
  *   2. Laravel authorizes + inserts into support_messages, then calls
  *      POST /internal/broadcast/<conversationId> on this Worker (HMAC signed).
  *   3. The conversation's Durable Object broadcasts the persisted event to
- *      connected participants. Nothing is stored here; a recreated DO loses
- *      nothing. Reconnecting clients fetch missed messages from Laravel with
- *      ?after_id=<last seen id>, and poll the same endpoint if this relay is
- *      unreachable (polling fallback contract in README.md).
+ *      connected participants. No message history is stored here; a
+ *      recreated DO loses nothing. Reconnecting clients fetch missed
+ *      messages from Laravel with ?after_id=<last seen id>, and poll the
+ *      same endpoint if this relay is unreachable (polling fallback
+ *      contract in README.md).
  *
- * Clients connect with a short-lived HMAC token minted by Laravel
- * (src/token.ts). Over the socket they may only send ping/typing frames.
+ * Clients connect with a short-lived, single-use HMAC token minted by
+ * Laravel (src/token.ts); the DO remembers each spent token id (jti)
+ * until its expiry to reject replays, and caps sockets per room/user.
+ * Over the socket clients may only send ping/typing frames.
  */
 import {
   TokenError,
@@ -25,6 +28,7 @@ import type { ChatClaims } from "./token";
 import {
   CloseCode,
   authorizeRoom,
+  checkConnectionCaps,
   checkRateLimit,
   parseBroadcastEvent,
   parseBroadcastRoute,
@@ -74,20 +78,23 @@ function originAllowed(request: Request, env: Env): boolean {
 }
 
 /**
- * Token transport: preferred is the Sec-WebSocket-Protocol header
- * ("ph-chat, <token>") so the token never lands in URLs/logs; the
- * ?token= query parameter is accepted as a fallback for clients that
- * cannot set subprotocols. Tokens live <= 15 minutes and authorize one
- * conversation only, which bounds the exposure either way.
+ * Token transport: the Sec-WebSocket-Protocol header ("ph-chat, <token>")
+ * so the token never lands in URLs/logs. The ?token= query parameter is
+ * still accepted as a deprecated fallback until the frontend switches to
+ * the subprotocol form (`new WebSocket(url, ["ph-chat", token])`); remove
+ * the fallback once it has. Tokens live <= 5 minutes as minted, authorize
+ * one conversation only, and are single-use (jti), which bounds the
+ * exposure either way.
  */
 function extractToken(request: Request, url: URL): string | null {
   const protocols = request.headers.get("sec-websocket-protocol");
   if (protocols) {
     const parts = protocols.split(",").map((part) => part.trim());
     const marker = parts.indexOf("ph-chat");
-    if (marker >= 0 && parts[marker + 1]) return parts[marker + 1];
+    const candidate = marker >= 0 ? parts[marker + 1] : undefined;
+    if (candidate) return candidate;
   }
-  return url.searchParams.get("token");
+  return null; // query-string tokens removed: they leak into logs/history
 }
 
 async function handleChatUpgrade(
@@ -118,6 +125,11 @@ async function handleChatUpgrade(
   if (!authorizeRoom(claims, route)) {
     return json(403, { error: { code: "chat_room_forbidden" } });
   }
+  if (!claims.jti) {
+    // Laravel always mints a jti; without one single use cannot be
+    // enforced, so the token is not acceptable as a connect ticket.
+    return json(401, { error: { code: "chat_token_invalid" } });
+  }
   const room = env.SUPPORT_ROOMS.get(
     env.SUPPORT_ROOMS.idFromName(roomNameFor(route)),
   );
@@ -131,6 +143,7 @@ async function handleChatUpgrade(
       "x-ph-role": claims.role,
       "x-ph-conversation-id": claims.cid,
       "x-ph-exp": String(claims.exp),
+      "x-ph-jti": claims.jti,
     },
   });
   return room.fetch(internal);
@@ -208,7 +221,7 @@ export class SupportRoom {
     return json(404, { error: { code: "not_found" } });
   }
 
-  private handleConnect(request: Request): Response {
+  private async handleConnect(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return json(426, { error: { code: "upgrade_required" } });
     }
@@ -219,9 +232,34 @@ export class SupportRoom {
       exp: Number(request.headers.get("x-ph-exp") ?? "0"),
       rate: undefined,
     };
-    if (!attachment.userId || !attachment.conversationId || !attachment.exp) {
+    const jti = request.headers.get("x-ph-jti") ?? "";
+    if (!attachment.userId || !attachment.conversationId || !attachment.exp || !jti) {
       return json(401, { error: { code: "chat_token_invalid" } });
     }
+
+    // Connection caps first, so a connect rejected for capacity does not
+    // burn its single-use token; the client can retry the same token once
+    // a slot frees (still inside its short lifetime).
+    const caps = checkConnectionCaps({
+      total: this.ctx.getWebSockets().length,
+      perUser: this.ctx.getWebSockets(`user:${attachment.userId}`).length,
+      isInbox: attachment.conversationId === "inbox",
+    });
+    if (!caps.allowed) {
+      return json(429, {
+        error: { code: "too_many_connections", reason: caps.reason },
+      });
+    }
+
+    // Single use: remember the spent jti until the token would have
+    // expired anyway, then the alarm prunes it. Awaited storage operations
+    // engage the DO input gate, so two simultaneous connects presenting
+    // the same token cannot both pass the check-then-store sequence.
+    const jtiKey = `jti:${jti}`;
+    if ((await this.ctx.storage.get<number>(jtiKey)) !== undefined) {
+      return json(401, { error: { code: "chat_token_replayed" } });
+    }
+    await this.ctx.storage.put(jtiKey, attachment.exp);
 
     const pair = new WebSocketPair();
     const client = pair[0] as WebSocket;
@@ -322,7 +360,10 @@ export class SupportRoom {
     this.announceLeaveIfLastSocket(socket);
   }
 
-  /** Close sockets whose connect token has expired; reschedule for the rest. */
+  /**
+   * Close sockets whose connect token has expired, prune spent jtis whose
+   * tokens have expired, and reschedule for whatever remains.
+   */
   async alarm(): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
     for (const socket of this.ctx.getWebSockets()) {
@@ -335,17 +376,29 @@ export class SupportRoom {
         }
       }
     }
+    const spent = await this.ctx.storage.list<number>({ prefix: "jti:" });
+    const expiredKeys = [...spent.entries()]
+      .filter(([, exp]) => exp <= now)
+      .map(([key]) => key);
+    if (expiredKeys.length > 0) {
+      await this.ctx.storage.delete(expiredKeys);
+    }
     await this.scheduleExpiryAlarm();
   }
 
   private async scheduleExpiryAlarm(): Promise<void> {
     let earliest: number | null = null;
+    const consider = (exp: number): void => {
+      if (earliest === null || exp < earliest) earliest = exp;
+    };
     for (const socket of this.ctx.getWebSockets()) {
       const attachment = socket.deserializeAttachment() as SocketAttachment | null;
-      if (attachment && (earliest === null || attachment.exp < earliest)) {
-        earliest = attachment.exp;
-      }
+      if (attachment) consider(attachment.exp);
     }
+    // Spent jtis also need a wakeup so they are pruned at exp even when
+    // every socket has already disconnected.
+    const spent = await this.ctx.storage.list<number>({ prefix: "jti:" });
+    for (const exp of spent.values()) consider(exp);
     if (earliest !== null) {
       await this.ctx.storage.setAlarm(earliest * 1000);
     }

@@ -181,4 +181,46 @@ class AdminExamLeaderboardTest extends TestCase
         $this->assertSame('Low Scorer', $page2[0]['display_name']);
         $this->assertSame(3, $page2[0]['rank']);
     }
+
+    public function test_force_close_archives_exam_and_grades_in_progress_attempts(): void
+    {
+        ['level' => $level, 'subject' => $subject] = $this->makeCatalog();
+        $this->makeQuestion($subject);
+        $this->makeQuestion($subject);
+        $student = $this->makeUser();
+        $exam = Exam::create($this->examPayload(['level_id' => $level->id]));
+
+        $attemptId = $this->actingAs($student)->postJson('/api/exams/attempts', ['exam_id' => $exam->id])
+            ->assertCreated()->json('attempt.id');
+        $abandoned = ExamAttempt::create([
+            'user_id' => $student->id, 'exam_id' => $exam->id, 'mode' => 'scheduled',
+            'status' => 'abandoned', 'started_at' => now(), 'deadline_at' => now()->addMinutes(30),
+        ]);
+
+        // Permission gate: student and ungranted admin are refused.
+        $this->assertErrorEnvelope(
+            $this->actingAs($student)->postJson("/api/admin/exams/{$exam->id}/force-close"),
+            403, 'forbidden',
+        );
+        $admin = $this->makeUser('admin');
+        $this->grant($admin, 'manage_exams');
+
+        $this->actingAs($admin)->postJson("/api/admin/exams/{$exam->id}/force-close")
+            ->assertOk()
+            ->assertJsonPath('graded_attempts', 1)
+            ->assertJsonPath('exam.status', 'archived');
+
+        $this->assertSame('graded', ExamAttempt::findOrFail($attemptId)->status);
+        $this->assertSame('abandoned', $abandoned->refresh()->status);
+        $this->assertTrue($exam->refresh()->ends_at->isPast());
+        $this->assertDatabaseHas('audit_logs', ['action' => 'exam.force_closed']);
+
+        // Idempotent: second close grades nobody new; new attempts refused.
+        $this->actingAs($admin)->postJson("/api/admin/exams/{$exam->id}/force-close")
+            ->assertOk()->assertJsonPath('graded_attempts', 0);
+        $other = $this->makeUser();
+        // Archived exam is not startable (404, no existence leak).
+        $this->actingAs($other)->postJson('/api/exams/attempts', ['exam_id' => $exam->id])
+            ->assertStatus(404);
+    }
 }

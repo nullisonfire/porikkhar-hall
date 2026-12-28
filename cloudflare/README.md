@@ -93,9 +93,12 @@ Attachments are referenced by `attachmentId` only — never by URL
    scoped to exactly that conversation (or `inbox`).
 2. Client opens the socket:
    - `wss://<worker-host>/chat/<conversationId>` or `wss://<worker-host>/chat/inbox`
-   - Token transport, preferred: subprotocol header
-     `Sec-WebSocket-Protocol: ph-chat, <token>` (keeps the token out of
-     URLs/logs). Fallback: `?token=<token>` query parameter.
+   - Token transport: subprotocol header
+     `Sec-WebSocket-Protocol: ph-chat, <token>`, i.e.
+     `new WebSocket(url, ["ph-chat", token])` (keeps the token out of
+     URLs/logs). The `?token=<token>` query parameter is a deprecated
+     fallback, accepted only until the frontend switches; do not use it
+     in new code.
    - `Origin` must be in `ALLOWED_ORIGINS` (see `wrangler.toml`).
 3. On connect the relay sends `presence.snapshot`
    (`{type, conversationId, online: [{userId, role}]}`) and broadcasts
@@ -108,7 +111,7 @@ Token format (minted by Laravel, verified in `src/token.ts`):
 ```
 v1.<base64url(JSON claims)>.<base64url(HMAC-SHA256(secret, "v1." + payload))>
 claims: { "typ": "support-chat", "sub": "<user id>", "cid": "<conversation id|inbox>",
-          "role": "student|staff", "iat": <unix>, "exp": <unix>, "jti": "<optional>" }
+          "role": "student|staff", "iat": <unix>, "exp": <unix>, "jti": "<unique id>" }
 ```
 
 Laravel minting sketch (secret from `.env`, never in code):
@@ -129,11 +132,17 @@ $token = "v1.$payload." . rtrim(strtr(base64_encode($mac), '+/', '-_'), '=');
 ```
 
 The relay rejects: bad/expired signature, `typ` other than `support-chat`,
-unknown role, lifetime >15 min, and any token whose `cid` does not match
-the room in the URL (inbox additionally requires `role: "staff"`). There is
-no wildcard token. Mid-connection, sockets are closed at token expiry
-(close code 4001) via a Durable Object alarm; the client fetches a fresh
-token and reconnects.
+unknown role, lifetime >15 min, missing/malformed `jti`, and any token
+whose `cid` does not match the room in the URL (inbox additionally
+requires `role: "staff"`). There is no wildcard token. Tokens are
+**single-use**: the room's Durable Object remembers each spent `jti`
+until the token's `exp` (then an alarm prunes it), and a second connect
+with the same token gets `401 chat_token_replayed` — fetch a fresh token
+for every (re)connect. Connection caps per room: 20 sockets per
+conversation, 100 in the staff inbox, 5 per user per room; excess
+connects get `429 too_many_connections` (the token is not burned).
+Mid-connection, sockets are closed at token expiry (close code 4001) via
+a Durable Object alarm; the client fetches a fresh token and reconnects.
 
 ### 1.3 Internal broadcast authentication
 
@@ -174,8 +183,9 @@ messages are persisted; audit §11.10 abuse controls.)
 | 4003 | Token does not authorize this room | Do not retry with this token; re-authorize via Laravel |
 | 4008 | Rate limited | Back off (≥10 s), then reconnect or poll |
 
-HTTP failures before upgrade: `401 chat_token_missing|chat_token_invalid|chat_token_expired`,
+HTTP failures before upgrade: `401 chat_token_missing|chat_token_invalid|chat_token_expired|chat_token_replayed`,
 `403 chat_room_forbidden|origin_forbidden`, `426 upgrade_required`,
+`429 too_many_connections`,
 `404 not_found`, `GET /health` → `{"ok": true, …}`. Error bodies are
 `{"error": {"code": "…"}}` with `cache-control: no-store`.
 

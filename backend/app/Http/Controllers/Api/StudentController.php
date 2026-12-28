@@ -6,6 +6,7 @@ use App\Models\Announcement;
 use App\Models\Notification;
 use App\Models\PaymentAccount;
 use App\Models\Subscription;
+use App\Support\AuditLogger;
 use App\Support\UserSerializer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -54,7 +55,8 @@ class StudentController extends Controller {
         $levelIds = Subscription::query()->where('user_id',$user->id)->active()
             ->whereNotNull('level_id')->pluck('level_id')->all();
         $hasAnySub = Subscription::query()->where('user_id',$user->id)->active()->exists();
-        $p = Announcement::query()->published()
+        $dismissed = DB::table('announcement_dismissals')->where('user_id',$user->id)->pluck('announcement_id');
+        $p = Announcement::query()->published()->whereNotIn('id', $dismissed)
             ->where(fn($q)=>$q->whereNull('ends_at')->orWhere('ends_at','>=',now()))
             ->where(function($q) use ($user,$levelIds,$hasAnySub){
                 $q->where('target_type','all')->orWhereNull('target_type')
@@ -67,8 +69,19 @@ class StudentController extends Controller {
         return response()->json(['data'=>collect($p->items())->map(fn(Announcement $a)=>[
             'id'=>(int)$a->id,'title_en'=>$a->title_en,'title_bn'=>$a->title_bn,
             'body_en'=>$a->body_en,'body_bn'=>$a->body_bn,
+            'display_type'=>$a->display_type ?? 'banner','is_important'=>(bool)($a->is_important ?? false),
             'published_at'=>$a->published_at?->toIso8601String(),
         ])->all(),'meta'=>$this->meta($p)]);
+    }
+
+    public function dismissAnnouncement(Request $request, int $id): JsonResponse {
+        $exists = Announcement::query()->whereKey($id)->exists();
+        if (!$exists) throw new ApiException('announcement_not_found',404,'Announcement not found.','ঘোষণাটি পাওয়া যায়নি।');
+        DB::table('announcement_dismissals')->insertOrIgnore([
+            'user_id'=>$request->user()->id,'announcement_id'=>$id,
+            'created_at'=>now(),'updated_at'=>now(),
+        ]);
+        return $this->ok('Announcement dismissed.','ঘোষণা সরানো হয়েছে।');
     }
 
     public function subscriptions(Request $request): JsonResponse {
@@ -89,7 +102,9 @@ class StudentController extends Controller {
             'id'=>(int)$a->id,'method'=>$a->method,'name_en'=>$a->name_en,'name_bn'=>$a->name_bn,
             'account_number'=>$a->account_number,'account_name'=>$a->account_name,
             'instructions_en'=>$a->instructions_en,'instructions_bn'=>$a->instructions_bn,
-        ])->all()])->header('Cache-Control','public, max-age=300');
+            'bank_name'=>$a->bank_name??null,'branch_name'=>$a->branch_name??null,
+            'branch'=>$a->branch_name??null,'routing_number'=>$a->routing_number??null,
+        ])->all()])->header('Cache-Control','private, max-age=60');
     }
 
     public function updateProfile(Request $request): JsonResponse {
@@ -97,8 +112,22 @@ class StudentController extends Controller {
             'name'=>['sometimes','string','min:2','max:120'],
             'phone'=>['sometimes','nullable','string','max:32'],
             'locale'=>['sometimes',Rule::in(['bn','en'])],
+            'avatar_attachment_id'=>['sometimes','nullable','integer','min:1'],
+            'email_preferences'=>['sometimes','array'],
+            'email_preferences.*'=>['boolean'],
         ]);
+        if (!empty($v['avatar_attachment_id'])) {
+            $att=\App\Models\Attachment::query()->where('id',$v['avatar_attachment_id'])
+                ->where('user_id',$request->user()->id)->where('purpose','avatar')
+                ->where('status','verified')->first();
+            if ($att===null) throw new ApiException('attachment_not_found',404,'Avatar attachment not found.','অবতার সংযুক্তি পাওয়া যায়নি।');
+            // Claim for this user only (V-7); re-setting the same avatar
+            // is idempotent, another link/purpose can never take it.
+            if (!\App\Models\Attachment::claim((int)$att->id,(int)$request->user()->id,'avatar','user:'.$request->user()->id))
+                throw new ApiException('attachment_not_found',404,'Avatar attachment not found.','অবতার সংযুক্তি পাওয়া যায়নি।');
+        }
         $request->user()->forceFill($v)->save();
+        AuditLogger::log($request,'profile.updated',\App\Models\User::class,$request->user()->id,['fields'=>array_keys($v)]);
         return $this->ok('Profile updated.','প্রোফাইল হালনাগাদ হয়েছে।',['user'=>UserSerializer::make($request->user()->refresh())]);
     }
 
@@ -111,11 +140,19 @@ class StudentController extends Controller {
         if ($user->password === null || !Hash::check($v['current_password'], (string)$user->password)) {
             throw new ApiException('current_password_incorrect',422,'Current password is incorrect.','বর্তমান পাসওয়ার্ড সঠিক নয়।');
         }
-        $user->forceFill(['password'=>Hash::make($v['password'])])->save();
-        // Revoke every other server-side session; keep this one (regenerated).
+        if (Hash::check($v['password'], (string)$user->password)) {
+            throw new ApiException('password_reused',422,'New password must differ from the current password.','নতুন পাসওয়ার্ড বর্তমান পাসওয়ার্ড থেকে আলাদা হতে হবে।');
+        }
+        $user->forceFill(['password'=>Hash::make($v['password']),'remember_token'=>\Illuminate\Support\Str::random(60)])->save();
+        // Revoke every other server-side session; destroy the old current
+        // session row too (regenerate with destroy=true, S-24).
         $revoked = DB::table('sessions')->where('user_id',$user->id)
             ->where('id','!=',$request->session()->getId())->delete();
-        $request->session()->regenerate();
+        $request->session()->regenerate(true);
+        $request->session()->put('auth_login_at', time());
+        $request->session()->put('auth_confirmed_at', time());
+        AuditLogger::log($request,'auth.password_changed',\App\Models\User::class,$user->id,[]);
+        app(\App\Services\EmailService::class)->queueRaw($user->email,'Your password was changed',"Your Porikkhar Hall password was just changed and other sessions were signed out. If this was not you, contact support immediately.\n",'password_changed',null,(int)$user->id);
         return $this->ok('Password changed. Other sessions were signed out.','পাসওয়ার্ড বদল হয়েছে। অন্য সেশনগুলো বন্ধ করা হয়েছে।',['revoked_sessions'=>$revoked]);
     }
 
@@ -124,14 +161,20 @@ class StudentController extends Controller {
         $rows = DB::table('sessions')->where('user_id',$request->user()->id)
             ->orderByDesc('last_activity')->limit(50)
             ->get(['id','ip_address','user_agent','last_activity']);
+        // Raw session ids are bearer credentials: return HMAC fingerprints.
         return response()->json(['data'=>$rows->map(fn($s)=>[
-            'id'=>$s->id,'ip_address'=>$s->ip_address,'user_agent'=>$s->user_agent,
+            'id'=>SecurityController::sessionFingerprint((string)$s->id),
+            'fingerprint'=>SecurityController::sessionFingerprint((string)$s->id),
+            'ip_address'=>$s->ip_address,'user_agent'=>$s->user_agent,
             'last_activity'=>date('c',(int)$s->last_activity),'is_current'=>$s->id===$current,
         ])->all()]);
     }
     public function revokeSession(Request $request, string $id): JsonResponse {
-        $deleted = DB::table('sessions')->where('user_id',$request->user()->id)->where('id',$id)->delete();
+        $rows = DB::table('sessions')->where('user_id',$request->user()->id)->pluck('id');
+        $match = $rows->first(fn($sid)=>hash_equals(SecurityController::sessionFingerprint((string)$sid), $id));
+        $deleted = $match !== null ? DB::table('sessions')->where('id',$match)->delete() : 0;
         if ($deleted===0) throw new ApiException('session_not_found',404,'Session not found.','সেশনটি পাওয়া যায়নি।');
+        AuditLogger::log($request,'auth.session_revoked',\App\Models\User::class,$request->user()->id,[]);
         return $this->ok('Session signed out.','সেশন বন্ধ করা হয়েছে।');
     }
     public function revokeOtherSessions(Request $request): JsonResponse {

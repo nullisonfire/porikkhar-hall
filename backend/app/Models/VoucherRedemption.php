@@ -7,13 +7,11 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class VoucherRedemption extends Model
 {
-    protected $fillable = ['voucher_id', 'user_id', 'order_id'];
+    protected $fillable = ['voucher_id', 'user_id', 'order_id', 'status', 'expires_at'];
 
     protected function casts(): array
     {
-        return [
-
-        ];
+        return ['expires_at' => 'datetime'];
     }
 
     public function voucher(): BelongsTo

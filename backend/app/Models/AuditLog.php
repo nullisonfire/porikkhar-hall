@@ -7,7 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class AuditLog extends Model
 {
-    protected $fillable = ['user_id', 'action', 'subject_type', 'subject_id', 'meta', 'ip_address'];
+    protected $fillable = ['user_id', 'action', 'subject_type', 'subject_id', 'meta', 'ip_address', 'user_agent', 'prev_hash', 'entry_hash'];
 
     protected function casts(): array
     {
@@ -24,7 +24,12 @@ class AuditLog extends Model
 
     public function subject(): ?Model
     {
-        if (! $this->subject_type || ! $this->subject_id || ! class_exists($this->subject_type)) {
+        $allowed = [
+            \App\Models\User::class, \App\Models\Exam::class, \App\Models\Question::class,
+            \App\Models\Payment::class, \App\Models\Voucher::class, \App\Models\Subscription::class,
+            \App\Models\ExamAttempt::class, \App\Models\Policy::class, \App\Models\Backup::class,
+        ];
+        if (! $this->subject_type || ! $this->subject_id || ! in_array($this->subject_type, $allowed, true)) {
             return null;
         }
 

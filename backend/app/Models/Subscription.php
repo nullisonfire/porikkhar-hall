@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class Subscription extends Model
 {
-    protected $fillable = ['user_id', 'plan_id', 'level_id', 'status', 'starts_at', 'expires_at', 'source'];
+    protected $fillable = ['user_id', 'plan_id', 'level_id', 'status', 'starts_at', 'expires_at', 'source', 'note', 'cancelled_reason'];
 
     protected function casts(): array
     {

@@ -22,7 +22,7 @@ class DatabaseSeeder extends Seeder
      * Root user is created ONLY when SEED_ROOT_EMAIL and
      * SEED_ROOT_PASSWORD are set in the environment. No credentials
      * are hardcoded, and no vouchers are seeded.
-     * Re-running the seeder with those vars resets the root password.
+     * Production requires SEED_ROOT_ALLOW=1 for the one-time bootstrap; remove SEED_ROOT_* afterwards.
      */
     private function seedRootUser(): void
     {
@@ -30,6 +30,26 @@ class DatabaseSeeder extends Seeder
         $password = env('SEED_ROOT_PASSWORD');
 
         if (! $email || ! $password) {
+            return;
+        }
+
+        // S-21: in production the seeder must never silently resurrect or
+        // reset root. Require an explicit one-time allowance, a strong
+        // password, and never promote an existing non-root account.
+        if (app()->environment('production') && ! filter_var(env('SEED_ROOT_ALLOW', false), FILTER_VALIDATE_BOOLEAN)) {
+            $this->command?->warn('SEED_ROOT_* ignored in production without SEED_ROOT_ALLOW=1.');
+
+            return;
+        }
+        if (strlen((string) $password) < 12) {
+            $this->command?->error('SEED_ROOT_PASSWORD must be at least 12 characters.');
+
+            return;
+        }
+        $existing = User::query()->where('email', $email)->first();
+        if ($existing !== null && $existing->role !== 'root') {
+            $this->command?->error('SEED_ROOT_EMAIL belongs to a non-root account; refusing to promote.');
+
             return;
         }
 
