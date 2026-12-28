@@ -271,7 +271,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </div>
       </section>
 
-      <div className="ds-stat-panel u-mt-4">
+      <div className="ds-stat-panel result-stats u-mt-4">
         <div>
           <p className="ds-stat-label">{t('result.accuracy')}</p>
           <p className="ds-stat-value num">{fmt(locale, accuracy)}%</p>
@@ -317,20 +317,22 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </div>
       )}
 
-      <section className="ds-panel u-mt-4">
-        <div className="ds-panel-head">
+      <section className="ds-panel result-review u-mt-4">
+        <div className="ds-panel-head result-review-head">
           <div className="u-stack-2">
             <h2 className="ds-panel-title">{t('result.review')}</h2>
             <p className="u-small u-text-2">{t('result.reviewHint')}</p>
           </div>
-          <SegmentedControl ariaLabel={t('result.review')} value={filter}
-            onChange={(v) => setFilter(v as Filter)}
-            options={[
-              { value: 'all', label: `${t('result.filterAll')} (${fmt(locale, result.review.length)})` },
-              { value: 'wrong', label: `${t('result.filterWrong')} (${fmt(locale, result.wrong)})`, icon: 'x' },
-              { value: 'correct', label: `${t('result.filterCorrect')} (${fmt(locale, result.correct)})`, icon: 'check' },
-              { value: 'skipped', label: `${t('result.filterSkipped')} (${fmt(locale, result.skipped)})`, icon: 'eyeOff' },
-            ]} />
+          <div className="result-filter">
+            <SegmentedControl ariaLabel={t('result.review')} value={filter}
+              onChange={(v) => setFilter(v as Filter)}
+              options={[
+                { value: 'all', label: `${t('result.filterAll')} (${fmt(locale, result.review.length)})` },
+                { value: 'wrong', label: `${t('result.filterWrong')} (${fmt(locale, result.wrong)})`, icon: 'x' },
+                { value: 'correct', label: `${t('result.filterCorrect')} (${fmt(locale, result.correct)})`, icon: 'check' },
+                { value: 'skipped', label: `${t('result.filterSkipped')} (${fmt(locale, result.skipped)})`, icon: 'eyeOff' },
+              ]} />
+          </div>
         </div>
         {filtered.length === 0
           ? <p className="u-text-2" role="status">{t('result.filterEmpty')}</p>
@@ -369,7 +371,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                     )}
                   </>
                 ) : (
-                  <ol className="u-stack-2">
+                  <ol className="u-stack-2 review-list">
                     {q.options.map((o) => {
                       const isCorrect = q.correct.includes(o.id);
                       const isSelected = q.selected.includes(o.id);

@@ -371,8 +371,8 @@ export function SupportPage() {
           </div>
         </form>
       )}
-      <div className="grid cols-2">
-        <section className="ds-panel" aria-label={t('support.conversations')}>
+      <div className="grid cols-2 support-grid">
+        <section className="ds-panel support-list" aria-label={t('support.conversations')}>
           <div className="ds-panel-head">
             <h2 className="ds-panel-title u-mt-0">{t('support.conversations')}</h2>
             {conversations !== null && (
@@ -401,7 +401,7 @@ export function SupportPage() {
                       onClick={() => setActiveId(str(c.id))}>
                       {isStaff && str(owner.name) && <Avatar name={str(owner.name)} size={28} />}
                       <span className="u-grow">
-                        <strong>{str(c.subject)}</strong>
+                        <strong className="u-break-anywhere">{str(c.subject)}</strong>
                         <br />
                         <span className="u-meta">
                           {isStaff && str(owner.name) ? `${str(owner.name)} · ` : ''}
@@ -419,7 +419,7 @@ export function SupportPage() {
               </div>
             )}
         </section>
-        <section className="ds-panel" aria-label={t('support.title')}>
+        <section className="ds-panel support-thread" aria-label={t('support.title')}>
           <div className="u-row">
             <Badge tone={live ? 'success' : 'warning'} icon={live ? 'zap' : 'clock'}>
               {live ? t('support.connected') : t('support.polling')}
@@ -528,7 +528,7 @@ export function SupportPage() {
                   </span>
                 </p>
               )}
-              <form className="chat-form" onSubmit={send} aria-busy={busy || undefined}>
+              <form className="chat-form chat-composer" onSubmit={send} aria-busy={busy || undefined}>
                 <label className="icon-btn touch-target" aria-label={t('support.attach')}
                   aria-disabled={fileBusy || !activeId || undefined}
                   title={`${t('support.attach')} — ${t('support.attachHint')}`}>
@@ -550,12 +550,13 @@ export function SupportPage() {
                 <label className="visually-hidden" htmlFor="support-input">
                   {t('support.placeholder')}
                 </label>
-                <input id="support-input" value={draft} maxLength={5000}
+                <input id="support-input" value={draft} maxLength={5000} enterKeyHint="send"
                   onChange={(e) => { setDraft(e.target.value); sendTyping(); }}
                   placeholder={t('support.placeholder')} disabled={!activeId} />
-                <Button type="submit" icon="send" loading={busy}
+                <Button type="submit" icon="send" loading={busy} className="chat-send"
+                  aria-label={t('support.send')}
                   disabled={!activeId || (!draft.trim() && !pendingFile)}>
-                  {t('support.send')}
+                  <span className="chat-send-label">{t('support.send')}</span>
                 </Button>
               </form>
               <p className="u-row u-mt-2">

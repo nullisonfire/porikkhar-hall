@@ -182,7 +182,7 @@ export function DashboardPage() {
                 </Button>
               </section>
             )}
-            <section className="ds-panel grid cols-2">
+            <section className="ds-panel grid cols-2 cols-2-wide">
               <div className="u-row">
                 <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
                   sublabel={t('dash.statAccuracy')}
@@ -236,7 +236,7 @@ export function DashboardPage() {
                 <p className="ds-stat-value">{fmt(locale, streak)}</p>
               </div>
             </section>
-            <div className="grid cols-2">
+            <div className="grid cols-2 cols-2-wide">
               <section className="ds-panel">
                 <h2 className="ds-panel-title">{t('dash.weeklyTitle')}</h2>
                 <p className="muted u-small u-mt-2 u-mb-4">{t('dash.weeklyBody')}</p>
@@ -307,7 +307,7 @@ export function DashboardPage() {
                 ) : <EmptyState icon="layers" />}
               </section>
             </Reveal>
-            <div className="grid cols-2">
+            <div className="grid cols-2 cols-2-wide">
               <section className="ds-panel">
                 <h2 className="ds-panel-title u-row">
                   <Icon name="trophy" size={18} />{t('dash.leaderboardTitle')}
@@ -532,7 +532,7 @@ export function WrongQuestionsPage() {
               )} />
           ) : (
             <div className="u-stack-6">
-              <section className="ds-panel grid cols-2">
+              <section className="ds-panel grid cols-2 cols-2-wide">
                 <div className="u-row">
                 <ProgressRing value={masteryPct} label={`${fmt(locale, masteryPct)}%`}
                   sublabel={t('wrong.masteryTitle')}
@@ -832,14 +832,14 @@ export function AnalyticsPage() {
         <PageHeader titleKey="stu.head.analytics" bodyKey="analytics.body" />
         <ListState loading={loading} error={error} empty={empty} onRetry={reload} skeleton="table">
           <div className="stagger u-stack-6">
-            <section className="ds-panel grid cols-2">
+            <section className="ds-panel grid cols-2 cols-2-wide">
               <div className="u-row u-justify-center">
                 <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
                   sublabel={t('dash.statAccuracy')}
                   ariaLabel={t('analytics.masteryRing', { value: fmt(locale, Math.round(accuracy)) })}
                   tone={accuracy >= 70 ? 'success' : accuracy >= 40 ? 'warning' : 'danger'} />
               </div>
-              <div className="grid cols-3">
+              <div className="stat-grid">
                 {([
                   ['analytics.gradedAttempts', fmt(locale, num(stats.graded_attempts)), null],
                   ['analytics.averageScore', `${fmt(locale, Math.round(num(stats.avg_score_percent)))}%`, null],
@@ -848,7 +848,7 @@ export function AnalyticsPage() {
                   ['analytics.wrongTotal', fmt(locale, num(stats.wrong_total)), null],
                   ['analytics.skippedTotal', fmt(locale, num(stats.skipped_total)), null],
                 ] as const).map(([labelKey, value, hint]) => (
-                  <div key={labelKey}>
+                  <div key={labelKey} className="u-min-w-0">
                     <p className="ds-stat-label">{t(labelKey)}</p>
                     <p className="ds-stat-value">{value}</p>
                     {hint && <p className="ds-stat-hint">{hint}</p>}
@@ -876,7 +876,7 @@ export function AnalyticsPage() {
                   <h2 className="ds-panel-title u-mb-4">{t('analytics.subjectAccuracy')}</h2>
                   <BarChart ariaLabel={t('analytics.subjectAccuracy')} rows={subjectRows(sorted)} />
                 </section>
-                <div className="grid cols-2">
+                <div className="grid cols-2 cols-2-wide">
                   <section className="ds-panel">
                     <h2 className="ds-panel-title u-row u-mb-4">
                       <Icon name="alert" size={18} />{t('analytics.weakest')}
@@ -972,7 +972,7 @@ export function QuestionBankPage() {
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
           onRetry={reload} skeleton="cards">
-          <div className="grid cols-2 stagger">
+          <div className="grid cols-2 cols-2-wide stagger">
             {list.items.map((q) => (
               <QuestionCard key={str(q.id)} q={q} footer={(
                 <div className="exam-actions">

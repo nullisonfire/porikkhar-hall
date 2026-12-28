@@ -50,7 +50,7 @@ describe('shell nav', () => {
     );
     expect(html).toContain('class="side-nav"');
     expect(html).toContain('href="/question-bank"');
-    expect(html).toContain('href="/dashboard" aria-current="page"');
+    expect(html).toMatch(/href="\/dashboard"[^>]*aria-current="page"/);
     expect(html).toContain('class="bottom-nav"');
     // Unread badge: visible count + count folded into the link label (bn digits).
     expect(html).toContain('class="side-badge"');

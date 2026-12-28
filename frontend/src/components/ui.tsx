@@ -62,7 +62,7 @@ export function PageHeader({ titleKey, bodyKey, eyebrowKey, actions }: {
   const { t } = useApp();
   return (
     <header className="page-head">
-      <div>
+      <div className="page-head-text">
         {eyebrowKey && <p className="eyebrow">{t(eyebrowKey)}</p>}
         <h1>{t(titleKey)}</h1>
         {bodyKey && <p className="muted">{t(bodyKey)}</p>}
@@ -79,7 +79,7 @@ export function StatCard({ icon, labelKey, value, hint, tone }: {
   return (
     <article className="card stat-card">
       <span className={`icon-tile tone-${tone ?? 'accent'}`} aria-hidden="true"><Icon name={icon} size={22} /></span>
-      <div>
+      <div className="stat-card-body">
         <p className="stat-value">{value}</p>
         <p className="stat-label">{t(labelKey)}</p>
         {hint && <p className="muted stat-hint">{hint}</p>}
@@ -147,11 +147,19 @@ export function SafeImage({ src, alt, className, eager }: {
   src: string; alt: string; className?: string; eager?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  if (failed) return <span className={`safe-img-fallback ${className ?? ''}`} role="img" aria-label={alt}><Icon name="image" size={28} /></span>;
+  if (failed) {
+    return (
+      <span className={`safe-img-fallback${className ? ` ${className}` : ''}`} role="img" aria-label={alt}
+        style={{ width: '100%', maxWidth: '100%', aspectRatio: '16 / 10' }}>
+        <Icon name="image" size={28} />
+      </span>
+    );
+  }
   return (
     <img src={src} alt={alt} loading={eager ? 'eager' : 'lazy'}
       decoding="async" width={640} height={400}
-      className={`u-aspect-16-10 u-object-contain u-max-w-full u-h-auto${className ? ` ${className}` : ''}`}
+      className={`safe-img u-aspect-16-10 u-object-contain u-max-w-full u-h-auto${className ? ` ${className}` : ''}`}
+      style={{ width: '100%', maxWidth: '100%', height: 'auto', aspectRatio: '16 / 10', objectFit: 'contain' }}
       onError={() => setFailed(true)} />
   );
 }
@@ -179,6 +187,7 @@ export function Reveal({ children, delay = 0, className }: {
 }
 
 // --- Overlays: modal / bottom sheet / drawer --------------------------------
+let overlayLocks = 0;
 function useOverlay(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -198,10 +207,12 @@ function useOverlay(open: boolean, onClose: () => void) {
       }
     };
     document.addEventListener('keydown', onKey);
+    overlayLocks += 1;
     document.body.style.overflow = 'hidden';
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
+      overlayLocks = Math.max(0, overlayLocks - 1);
+      if (overlayLocks === 0) document.body.style.overflow = '';
       prev?.focus?.();
     };
   }, [open, onClose]);
@@ -215,8 +226,8 @@ export function Modal({ open, onClose, titleKey, children, wide }: {
   const ref = useOverlay(open, onClose);
   if (!open) return null;
   return (
-    <div className="dialog-backdrop" role="presentation" onClick={onClose}>
-      <div ref={ref} className={`dialog card modal${wide ? ' wide' : ''}`} role="dialog"
+    <div className="dialog-backdrop modal-backdrop sheet-backdrop" role="presentation" onClick={onClose}>
+      <div ref={ref} className={`dialog card modal modal-sheet${wide ? ' wide' : ''}`} role="dialog"
         aria-modal="true" aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>{t(titleKey)}</h2>
@@ -239,7 +250,7 @@ export function BottomSheet({ open, onClose, titleKey, children }: {
   if (!open) return null;
   return (
     <div className="dialog-backdrop sheet-backdrop" role="presentation" onClick={onClose}>
-      <div ref={ref} className="sheet card" role="dialog" aria-modal="true"
+      <div ref={ref} className="sheet card modal-sheet" role="dialog" aria-modal="true"
         aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
         <span className="sheet-grab" aria-hidden="true" />
         <div className="modal-head">
@@ -436,14 +447,14 @@ export function ConfirmDialog({ open, messageKey, onConfirm, onCancel, titleKey,
   if (!open) return null;
   return (
     <div className="dialog-backdrop sheet-backdrop" role="presentation" onClick={onCancel}>
-      <div ref={ref} className="dialog card sheet-dialog" role="alertdialog" aria-modal="true"
+      <div ref={ref} className="dialog card sheet-dialog modal-sheet confirm-dialog" role="alertdialog" aria-modal="true"
         aria-label={t(titleKey ?? messageKey)} onClick={(e) => e.stopPropagation()}>
         <span className={`icon-tile ${danger ? 'tone-danger' : 'tone-accent'} big`} aria-hidden="true">
           <Icon name={danger ? 'alert' : 'info'} size={26} />
         </span>
         {titleKey && <h2>{t(titleKey)}</h2>}
         <p>{t(messageKey)}</p>
-        <div className="exam-actions">
+        <div className="exam-actions modal-actions">
           <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} autoFocus>
             {t(confirmKey ?? 'common.confirm')}
           </Button>
@@ -485,18 +496,21 @@ export function Pagination({ page, pages, onPage }: {
 }
 
 export interface Column { labelKey: MessageKey; render: (row: Rec) => ReactNode }
-export function DataTable({ columns, rows, rowKey = 'id' }: {
-  columns: Column[]; rows: Rec[]; rowKey?: string;
+export function DataTable({ columns, rows, rowKey = 'id', ariaLabel }: {
+  columns: Column[]; rows: Rec[]; rowKey?: string; ariaLabel?: string;
 }) {
   const { t } = useApp();
   return (
-    <div className="table-wrap" tabIndex={0} role="region" aria-label={t('common.tableRegion')}>
-      <table className="table">
+    <div className="table-wrap data-table-wrap" tabIndex={0} role="region"
+      aria-label={ariaLabel ?? t('common.tableRegion')}>
+      <table className="table data-table">
         <thead><tr>{columns.map((c) => <th key={c.labelKey} scope="col">{t(c.labelKey)}</th>)}</tr></thead>
         <tbody>
           {rows.map((row, i) => (
             <tr key={str(row[rowKey]) || i}>
-              {columns.map((c) => <td key={c.labelKey}>{c.render(row)}</td>)}
+              {columns.map((c) => (
+                <td key={c.labelKey} data-label={t(c.labelKey)}>{c.render(row)}</td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -584,6 +598,13 @@ export function Tabs<T extends string>({ options, value, onChange, ariaLabel, id
   const autoId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const prefix = idPrefix ?? `tabs-${autoId}`;
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const prevValue = useRef(value);
+  useEffect(() => {
+    if (prevValue.current === value) return;
+    prevValue.current = value;
+    const i = options.findIndex((o) => o.value === value);
+    refs.current[i]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [value, options]);
   const onKey = (e: React.KeyboardEvent, i: number) => {
     const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
     if (!dir) return;
@@ -653,7 +674,11 @@ export function DropdownMenu({ triggerLabel, triggerIcon = 'more', items, ariaLa
         {triggerLabel && <Icon name="chevronDown" size={15} />}
       </button>
       {open && (
-        <div className="ds-menu" role="menu" aria-label={ariaLabel}>
+        <div className="ds-menu" role="menu" aria-label={ariaLabel}
+          style={{
+            maxWidth: 'min(320px, calc(100dvw - 32px))',
+            maxHeight: 'min(70dvh, 480px)', overflowY: 'auto',
+          }}>
           {items.map((item, i) => item === 'sep'
             ? <div key={i} className="ds-menu-sep" role="separator" />
             : (
@@ -685,7 +710,13 @@ export function Tooltip({ label, children }: { label: string; children: ReactNod
         ? cloneElement(children as ReactElement<Record<string, unknown>>,
           { 'aria-describedby': show ? id : undefined })
         : children}
-      {show && <span className="ds-tooltip" role="tooltip" id={id}>{label}</span>}
+      {show && (
+        <span className="ds-tooltip" role="tooltip" id={id}
+          style={{
+            width: 'max-content', maxWidth: 'calc(100dvw - 32px)',
+            whiteSpace: 'normal', textAlign: 'center',
+          }}>{label}</span>
+      )}
     </span>
   );
 }

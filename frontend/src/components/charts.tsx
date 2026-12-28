@@ -16,8 +16,12 @@ export function ProgressRing({ value, size = 128, stroke = 8, label, sublabel, a
     ? 'var(--warning)' : tone === 'danger' ? 'var(--danger)' : 'var(--accent)';
   return (
     <div className="ring" role="img" aria-label={ariaLabel}
-      style={{ width: size, height: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+      style={{
+        width: `min(${size}px, 40vw)`, maxWidth: '100%',
+        aspectRatio: '1 / 1', height: 'auto',
+      }}>
+      <svg width="100%" height="100%" viewBox={`0 0 ${size} ${size}`} aria-hidden="true"
+        style={{ display: 'block', maxWidth: '100%', height: 'auto' }}>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none"
           stroke="var(--surface-3)" strokeWidth={stroke} />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color}
@@ -48,9 +52,13 @@ export function LineChart({ points, ariaLabel, height = 160, format }: {
   const area = `${line} L${x(points.length - 1)},${H - 24} L${x(0)},${H - 24} Z`;
   const fmt = format ?? ((v: number) => `${Math.round(v)}%`);
   return (
-    <figure className="chart">
+    <figure className="chart" style={{ minWidth: 0, maxWidth: '100%' }}>
       <span className="visually-hidden">{ariaLabel}</span>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true"
+        style={{
+          width: '100%', maxWidth: '100%', display: 'block',
+          height: `clamp(96px, ${height}px, 42dvh)`,
+        }}>
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.10" />
@@ -70,9 +78,11 @@ export function LineChart({ points, ariaLabel, height = 160, format }: {
         ))}
       </svg>
       <figcaption className="chart-axis">
-        <span>{points[0].label}</span>
+        <span className="chart-axis-label" title={points[0].label}>{points[0].label}</span>
         <span className="chart-peak">{fmt(Math.max(...points.map((p) => p.value)))}</span>
-        <span>{points[points.length - 1].label}</span>
+        <span className="chart-axis-label" title={points[points.length - 1].label}>
+          {points[points.length - 1].label}
+        </span>
       </figcaption>
     </figure>
   );
@@ -88,7 +98,9 @@ export function BarChart({ rows, ariaLabel, format }: {
     <div className="bars" role="list" aria-label={ariaLabel}>
       {rows.map((row, i) => (
         <div className="bar-row" role="listitem" key={`${row.label}-${i}`}>
-          <span className="bar-label">{row.label}{row.hint ? ` · ${row.hint}` : ''}</span>
+          <span className="bar-label" title={row.hint ? `${row.label} · ${row.hint}` : row.label}>
+            {row.label}{row.hint ? ` · ${row.hint}` : ''}
+          </span>
           <span className="bar-track" aria-hidden="true">
             <span className={`bar-fill${row.value < 40 ? ' danger' : row.value < 65 ? ' warning' : ''}`}
               style={{ transform: `scaleX(${clamp(row.value) / 100})` }} />
@@ -110,9 +122,11 @@ export function Sparkline({ values, ariaLabel, width = 120, height = 36 }: {
   const y = (v: number) => height - 3 - ((v - min) / Math.max(1, max - min)) * (height - 6);
   const d = values.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
   return (
-    <svg className="sparkline" width={width} height={height} role="img" aria-label={ariaLabel}>
+    <svg className="sparkline" width={width} height={height} role="img" aria-label={ariaLabel}
+      viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none"
+      style={{ width: '100%', maxWidth: '100%', height, display: 'block' }}>
       <path d={d} fill="none" stroke="var(--accent)" strokeWidth="2"
-        strokeLinejoin="round" strokeLinecap="round" />
+        strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
       <circle cx={x(values.length - 1)} cy={y(values[values.length - 1])} r="3" fill="var(--accent)" />
     </svg>
   );

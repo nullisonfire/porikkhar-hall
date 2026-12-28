@@ -97,7 +97,7 @@ export function PersonCell({ rec, fallback }: { rec: unknown; fallback?: unknown
   const name = str(r.name) || str(fallback);
   if (!name && !r.email) return <span className="u-text-2">{'—'}</span>;
   return (
-    <span>
+    <span className="u-min-w-0 u-break-anywhere">
       <strong>{name}</strong>
       {r.email ? <Subline>{str(r.email)}</Subline> : null}
     </span>
@@ -130,12 +130,12 @@ export function NumCell({ value }: { value: unknown }) {
 // --- Design-system layout helpers (shared by every console section) -------
 /** Muted secondary line under a primary cell value (email, subject, …). */
 export function Subline({ children }: { children: ReactNode }) {
-  return <span className="u-text-2 u-small" style={{ display: 'block' }}>{children}</span>;
+  return <span className="u-text-2 u-small u-break-anywhere" style={{ display: 'block' }}>{children}</span>;
 }
 
 /** Pre-wrapped body text (email/contact/policy bodies, JSON meta). */
 export function PreWrap({ children }: { children: ReactNode }) {
-  return <span style={{ whiteSpace: 'pre-wrap' }}>{children}</span>;
+  return <span className="u-break-anywhere" style={{ whiteSpace: 'pre-wrap' }}>{children}</span>;
 }
 
 /** Hairline panel with an optional quiet title row + actions. */
@@ -379,7 +379,7 @@ export function DetailModal({ open, titleKey, rows, onClose }: {
         {rows.map(([labelKey, value], i) => (
           <div key={`${labelKey}-${i}`} className="ds-list-row">
             <span className="u-meta">{t(labelKey)}</span>
-            <span className="u-grow">{value ?? <span className="u-text-2">{'—'}</span>}</span>
+            <span className="u-grow u-break-anywhere">{value ?? <span className="u-text-2">{'—'}</span>}</span>
           </div>
         ))}
       </div>
@@ -639,7 +639,7 @@ export function TableSection({
             onChange={(e) => setQ(e.target.value)} />
         )}
         {filters.map((f) => (
-          <label key={f.param} className="u-stack-2">
+          <label key={f.param} className="field u-stack-2 u-min-w-0">
             <span className="u-meta">{t(f.labelKey)}</span>
             <select className="input" value={filterVals[f.param] ?? ''}
               onChange={(e) => { setFilterVals((cur) => ({ ...cur, [f.param]: e.target.value })); setPage(1); }}>
@@ -652,17 +652,17 @@ export function TableSection({
         ))}
         {dateRange && (
           <>
-            <label className="u-stack-2">
+            <label className="field u-stack-2 u-min-w-0">
               <span className="u-meta">{t('adm.from')}</span>
               <input className="input" type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
             </label>
-            <label className="u-stack-2">
+            <label className="field u-stack-2 u-min-w-0">
               <span className="u-meta">{t('adm.to')}</span>
               <input className="input" type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
             </label>
           </>
         )}
-        <label className="u-stack-2">
+        <label className="field u-stack-2 u-min-w-0">
           <span className="u-meta">{t('adm.perPage')}</span>
           <select className="input" value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
             {[10, 20, 50].map((n) => <option key={n} value={n}>{formatNumber(locale, n)}</option>)}
@@ -702,7 +702,7 @@ export function TableSection({
         : sortedItems.length === 0 ? <EmptyState icon={emptyIcon} />
         : (
           <>
-            <div className="table-wrap">
+            <div className="table-wrap" tabIndex={0} role="region" aria-label={t('common.tableRegion')}>
               <table className="table">
                 <thead>
                   <tr>
@@ -738,7 +738,7 @@ export function TableSection({
                     return (
                       <tr key={id}>
                         {selectable && bulk.length > 0 && (
-                          <td>
+                          <td data-label={t('adm.selectRow')}>
                             <input type="checkbox" checked={selected.has(id)}
                               aria-label={t('adm.selectRow')}
                               onChange={(e) => setSelected((cur) => {
@@ -749,14 +749,19 @@ export function TableSection({
                           </td>
                         )}
                         {columns.map((col) => (
-                          <td key={col.key} className={isNumericCol(col) ? 'ds-num' : undefined}>
+                          <td key={col.key} data-label={t(col.labelKey)}
+                            className={isNumericCol(col) ? 'ds-num' : undefined}>
                             {col.render ? col.render(row)
                               : col.key === 'status' || col.key === 'role' || col.key === 'mode'
                                 ? <StatusBadge value={row[col.key]} />
                                 : str(row[col.key]) || <span className="u-text-2">{'—'}</span>}
                           </td>
                         ))}
-                        {rowActions && <td><span className="row-actions">{rowActions(row, reload)}</span></td>}
+                        {rowActions && (
+                          <td data-label={t('common.actions')}>
+                            <span className="row-actions">{rowActions(row, reload)}</span>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}

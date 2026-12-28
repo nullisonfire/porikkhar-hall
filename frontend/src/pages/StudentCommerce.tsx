@@ -251,7 +251,7 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
         : accountList.length === 0
           ? <p className="muted">{t('orders.noPaymentAccounts')}</p>
           : (
-            <div className="grid cols-2" role="radiogroup" aria-label={t('orders.method')}>
+            <div className="grid cols-2 cols-2-wide" role="radiogroup" aria-label={t('orders.method')}>
               {accountList.map((a) => {
                 const selected = method === str(a.method);
                 return (
@@ -264,7 +264,7 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
                       </p>
                       <p className="u-mt-0">
                         <span className="u-meta">{t('orders.accountNumber')}</span>{' '}
-                        <strong className="mono num">{str(a.account_number)}</strong>
+                        <strong className="mono num u-break-anywhere">{str(a.account_number)}</strong>
                       </p>
                       {str(a.account_name) && (
                         <p className="u-mt-0 muted">
@@ -343,7 +343,9 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
       {receiptBusy && <p role="status" className="u-row"><span className="spinner" aria-hidden="true" />{t('stu.uploading')}</p>}
       {receipt && (
         <p className="u-row">
-          <Badge tone="success" icon="receipt">{receipt.name}</Badge>
+          <Badge tone="success" icon="receipt">
+            <span className="u-break-anywhere u-min-w-0">{receipt.name}</span>
+          </Badge>
           <Button variant="ghost" size="sm" onClick={() => setReceipt(null)}>
             {t('stu.removeFile')}
           </Button>
@@ -373,12 +375,12 @@ function OrderDetail({ code, onClose, onChanged }: {
     <section aria-label={t('orders.detail')} className="u-stack-4 u-mt-6">
       <ToastStack items={toasts} />
       <div className="u-row-between">
-        <h2 className="ds-section-title u-mt-0">{t('orders.detail')} — <span className="mono">{code}</span></h2>
+        <h2 className="ds-section-title u-mt-0">{t('orders.detail')} — <span className="mono u-break-anywhere">{code}</span></h2>
         <Button variant="secondary" size="sm" onClick={onClose}>{t('common.close')}</Button>
       </div>
       <ListState loading={detail.loading} error={detail.error} empty={!detail.data}
         onRetry={detail.reload} skeleton="cards">
-        <div className="grid cols-2">
+        <div className="grid cols-2 cols-2-wide">
           <section className="ds-panel">
             <div className="ds-panel-head">
               <h3 className="ds-panel-title u-mt-0">{t('orders.summary')}</h3>
@@ -442,7 +444,7 @@ function OrderDetail({ code, onClose, onChanged }: {
                           <span className="num u-ms-auto">{formatMoney(locale, p.amount)}</span>
                         </p>
                         <p className="muted u-mt-0 u-small">
-                          {t('admin.transactionId')}: <span className="mono">{str(p.transaction_id)}</span>
+                          {t('admin.transactionId')}: <span className="mono u-break-anywhere">{str(p.transaction_id)}</span>
                           {' · '}{formatDate(locale, p.created_at)}
                           {str(p.sender_number) && ` · ${str(p.sender_number)}`}
                           {str(p.bank_name) && ` · ${str(p.bank_name)}`}
@@ -521,7 +523,7 @@ export function MyOrdersPage() {
                     aria-current={isSelected ? 'true' : undefined}>
                     <div className="u-grow u-stack-2">
                       <p className="u-row u-mt-0">
-                        <Badge icon="receipt"><span className="mono">{code}</span></Badge>
+                        <Badge icon="receipt"><span className="mono u-break-anywhere">{code}</span></Badge>
                         <StatusBadge value={o.status} />
                         {isSelected && <Badge tone="accent" icon="check">{t('orders.detail')}</Badge>}
                       </p>
@@ -610,8 +612,8 @@ export function SubscriptionsPage() {
                 </div>
                 <div className="ds-list">
                   {orderList.map((o) => (
-                    <p key={str(o.public_code ?? o.id)} className="ds-list-row u-mt-0">
-                      <Badge icon="receipt"><span className="mono">{str(o.public_code ?? o.id)}</span></Badge>
+                    <p key={str(o.public_code ?? o.id)} className="ds-list-row u-row u-mt-0">
+                      <Badge icon="receipt"><span className="mono u-break-anywhere">{str(o.public_code ?? o.id)}</span></Badge>
                       <StatusBadge value={o.status} />
                       <span className="num">{formatMoney(locale, o.total_amount ?? o.amount)}</span>
                       <span className="muted">{formatDate(locale, o.created_at)}</span>

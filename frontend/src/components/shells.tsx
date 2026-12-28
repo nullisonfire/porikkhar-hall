@@ -30,7 +30,7 @@ export function Brand({ subKey, compact }: { subKey?: MessageKey; compact?: bool
       onClick={(e) => { e.preventDefault(); navigate('/'); }}>
       <span className="brand-tile" aria-hidden="true"><Icon name="graduation" size={17} /></span>
       {!compact && (
-        <span>
+        <span className="brand-text">
           <span className="brand-name">{t('app.name')}</span>
           {subKey && <span className="brand-sub">{t(subKey)}</span>}
         </span>
@@ -43,12 +43,12 @@ export function LangThemeToggles() {
   const { t, locale, setLocale, theme, toggleTheme } = useApp();
   return (
     <>
-      <button type="button" className="btn ghost small" aria-label={t('nav.language')}
+      <button type="button" className="btn ghost small lang-toggle" aria-label={t('nav.language')}
         onClick={() => setLocale(locale === 'bn' ? 'en' : 'bn')}>
         <Icon name="languages" size={16} />
-        <span aria-hidden="true">{locale === 'bn' ? 'EN' : 'বাংলা'}</span>
+        <span className="lang-toggle-label" aria-hidden="true">{locale === 'bn' ? 'EN' : 'বাংলা'}</span>
       </button>
-      <button type="button" className="icon-btn" aria-label={t('nav.theme')}
+      <button type="button" className="icon-btn theme-toggle" aria-label={t('nav.theme')}
         aria-pressed={theme === 'dark'} onClick={toggleTheme}>
         <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={20} />
       </button>
@@ -106,10 +106,10 @@ export function PublicHeader({ unread }: { unread: number }) {
               onClick={go(l.href)}>{t(l.labelKey)}</a>
           ))}
           {hasAdmin && (
-            <a href="/admin" onClick={go('/admin')}><Icon name="settings" size={17} />{t('nav.admin')}</a>
+            <a className="header-admin-link" href="/admin" onClick={go('/admin')}><Icon name="settings" size={17} />{t('nav.admin')}</a>
           )}
           {isRoot && (
-            <a href="/root" onClick={go('/root')}><Icon name="crown" size={17} />{t('nav.root')}</a>
+            <a className="header-admin-link header-root-link" href="/root" onClick={go('/root')}><Icon name="crown" size={17} />{t('nav.root')}</a>
           )}
         </nav>
         <div className="header-cta">
@@ -121,18 +121,21 @@ export function PublicHeader({ unread }: { unread: number }) {
                 <Icon name="bell" size={20} />
                 {unread > 0 && <span className="nav-badge" aria-hidden="true">{formatNumber(locale, unread)}</span>}
               </a>
-              <a className="btn small" href="/dashboard" onClick={go('/dashboard')}>
-                <Avatar name={me.user.name} size={22} />{t('nav.dashboard')}
+              <a className="btn small header-dashboard-btn" href="/dashboard" onClick={go('/dashboard')}>
+                <Avatar name={me.user.name} size={22} />
+                <span className="header-dashboard-label">{t('nav.dashboard')}</span>
               </a>
-              <button type="button" className="btn ghost small"
+              <button type="button" className="btn ghost small header-logout-btn"
+                aria-label={t('nav.logout')}
                 onClick={() => void logout(navigate, refreshMe)}>
-                <Icon name="logout" size={16} />{t('nav.logout')}
+                <Icon name="logout" size={16} />
+                <span className="header-logout-label">{t('nav.logout')}</span>
               </button>
             </>
           ) : (
             <>
-              <a className="btn ghost small" href="/login" onClick={go('/login')}>{t('nav.login')}</a>
-              <a className="btn small" href="/register" onClick={go('/register')}>{t('nav.register')}</a>
+              <a className="btn ghost small header-login-btn" href="/login" onClick={go('/login')}>{t('nav.login')}</a>
+              <a className="btn small header-register-btn" href="/register" onClick={go('/register')}>{t('nav.register')}</a>
             </>
           )}
         </div>
@@ -177,7 +180,7 @@ export function PublicFooter() {
     ] },
     { titleKey: 'nav.catalog', links: [
       { href: '/catalog', labelKey: 'catalog.title', icon: 'layers' },
-      { href: '/question-bank', labelKey: 'nav.qbank', icon: 'bookOpen' },
+      { href: '/question-bank', labelKey: 'nav.qbank', icon: 'database' },
       { href: '/announcements', labelKey: 'nav.announcements', icon: 'megaphone' },
     ] },
     { titleKey: 'footer.supportCol', links: [

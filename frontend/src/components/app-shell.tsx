@@ -23,7 +23,7 @@ export const STUDENT_NAV: NavGroup[] = [
     { href: '/scheduled', labelKey: 'nav.scheduled', icon: 'calendar' },
   ] },
   { titleKey: 'nav.group.practice', items: [
-    { href: '/question-bank', labelKey: 'nav.qbank', icon: 'bookOpen' },
+    { href: '/question-bank', labelKey: 'nav.qbank', icon: 'database' },
     { href: '/wrong-questions', labelKey: 'nav.wrong', icon: 'rotateCcw' },
     { href: '/favourites', labelKey: 'nav.favourites', icon: 'heart' },
     { href: '/history', labelKey: 'nav.history', icon: 'history' },
@@ -155,13 +155,13 @@ function SideNav({ groups, badges, onNavigate }: {
       && pathname.startsWith(`${href}/`));
   return (
     <nav className="side-nav" aria-label={t('nav.menu')}>
-      {groups.filter((g) => g.items.some(visible)).map((g) => (
-        <div key={g.titleKey} className="side-group">
+      {groups.filter((g) => g.items.some(visible)).map((g, gi) => (
+        <div key={`${g.titleKey}-${gi}`} className="side-group">
           <p className="side-group-title">{t(g.titleKey)}</p>
           {g.items.filter(visible).map((item) => {
             const badge = badges?.[item.href] ?? item.badge;
             return (
-              <a key={item.href} className="side-link" href={item.href}
+              <a key={item.href} className="side-link" href={item.href} title={t(item.labelKey)}
                 aria-current={active(item.href) ? 'page' : undefined}
                 aria-label={badge && badge > 0
                   ? `${t(item.labelKey)} (${formatNumber(locale, badge)})`
@@ -277,7 +277,7 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
   kind: ConsoleKind; titleKey: MessageKey; unread?: number;
   badges?: Record<string, number>; children: ReactNode;
 }) {
-  const { t, me, navigate, refreshMe } = useApp();
+  const { t, me, navigate, refreshMe, locale } = useApp();
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem('ph-sidebar-collapsed') === '1'; } catch { return false; }
@@ -297,34 +297,40 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
     try { localStorage.setItem('ph-sidebar-collapsed', c ? '0' : '1'); } catch { /* ignore */ }
     return !c;
   });
-  const sidebarBody = (onNavigate?: () => void) => (
+  // variant: the mobile drawer must ignore the persisted collapsed rail
+  // (labels/avatar/meta always shown there); only the desktop sidebar rails.
+  const sidebarBody = (variant: 'sidebar' | 'drawer', onNavigate?: () => void) => {
+    const rail = variant === 'sidebar' && collapsed;
+    return (
     <>
       <div className="sidebar-head">
-        <Brand subKey={subKey} />
-        {kind === 'root' && <span className="root-dot" aria-hidden="true" />}
+        <Brand subKey={subKey} compact={rail} />
+        {kind === 'root' && !rail && <span className="root-dot" aria-hidden="true" />}
       </div>
       <SideNav groups={groups} badges={{ '/notifications': unread ?? 0, ...adminBadges, ...badges }} onNavigate={onNavigate} />
       <div className="side-foot">
         {crossLinks.map((l) => (
-          <a key={l.href} className="side-link" href={l.href} aria-label={t(l.labelKey)}
+          <a key={l.href} className="side-link" href={l.href} aria-label={t(l.labelKey)} title={t(l.labelKey)}
             onClick={(e) => { e.preventDefault(); onNavigate?.(); navigate(l.href); }}>
             <Icon name={l.icon} size={19} /><span className="side-label">{t(l.labelKey)}</span>
           </a>
         ))}
-        {kind === 'student' && plan && (
+        {kind === 'student' && plan && !rail && (
           <a className="plan-chip" href={plan.href}
             onClick={(e) => { e.preventDefault(); onNavigate?.(); navigate(plan.href); }}>
             <Icon name="zap" size={16} /><span>{plan.label}</span>
           </a>
         )}
         {me && (
-          <div className="side-user">
-            <Avatar name={me.user.name} />
-            <div className="side-user-meta">
-              <strong>{me.user.name}</strong><span>{me.user.email}</span>
-            </div>
-            <button type="button" aria-label={t('nav.logout')}
-              className="icon-btn u-ms-auto"
+          <div className={`side-user${rail ? ' side-user-collapsed' : ''}`}>
+            {!rail && <Avatar name={me.user.name} />}
+            {!rail && (
+              <div className="side-user-meta">
+                <strong>{me.user.name}</strong><span>{me.user.email}</span>
+              </div>
+            )}
+            <button type="button" aria-label={t('nav.logout')} title={t('nav.logout')}
+              className={`icon-btn side-logout${rail ? '' : ' u-ms-auto'}`}
               onClick={() => void logout(navigate, refreshMe)}>
               <Icon name="logout" size={19} />
             </button>
@@ -332,24 +338,31 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
         )}
       </div>
     </>
-  );
+    );
+  };
+  // Student: 4 items + More = 5 (grid is repeat(5,1fr)); wrong-questions
+  // stays in the drawer. Admin/root: work queues first, then nav order.
+  const permitted = groups.flatMap((g) => g.items)
+    .filter((item) => (!item.rootOnly || me?.user.role === 'root')
+      && (!item.permissions?.length
+        || can(me?.permissions, me?.user.role, ...item.permissions)));
+  const queueItems = [`/${kind}`, `/${kind}/orders`, `/${kind}/payments`, `/${kind}/support`]
+    .flatMap((href) => {
+      const found = permitted.find((item) => item.href === href);
+      return found ? [found] : [];
+    });
   const bottomItems: NavItem[] = kind === 'student'
     ? [
       { href: '/dashboard', labelKey: 'nav.home', icon: 'home' },
       { href: '/catalog', labelKey: 'nav.classes', icon: 'bookOpen' },
       { href: '/exam/setup', labelKey: 'nav.exam', icon: 'target' },
-      { href: '/question-bank', labelKey: 'nav.qbank', icon: 'bookOpen' },
-    { href: '/wrong-questions', labelKey: 'nav.wrong', icon: 'rotateCcw' },
+      { href: '/question-bank', labelKey: 'nav.qbank', icon: 'database' },
     ]
-    : groups.flatMap((g) => g.items)
-      .filter((item) => (!item.rootOnly || me?.user.role === 'root')
-        && (!item.permissions?.length
-          || can(me?.permissions, me?.user.role, ...item.permissions)))
-      .slice(0, 4);
+    : [...queueItems, ...permitted.filter((item) => !queueItems.includes(item))].slice(0, 4);
   return (
     <div className={`shell${kind !== 'student' ? ' console' : ''}${collapsed ? ' collapsed' : ''}`}
       data-console={kind}>
-      <aside className="sidebar">{sidebarBody()}</aside>
+      <aside className="sidebar">{sidebarBody('sidebar')}</aside>
       <div className="shell-main">
         <div className="topbar">
           <button type="button" className="icon-btn shell-menu-btn" aria-label={t('nav.openMenu')}
@@ -378,21 +391,32 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
         </main>
       </div>
       <nav className="bottom-nav" aria-label={t('nav.menu')}>
-        {bottomItems.map((item) => (
-          <a key={item.href} href={item.href}
-            aria-current={pathname === item.href ? 'page' : undefined}
-            onClick={(e) => { e.preventDefault(); navigate(item.href); }}>
-            <Icon name={item.icon} size={22} /><span>{t(item.labelKey)}</span>
-          </a>
-        ))}
-        <button type="button" aria-label={t('nav.more')} onClick={() => setDrawer(true)}>
-          <Icon name="menu" size={22} /><span>{t('nav.more')}</span>
+        {bottomItems.map((item) => {
+          const badge = badges?.[item.href] ?? adminBadges[item.href] ?? item.badge;
+          return (
+            <a key={item.href} href={item.href} title={t(item.labelKey)}
+              aria-label={badge && badge > 0
+                ? `${t(item.labelKey)} (${formatNumber(locale, badge)})`
+                : t(item.labelKey)}
+              aria-current={pathname === item.href ? 'page' : undefined}
+              onClick={(e) => { e.preventDefault(); navigate(item.href); }}>
+              <Icon name={item.icon} size={22} />
+              <span className="bottom-nav-label">{t(item.labelKey)}</span>
+              {!!badge && badge > 0 && (
+                <span className="nav-badge" aria-hidden="true">{formatNumber(locale, badge)}</span>
+              )}
+            </a>
+          );
+        })}
+        <button type="button" aria-label={t('nav.more')} aria-haspopup="dialog"
+          aria-expanded={drawer} onClick={() => setDrawer(true)}>
+          <Icon name="menu" size={22} /><span className="bottom-nav-label">{t('nav.more')}</span>
         </button>
       </nav>
       <SlideDrawer open={drawer} onClose={() => setDrawer(false)} labelKey="nav.menu"
-        className={kind !== 'student' ? 'console' : undefined}>
-        <div className="drawer-inner">
-          {sidebarBody(() => setDrawer(false))}
+        className={`${kind !== 'student' ? 'console ' : ''}drawer-full`}>
+        <div className="drawer-inner drawer-full">
+          {sidebarBody('drawer', () => setDrawer(false))}
         </div>
       </SlideDrawer>
     </div>

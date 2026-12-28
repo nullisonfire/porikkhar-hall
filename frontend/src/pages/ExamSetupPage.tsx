@@ -178,7 +178,7 @@ export function ExamSetupPage() {
           <div className="ds-panel-head">
             <h2 className="ds-panel-title">{t('setup.instructionsTitle')}</h2>
           </div>
-          <div className="grid cols-3">
+          <div className="grid cols-3 setup-instructions">
             {(['setup.instructionTimer', 'setup.instructionAutosave',
               'setup.instructionReview'] as const).map((key, i) => (
               <p key={key} className="u-stack-2">
@@ -191,7 +191,7 @@ export function ExamSetupPage() {
           </div>
         </section>
         <form onSubmit={onSubmit}>
-          <div className="grid cols-2">
+          <div className="grid cols-2 setup-grid">
             <section className="ds-panel">
               <div className="ds-panel-head">
                 <h2 className="ds-panel-title">{t('setup.scopeTitle')}</h2>
@@ -264,7 +264,7 @@ export function ExamSetupPage() {
                 <div className="ds-panel-head">
                   <h2 className="ds-panel-title">{t('setup.mode')}</h2>
                 </div>
-                <div className="grid cols-2" role="radiogroup" aria-label={t('setup.mode')}>
+                <div className="grid cols-2 setup-mode-grid" role="radiogroup" aria-label={t('setup.mode')}>
                   {([
                     ['practice', 'setup.mode.practice', 'setup.modePracticeBody', 'bookOpen', practiceOff],
                     ['exam', 'setup.mode.exam', 'setup.modeExamBody', 'clipboard', examOff],
@@ -315,6 +315,7 @@ export function ExamSetupPage() {
                       {eligible ? ` (${fmt(locale, eligible)})` : ''}
                     </Button>
                     <input type="number" min={1} max={200} value={count} required
+                      inputMode="numeric" className="setup-number-input"
                       aria-label={t('setup.count')} style={{ width: 110 }}
                       onChange={(e) => {
                         const n = num(e.target.value);
@@ -335,20 +336,23 @@ export function ExamSetupPage() {
                       </Button>
                     ))}
                     <input type="number" min={1} max={600} value={duration} required
+                      inputMode="numeric" className="setup-number-input"
                       aria-label={t('setup.duration')} style={{ width: 110 }}
                       onChange={(e) => { setDuration(num(e.target.value)); setDurationTouched(true); }} />
                   </div>
                 </Field>
                 {!durationTouched && <p className="u-small u-text-2">{t('setup.durationAuto')}</p>}
                 <Field labelKey="setup.difficulty">
-                  <SegmentedControl ariaLabel={t('setup.difficulty')} value={difficulty}
-                    onChange={setDifficulty}
-                    options={[
-                      { value: 'any', label: t('setup.difficulty.any') },
-                      { value: 'easy', label: t('setup.difficulty.easy') },
-                      { value: 'medium', label: t('setup.difficulty.medium') },
-                      { value: 'hard', label: t('setup.difficulty.hard') },
-                    ]} />
+                  <div className="setup-difficulty">
+                    <SegmentedControl ariaLabel={t('setup.difficulty')} value={difficulty}
+                      onChange={setDifficulty}
+                      options={[
+                        { value: 'any', label: t('setup.difficulty.any') },
+                        { value: 'easy', label: t('setup.difficulty.easy') },
+                        { value: 'medium', label: t('setup.difficulty.medium') },
+                        { value: 'hard', label: t('setup.difficulty.hard') },
+                      ]} />
+                  </div>
                 </Field>
               </section>
               <section className="ds-panel">
@@ -426,7 +430,7 @@ export function ExamSetupPage() {
             : scheduledExams.length === 0
               ? <p className="u-text-2">{t('setup.scheduledEmpty')}</p>
               : (
-                <div className="grid cols-2">
+                <div className="grid cols-2 setup-scheduled-grid">
                   {scheduledExams.slice(0, 4).map((exam) => (
                     <article className="ds-panel u-stack-3" key={str(exam.id)}>
                       <h3 className="ds-panel-title">{localized(exam, 'title', locale)}</h3>

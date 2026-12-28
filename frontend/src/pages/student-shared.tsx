@@ -144,24 +144,24 @@ export function LeaderboardTable({ rows }: { rows: Rec[] }) {
   const { t, locale } = useApp();
   if (!rows.length) return <p className="muted u-small">{t('leaderboard.empty')}</p>;
   return (
-    <div className="table-wrap">
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={t('common.tableRegion')}>
       <table className="table">
         <thead><tr>
           <th scope="col">{t('leaderboard.rank')}</th>
           <th scope="col">{t('leaderboard.student')}</th>
           <th scope="col" className="ds-num">{t('leaderboard.score')}</th>
-          <th scope="col" className="ds-num">{t('leaderboard.time')}</th>
+          <th scope="col" className="ds-num col-time">{t('leaderboard.time')}</th>
         </tr></thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={`${str(r.rank)}-${i}`}
               style={r.is_me ? { background: 'var(--accent-soft)' } : undefined}>
-              <td>{num(r.rank) <= 3 && num(r.rank) > 0
+              <td data-label={t('leaderboard.rank')}>{num(r.rank) <= 3 && num(r.rank) > 0
                 ? <Icon name="trophy" size={17} /> : null} {fmt(locale, num(r.rank) || i + 1)}</td>
-              <td>
-                <span className="u-row">
+              <td data-label={t('leaderboard.student')} className="u-min-w-0">
+                <span className="u-row u-min-w-0">
                   <Avatar name={str(r.display_name ?? r.name)} size={28} />
-                  {str(r.display_name ?? r.name)}
+                  <span className="cell-ellipsis u-min-w-0">{str(r.display_name ?? r.name)}</span>
                   {r.is_me ? <Badge tone="accent">{t('leaderboard.you')}</Badge> : null}
                 </span>
                 <span className="u-meta">
@@ -171,8 +171,8 @@ export function LeaderboardTable({ rows }: { rows: Rec[] }) {
                   })}
                 </span>
               </td>
-              <td className="ds-num">{fmt(locale, num(r.score), 1)}{num(r.max_score) ? ` / ${fmt(locale, num(r.max_score), 1)}` : ''}</td>
-              <td className="ds-num">{r.time_seconds !== undefined || r.duration_seconds !== undefined
+              <td data-label={t('leaderboard.score')} className="ds-num">{fmt(locale, num(r.score), 1)}{num(r.max_score) ? ` / ${fmt(locale, num(r.max_score), 1)}` : ''}</td>
+              <td data-label={t('leaderboard.time')} className="ds-num col-time">{r.time_seconds !== undefined || r.duration_seconds !== undefined
                 ? t('leaderboard.seconds', { count: fmt(locale, num(r.time_seconds ?? r.duration_seconds)) })
                 : '—'}</td>
             </tr>
@@ -287,7 +287,9 @@ export function QuestionCard({ q, reveal, footer }: {
             {t('exam.negativeMarks', { count: fmt(locale, num(q.negative_marks), 2) })}
           </Badge>
         )}
-        {str(q.source) && <Badge>{t('exam.source', { source: str(q.source) })}</Badge>}
+        {str(q.source) && (
+          <Badge><span className="u-break-anywhere">{t('exam.source', { source: str(q.source) })}</span></Badge>
+        )}
       </p>
       <p className="question-text">
         <MathText text={localized(q, 'body', locale)} />
@@ -339,7 +341,7 @@ export function PolicyPrompt() {
         <Icon name="shieldAlert" size={20} />{t('policy.promptTitle')}
       </h2>
       <p className="muted u-small u-mt-2">{t('policy.promptBody')}</p>
-      <ul>
+      <ul className="u-stack-2 u-mt-2">
         {due.map((r) => (
           <li key={str(r.kind)}>
             {localized(r, 'title', locale) || str(r.kind)}{' '}

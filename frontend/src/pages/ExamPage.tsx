@@ -410,7 +410,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
   );
 
   return (
-    <div className={`page exam-shell${focusMode ? ' focus-mode' : ''}${fontStep === 2 ? ' large-text' : ''}`}
+    <div className={`page exam-shell${focusMode ? ' focus-mode' : ''}${fontStep === 2 ? ' large-text' : fontStep === 0 ? ' small-text' : ''}`}
       style={{ fontSize: `${fontScale}rem` }}>
       <header className="page-head exam-hideable">
         <div>
@@ -437,12 +437,14 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
       <div className="exam-top">
         <ExamTimer deadlineAt={attempt.deadlineAt} offsetRef={offsetRef}
           onExpire={() => void submit()} />
-        <Badge tone={isPractice ? 'info' : 'accent'}>
-          {t(isPractice ? 'exam.modePractice'
-            : attempt.mode === 'scheduled' ? 'exam.modeScheduled'
-            : attempt.mode === 'model_test' ? 'exam.modeModel' : 'exam.modeExam')}
-        </Badge>
-        <div className="u-grow">
+        <span className="exam-mode-badge">
+          <Badge tone={isPractice ? 'info' : 'accent'}>
+            {t(isPractice ? 'exam.modePractice'
+              : attempt.mode === 'scheduled' ? 'exam.modeScheduled'
+              : attempt.mode === 'model_test' ? 'exam.modeModel' : 'exam.modeExam')}
+          </Badge>
+        </span>
+        <div className="u-grow exam-progress">
           <ProgressBar value={attempt.questions.length
             ? (answeredCount / attempt.questions.length) * 100 : 0}
             ariaLabel={t('exam.progress', {
@@ -450,27 +452,30 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
               total: fmt(locale, attempt.questions.length),
             })} />
         </div>
-        <span className="save-status" role="status">
-          <Icon name={saveState === 'saved' ? 'checkCircle' : 'refresh'} size={15} /> {saveLabel}
+        <span className="save-status" role="status" title={saveLabel}>
+          <Icon name={saveState === 'saved' ? 'checkCircle' : 'refresh'} size={15} />
+          <span className="save-status-text">{saveLabel}</span>
         </span>
-        <button type="button" className="icon-btn" aria-pressed={focusMode}
-          aria-label={focusMode ? t('exam.focusOff') : t('exam.focusOn')}
-          title={t('exam.focus')} onClick={() => setFocusMode((v) => !v)}>
-          <Icon name="focus" size={20} />
-        </button>
-        <button type="button" className="icon-btn" aria-label={t('exam.fontSize')}
-          title={t('exam.fontSize')}
-          onClick={() => setFontStep((s) => (s + 1) % 3)}>
-          <Icon name="type" size={20} />
-        </button>
-        <button type="button" className="icon-btn" aria-label={t('exam.paletteOpen')}
-          title={t('exam.palette')} onClick={() => setPaletteOpen(true)}>
-          <Icon name="grid" size={20} />
-        </button>
-        <button type="button" className="icon-btn" aria-label={t('common.back')}
-          title={t('common.back')} onClick={() => setLeaveOpen(true)}>
-          <Icon name="logout" size={20} />
-        </button>
+        <div className="exam-top-icons u-row">
+          <button type="button" className="icon-btn" aria-pressed={focusMode}
+            aria-label={focusMode ? t('exam.focusOff') : t('exam.focusOn')}
+            title={t('exam.focus')} onClick={() => setFocusMode((v) => !v)}>
+            <Icon name="focus" size={20} />
+          </button>
+          <button type="button" className="icon-btn" aria-label={t('exam.fontSize')}
+            title={t('exam.fontSize')}
+            onClick={() => setFontStep((s) => (s + 1) % 3)}>
+            <Icon name="type" size={20} />
+          </button>
+          <button type="button" className="icon-btn" aria-label={t('exam.paletteOpen')}
+            title={t('exam.palette')} onClick={() => setPaletteOpen(true)}>
+            <Icon name="grid" size={20} />
+          </button>
+          <button type="button" className="icon-btn" aria-label={t('common.back')}
+            title={t('common.back')} onClick={() => setLeaveOpen(true)}>
+            <Icon name="logout" size={20} />
+          </button>
+        </div>
       </div>
 
       <section className="ds-panel u-mt-4">
@@ -496,7 +501,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
         <fieldset className="options">
           <legend className="question-text" id="exam-question-legend"><MathText text={question.text} /></legend>
           {question.imageUrl && (
-            <button type="button" className="btn ghost"
+            <button type="button" className="btn ghost question-image-btn"
               aria-label={t('exam.imageAlt')} onClick={() => setImageZoom(question.imageUrl)}>
               <SafeImage src={question.imageUrl} alt={t('exam.imageAlt')} />
             </button>
@@ -589,7 +594,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
             </div>
           )
         )}
-        <div className="exam-actions">
+        <div className="exam-actions exam-actions-main sticky-mobile">
           <Button variant="secondary" icon="chevronLeft" disabled={index === 0}
             onClick={() => go(index - 1)}>{t('common.previous')}</Button>
           <Button variant={flagged.has(question.id) ? 'primary' : 'secondary'} icon="flag"
@@ -617,7 +622,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
             </Button>
           )}
         </div>
-        <div className="exam-actions exam-hideable">
+        <div className="exam-actions exam-actions-secondary exam-hideable">
           <Button variant="ghost" size="sm" icon="grid" onClick={() => setPaletteOpen(true)}>
             {t('exam.palette')}
           </Button>
@@ -630,11 +635,11 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
               {t('exam.abandon')}
             </Button>
           )}
-          <span className="u-meta" title={t('exam.shortcutsTitle')}>{t('exam.shortcutsBody')}</span>
+          <span className="u-meta exam-shortcuts" title={t('exam.shortcutsTitle')}>{t('exam.shortcutsBody')}</span>
         </div>
       </section>
 
-      <section className="ds-panel exam-hideable u-mt-4" aria-label={t('exam.palette')}>
+      <section className="ds-panel exam-hideable exam-palette-inline u-mt-4" aria-label={t('exam.palette')}>
         <div className="ds-panel-head">
           <h2 className="ds-panel-title">{t('exam.palette')}</h2>
         </div>
@@ -644,7 +649,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
       <BottomSheet open={paletteOpen} onClose={() => setPaletteOpen(false)}
         titleKey="exam.palette">
         {palette}
-        <div className="exam-actions">
+        <div className="exam-actions palette-sheet-foot">
           <Button icon="check" loading={submitting}
             onClick={() => { setPaletteOpen(false); setSubmitOpen(true); }}>
             {t('common.submit')}

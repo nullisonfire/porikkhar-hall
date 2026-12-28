@@ -214,7 +214,7 @@ function EmailVerifyBanner({ email, push }: {
         <Icon name="mail" size={18} />{t('profile.verifyBannerTitle')}
         <Badge tone="warning">{t('security.emailUnverified')}</Badge>
       </h2>
-      <p className="muted u-small u-mt-2 u-mb-4">{t('profile.verifyBannerBody', { email })}</p>
+      <p className="muted u-small u-mt-2 u-mb-4 u-break-anywhere">{t('profile.verifyBannerBody', { email })}</p>
       {sent
         ? <p role="status"><Badge tone="success" icon="checkCircle">{t('profile.verifyResent')}</Badge></p>
         : (
@@ -274,7 +274,7 @@ export function ProfilePage() {
         {!user.email_verified_at && (
           <EmailVerifyBanner email={str(user.email)} push={push} />
         )}
-        <div className="grid cols-2 stagger">
+        <div className="grid cols-2 cols-2-wide stagger">
           <form className="ds-panel" onSubmit={async (e: FormEvent) => {
             e.preventDefault(); setSaving(true);
             try {
@@ -288,11 +288,11 @@ export function ProfilePage() {
             <div className="u-row u-mb-4">
               {avatarPreview
                 ? <img src={avatarPreview} alt={t('profile.avatar')} width={64} height={64}
-                    className="avatar" />
+                    className="avatar u-object-cover" />
                 : <Avatar name={str(user.name)} size={64} />}
-              <div>
+              <div className="u-grow u-break-anywhere">
                 <p className="ds-panel-title">{str(user.name)}</p>
-                <p className="muted u-small">{str(user.email)}</p>
+                <p className="muted u-small u-break-anywhere">{str(user.email)}</p>
                 <p className="u-row u-mt-2">
                   <StatusBadge value={user.role} />
                   <StatusBadge value={user.status ?? 'active'} />
@@ -501,7 +501,7 @@ export function SecurityPage() {
                         <strong>{deviceLabel(str(s.user_agent)) || t('security.deviceUnknown')}</strong>
                         {s.is_current ? <Badge tone="success">{t('profile.thisDevice')}</Badge> : null}
                       </p>
-                      <p className="u-meta u-mt-2">
+                      <p className="u-meta u-mt-2 u-break-anywhere">
                         {t('security.ip')}: {str(s.ip_address ?? s.ip)}
                         {' · '}{t('security.lastActive', {
                           date: formatDate(locale, s.last_activity ?? s.last_active_at),
@@ -522,7 +522,7 @@ export function SecurityPage() {
               </div>
             </ListState>
           </section>
-          <div className="grid cols-2">
+          <div className="grid cols-2 cols-2-wide">
             <form className="ds-panel" onSubmit={async (e: FormEvent) => {
               e.preventDefault();
               if (next !== confirm) { push(t('error.validation'), 'danger'); return; }
@@ -600,7 +600,7 @@ export function SecurityPage() {
             </form>
           </div>
           {!overview.failed && (
-            <div className="grid cols-2">
+            <div className="grid cols-2 cols-2-wide">
               <section className="ds-panel">
                 <h2 className="ds-panel-title u-mb-4">{t('security.incidents')}</h2>
                 {incidents.length === 0
@@ -610,12 +610,12 @@ export function SecurityPage() {
                       <div className="row-main u-stack-2">
                       <p className="u-row">
                         <Badge tone={str(ev.severity) === 'critical' ? 'danger' : 'warning'}>
-                          {str(ev.type ?? ev.event_type)}
+                          <span className="u-break-anywhere">{str(ev.type ?? ev.event_type)}</span>
                         </Badge>
                         <span className="u-meta">{formatDate(locale, ev.created_at)}</span>
                       </p>
                       {!!ev.ip_address && (
-                        <p className="u-meta mono">
+                        <p className="u-meta mono u-break-anywhere">
                           {t('security.ip')}: {str(ev.ip_address)}
                         </p>
                       )}
@@ -640,7 +640,7 @@ export function SecurityPage() {
                     <p key={str(a.id)} className="ds-list-row u-row u-small">
                       <Icon name={a.success ? 'checkCircle' : 'ban'} size={17} />
                       <span>{a.success ? t('security.loginOk') : t('security.loginFail')}</span>
-                      <span className="u-meta mono">{str(a.ip_address)}</span>
+                      <span className="u-meta mono u-break-anywhere">{str(a.ip_address)}</span>
                       <span className="u-meta">{deviceLabel(str(a.user_agent))}</span>
                       <span className="u-meta u-ms-auto">{formatDate(locale, a.created_at)}</span>
                     </p>

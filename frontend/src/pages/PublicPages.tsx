@@ -107,7 +107,7 @@ function ProductPanel() {
               <button key={key} type="button" role="radio" className="mock-option"
                 aria-checked={picked === i} onClick={() => setPicked(i)}>
                 <span className="key" aria-hidden="true">{keys[i]}</span>
-                <span>{t(key)}</span>
+                <span className="u-grow">{t(key)}</span>
                 {picked === i && <Icon name="check" size={17} className="mock-check" />}
               </button>
             ))}
@@ -467,7 +467,7 @@ export function CatalogPage() {
               {chapters.map((ch, i) => (
                 <div className="chapter-row" key={ch.id}>
                   <span className="icon-tile" aria-hidden="true"><strong>{fmt(i + 1)}</strong></span>
-                  <div className="row-main">
+                  <div className="row-main u-break-anywhere">
                     <strong>{name(ch, locale)}</strong>
                     {typeof ch.question_count === 'number' && (
                       <span>{t('catalog.questionsCount', { count: fmt(ch.question_count) })}</span>
@@ -598,7 +598,7 @@ export function CatalogPage() {
         </div>
       </header>
       <div className="catalog-tools">
-        <div className="search-box">
+        <div className="search-box u-min-w-0">
           <Icon name="search" size={19} />
           <input className="input" type="search" value={query}
             aria-label={t('common.search')} placeholder={t('catalog.searchPlaceholder')}
