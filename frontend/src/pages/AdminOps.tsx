@@ -12,11 +12,12 @@ import { formatNumber } from '../i18n/messages';
 import { BarChart, LineChart } from '../components/charts';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, EmptyState, Field, Modal, SegmentedControl, Skeleton, StatCard, StatusBadge, Switch,
+  Badge, Button, EmptyState, Field, Modal, SearchInput, SegmentedControl, Skeleton, StatusBadge, Switch, TabPanel, Tabs,
 } from '../components/ui';
 import {
-  BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, TableSection,
-  Unavailable, isUnavailable, prettyJson, statusOptions, useAction, useConsole, useCrud,
+  BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, Panel, PersonCell, PreWrap,
+  StatPanel, Subline, TableSection, Unavailable, isUnavailable, prettyJson, statusOptions,
+  useAction, useConsole, useCrud,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -34,42 +35,41 @@ function SecurityOverview() {
   useEffect(load, []);
   if (error) return <Unavailable error={error} onRetry={load} />;
   if (!data) return <Skeleton rows={3} variant="cards" />;
-  const cards: { icon: 'shieldAlert' | 'activity' | 'ban' | 'lock' | 'users'; labelKey: MessageKey; value: unknown; tone?: 'danger' | 'warning' | 'accent' }[] = [
-    { icon: 'shieldAlert', labelKey: 'adm.sec2.failures7d', value: data.login_failures_7d, tone: 'danger' },
-    { icon: 'activity', labelKey: 'adm.sec2.events7d', value: data.security_events_7d },
-    { icon: 'shieldAlert', labelKey: 'adm.sec2.critical7d', value: data.critical_events_7d, tone: 'danger' },
-    { icon: 'ban', labelKey: 'adm.sec2.ipActive', value: data.ip_restrictions_active, tone: 'warning' },
-    { icon: 'lock', labelKey: 'adm.sec2.hijackOpen', value: data.hijack_reports_open, tone: 'warning' },
-    { icon: 'users', labelKey: 'adm.sec2.activeSessions', value: data.active_sessions },
-    { icon: 'ban', labelKey: 'adm.sec2.restrictedUsers', value: data.restricted_users },
-    { icon: 'activity', labelKey: 'adm.sec2.loginAttempts', value: data.login_attempts_7d },
+  const stats: { labelKey: MessageKey; value: unknown; alert?: boolean }[] = [
+    { labelKey: 'adm.sec2.failures7d', value: data.login_failures_7d, alert: true },
+    { labelKey: 'adm.sec2.events7d', value: data.security_events_7d },
+    { labelKey: 'adm.sec2.critical7d', value: data.critical_events_7d, alert: true },
+    { labelKey: 'adm.sec2.ipActive', value: data.ip_restrictions_active },
+    { labelKey: 'adm.sec2.hijackOpen', value: data.hijack_reports_open, alert: true },
+    { labelKey: 'adm.sec2.activeSessions', value: data.active_sessions },
+    { labelKey: 'adm.sec2.restrictedUsers', value: data.restricted_users },
+    { labelKey: 'adm.sec2.loginAttempts', value: data.login_attempts_7d },
   ];
   const recent = Array.isArray(data.recent_events) ? data.recent_events as Rec[] : [];
   return (
     <div>
-      <div className="grid cols-4">
-        {cards.map((c) => (
-          <StatCard key={c.labelKey} icon={c.icon} labelKey={c.labelKey} tone={c.tone}
-            value={<NumCell value={c.value} />} />
-        ))}
-      </div>
+      <StatPanel items={stats.map((c) => ({
+        labelKey: c.labelKey,
+        value: <NumCell value={c.value} />,
+        hint: c.alert && Number(c.value) > 0
+          ? <Badge tone="danger">{t('adm.pending', { count: Number(c.value) })}</Badge>
+          : undefined,
+      }))} />
       {recent.length > 0 && (
-        <section className="card" style={{ marginTop: 16 }}>
-          <h3 style={{ marginTop: 0 }}>{t('adm.sec2.events')}</h3>
-          <div className="row-list">
+        <Panel titleKey="adm.sec2.events" className="u-mt-4">
+          <div className="ds-list">
             {recent.map((e) => (
-              <div key={str(e.id)} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div key={str(e.id)} className="ds-list-row">
                 <Badge tone={e.severity === 'critical' ? 'danger' : e.severity === 'warning' ? 'warning' : 'neutral'}>
                   {str(e.severity)}
                 </Badge>
-                <span className="mono">{str(e.type)}</span>
-                <span className="muted">{str(e.ip_address)}</span>
-                <span style={{ flex: 1 }} />
+                <span className="mono u-grow">{str(e.type)}</span>
+                <span className="u-text-2 u-small">{str(e.ip_address)}</span>
                 <DateCell value={e.created_at} />
               </div>
             ))}
           </div>
-        </section>
+        </Panel>
       )}
     </div>
   );
@@ -181,7 +181,7 @@ function HijackReports() {
         rows={detail ? [
           ['adm.sec2.reporter', <PersonCell rec={detail.reporter} fallback={detail.email} />],
           ['adm.sec2.reportedUser', <PersonCell rec={detail.reported_user} fallback={detail.reported_user_id} />],
-          ['adm.description', <span style={{ whiteSpace: 'pre-wrap' }}>{str(detail.description)}</span>],
+          ['adm.description', <PreWrap>{str(detail.description)}</PreWrap>],
           ['adm.ip', str(detail.ip_address)],
           ['common.status', <StatusBadge value={detail.status} />],
           ['adm.note', str(detail.resolution_note)],
@@ -211,9 +211,9 @@ function SecuritySessions() {
   return (
     <div>
       {isRoot && (
-        <div className="alert warn" role="alert" style={{ alignItems: 'center' }}>
+        <div className="alert warn u-row" role="alert">
           <Icon name="alert" size={18} />
-          <span style={{ flex: 1 }}>{t('adm.sec2.revokeAllHint')}</span>
+          <span className="u-grow">{t('adm.sec2.revokeAllHint')}</span>
           <Button variant="danger" size="sm" icon="logout" onClick={() => void revokeAll()}>
             {t('adm.sec2.revokeAllSessions')}
           </Button>
@@ -242,7 +242,7 @@ export function SecuritySection() {
   const [tab, setTab] = useState<'overview' | 'events' | 'logins' | 'ip' | 'hijack' | 'sessions' | 'client'>('overview');
   return (
     <div>
-      <SegmentedControl value={tab} onChange={setTab} ariaLabel={t('adm.sec.security')}
+      <Tabs idPrefix="adm-security" value={tab} onChange={setTab} ariaLabel={t('adm.sec.security')}
         options={[
           { value: 'overview', label: t('adm.sec2.overview'), icon: 'shield' },
           { value: 'events', label: t('adm.sec2.events'), icon: 'activity' },
@@ -252,7 +252,7 @@ export function SecuritySection() {
           { value: 'sessions', label: t('adm.sec2.sessions'), icon: 'users' },
           { value: 'client', label: t('adm.sec2.clientErrors'), icon: 'alert' },
         ]} />
-      <div style={{ marginTop: 16 }}>
+      <TabPanel idPrefix="adm-security" value={tab} className="u-mt-4">
         {tab === 'overview' && <SecurityOverview />}
         {tab === 'events' && (
           <TableSection endpoint="/admin/security/events" searchParam={null} emptyIcon="activity" dateRange
@@ -297,7 +297,7 @@ export function SecuritySection() {
               { key: 'created_at', labelKey: 'common.createdAt', render: (r) => <DateCell value={r.created_at} /> },
             ]} />
         )}
-      </div>
+      </TabPanel>
     </div>
   );
 }
@@ -342,12 +342,12 @@ export function MaintenanceSection() {
   if (error) return <Unavailable error={error} onRetry={load} />;
   if (loading) return <Skeleton rows={3} />;
   return (
-    <section className="card" style={{ maxWidth: 720 }}>
+    <section className="ds-panel prose">
       <div className={`alert ${enabled ? 'warn' : 'ok'}`} role="status">
         <Icon name="wrench" size={18} />{enabled ? t('adm.maint.on') : t('adm.maint.off')}
       </div>
-      <p className="muted">{t('adm.maint.hint')}</p>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '14px 0' }}>
+      <p className="u-text-2 u-small">{t('adm.maint.hint')}</p>
+      <div className="u-row u-mt-4 u-mb-4">
         <Switch checked={enabled} onChange={setEnabled} label={t('adm.maint.toggle')} />
         <strong>{t('adm.maint.toggle')}</strong>
       </div>
@@ -359,7 +359,7 @@ export function MaintenanceSection() {
         <textarea value={form.message_en} rows={3}
           onChange={(e) => setForm((c) => ({ ...c, message_en: e.target.value }))} />
       </Field>
-      <div className="grid cols-2" style={{ gap: 12 }}>
+      <div className="grid cols-2">
         <Field labelKey="common.startsAt">
           <input type="datetime-local" value={form.starts_at}
             onChange={(e) => setForm((c) => ({ ...c, starts_at: e.target.value }))} />
@@ -418,7 +418,7 @@ export function BackupsSection() {
   };
   return (
     <div>
-      <p className="muted">{t('adm.backup.hint')}
+      <p className="u-text-2 u-small u-mb-4">{t('adm.backup.hint')}
         {retention ? <> · {t('adm.retention', { count: retention })}</> : null}</p>
       <TableSection endpoint="/admin/backups" searchParam={null} emptyIcon="archive" reloadKey={reloadKey}
         onData={(_items, raw) => setRetention(Number(raw.retention_count) || 0)}
@@ -445,10 +445,9 @@ export function BackupsSection() {
       {/* Decision: restore is CLI-only (see docs/DEPLOY_CPANEL.md restore
           runbook) — a web restore endpoint would be a database-wipe button
           behind a single admin session. */}
-      <section className="card" style={{ marginTop: 16 }}>
-        <h3 style={{ marginTop: 0 }}>{t('adm.backup.restoreTitle')}</h3>
-        <p className="muted" style={{ marginBottom: 0 }}>{t('adm.backup.restoreBody')}</p>
-      </section>
+      <Panel titleKey="adm.backup.restoreTitle" className="u-mt-4">
+        <p className="u-text-2 u-small">{t('adm.backup.restoreBody')}</p>
+      </Panel>
     </div>
   );
 }
@@ -476,22 +475,22 @@ export function OpsSection() {
   const versions = (health?.versions ?? {}) as Rec;
   return (
     <div>
-      <div className="grid cols-2" style={{ alignItems: 'start' }}>
-        <section className="card">
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-            <h3 style={{ margin: 0, flex: 1 }}>{t('adm.ops.health')}</h3>
+      <div className="grid cols-2">
+        <Panel titleKey="adm.ops.health" actions={(
+          <span className="u-row">
             {health && <StatusBadge value={health.status} />}
             <Button variant="secondary" size="sm" icon="refresh" onClick={load}>{t('adm.refresh')}</Button>
-          </div>
+          </span>
+        )}>
           {healthError ? <Unavailable error={healthError} onRetry={load} />
             : !health ? <Skeleton rows={3} />
             : (
               <>
-                <div className="table-wrap" style={{ marginTop: 12 }}><table className="table">
+                <div className="table-wrap"><table className="table">
                   <thead><tr>
                     <th scope="col">{t('adm.ops.check')}</th>
                     <th scope="col">{t('common.status')}</th>
-                    <th scope="col">{t('adm.ops.latency')}</th>
+                    <th scope="col" className="ds-num">{t('adm.ops.latency')}</th>
                     <th scope="col">{t('common.details')}</th>
                   </tr></thead>
                   <tbody>
@@ -499,13 +498,13 @@ export function OpsSection() {
                       <tr key={name}>
                         <td className="mono">{name}</td>
                         <td><Badge tone={check.status === 'ok' ? 'success' : 'danger'}>{str(check.status)}</Badge></td>
-                        <td className="num">{str(check.latency_ms)}</td>
+                        <td className="ds-num">{str(check.latency_ms)}</td>
                         <td>{str(check.detail)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table></div>
-                <h4>{t('adm.ops.integrations')}</h4>
+                <h4 className="u-meta u-mt-4 u-mb-4">{t('adm.ops.integrations')}</h4>
                 <div className="row-actions">
                   {Object.entries(integrations).map(([name, value]) => (
                     <Badge key={name} tone={value ? 'success' : 'neutral'}>
@@ -514,7 +513,7 @@ export function OpsSection() {
                     </Badge>
                   ))}
                 </div>
-                <p className="muted">
+                <p className="u-text-2 u-small u-mt-4 u-mb-4">
                   PHP {str(versions.php)} · Laravel {str(versions.laravel)} ·{' '}
                   {t('adm.ops.cacheVersion')}: {str(versions.cache_version)} ·{' '}
                   {t('adm.ops.schedulerLastRun')}: {str(health.scheduler_last_run_at) || '—'}
@@ -525,12 +524,11 @@ export function OpsSection() {
                 </Button>
               </>
             )}
-        </section>
+        </Panel>
 
-        <section className="card">
-          <h3 style={{ marginTop: 0 }}>{t('adm.ops.cache')}</h3>
+        <Panel titleKey="adm.ops.cache">
           {cache ? (
-            <p className="muted">
+            <p className="u-text-2">
               {t('adm.ops.cacheDriver')}: <span className="mono">{str(cache.driver)}</span> ·{' '}
               {t('adm.ops.cacheVersion')}: {str(cache.version)}
             </p>
@@ -549,11 +547,11 @@ export function OpsSection() {
             })()}>
             {t('adm.clearCache')}
           </Button>
-        </section>
+        </Panel>
       </div>
 
-      <section style={{ marginTop: 20 }}>
-        <h3>{t('adm.ops.failedJobs')} · {t('adm.ops.pendingJobs', { count: pendingJobs })}</h3>
+      <section className="u-mt-6">
+        <h3 className="ds-panel-title u-mb-4">{t('adm.ops.failedJobs')} · {t('adm.ops.pendingJobs', { count: pendingJobs })}</h3>
         <TableSection endpoint="/admin/ops/failed-jobs" searchParam={null} emptyIcon="alert"
           reloadKey={reloadKey}
           onData={(_items, raw) => setPendingJobs(Number(raw.pending_jobs) || 0)}
@@ -608,17 +606,17 @@ export function FlagsSection() {
   };
   return (
     <div>
-      <p className="muted">{t('adm.flag.hint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.flag.hint')}</p>
       <TableSection endpoint="/admin/feature-flags" searchParam={null} emptyIcon="flag" reloadKey={reloadKey}
         toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
         columns={[
           { key: 'key', labelKey: 'adm.key', render: (r) => <span className="mono">{str(r.key)}</span> },
           { key: 'name', labelKey: 'common.name', render: (r) => (
             <span><strong>{localized(r, 'name', locale)}</strong>
-              <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>{str(r.description)}</span></span>) },
+              <Subline>{str(r.description)}</Subline></span>) },
           { key: 'is_public', labelKey: 'adm.isPublic', render: (r) => <BoolBadge value={r.is_public} /> },
           { key: 'is_enabled', labelKey: 'adm.enabled', render: (r) => (
-            <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <span className="u-row">
               <Switch checked={r.is_enabled === true || r.is_enabled === 1}
                 label={t('adm.enabled')}
                 onChange={(on) => void toggle(r, on, () => setReloadKey((v) => v + 1))} />
@@ -687,28 +685,28 @@ export function SiteSettingsSection() {
   const groups = [...new Set(rows.map((r) => str(r.group) || str(r.key).split('.')[0]))];
   return (
     <div>
-      <p className="muted">{t('adm.site.hint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.site.hint')}</p>
       {groups.map((group) => {
         const groupRows = rows.filter((r) => (str(r.group) || str(r.key).split('.')[0]) === group);
         return (
-          <section key={group} className="card" style={{ marginBottom: 16 }}>
-            <h3 style={{ marginTop: 0, textTransform: 'capitalize' }}>{group}</h3>
-            <div className="grid cols-2" style={{ gap: 12 }}>
+          <section key={group} className="ds-panel u-mb-4">
+            <h3 className="ds-panel-title u-mb-4">{group}</h3>
+            <div className="grid cols-2">
               {groupRows.map((r) => {
                 const key = str(r.key);
                 const label = locale === 'bn' ? str(r.label_bn) || key : str(r.label_en) || key;
                 if (r.type === 'bool') {
                   return (
-                    <div key={key} className="field" style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                    <div key={key} className="field u-row">
                       <Switch checked={values[key] === true} label={label}
                         onChange={(on) => setValues((c) => ({ ...c, [key]: on }))} />
-                      <span>{label} <span className="muted mono" style={{ fontSize: '.82em' }}>{key}</span></span>
+                      <span>{label} <span className="u-text-2 mono">{key}</span></span>
                     </div>
                   );
                 }
                 return (
                   <label key={key} className="field">
-                    <span>{label} <span className="muted mono" style={{ fontSize: '.82em' }}>{key}</span>{' '}
+                    <span>{label} <span className="u-text-2 mono">{key}</span>{' '}
                       <Badge tone={r.is_public ? 'success' : 'neutral'}>
                         {r.is_public ? t('adm.site.public') : t('adm.site.private')}
                       </Badge>
@@ -763,7 +761,7 @@ export function ContentSection() {
   };
   return (
     <div>
-      <p className="muted">{t('adm.content.hint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.content.hint')}</p>
       <TableSection endpoint="/admin/content-blocks" searchParam="q" emptyIcon="grid" reloadKey={reloadKey}
         toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
         columns={[
@@ -771,9 +769,7 @@ export function ContentSection() {
           { key: 'section', labelKey: 'adm.content.section' },
           { key: 'title', labelKey: 'common.titleEn', render: (r) => (
             <span><strong>{localized(r, 'title', locale)}</strong>
-              <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>
-                {localized(r, 'body', locale).slice(0, 110)}
-              </span></span>) },
+              <Subline>{localized(r, 'body', locale).slice(0, 110)}</Subline></span>) },
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
           { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={r.is_active} /> },
         ]}
@@ -816,7 +812,7 @@ function AcceptancesModal({ policy, onClose }: { policy: Rec; onClose: () => voi
     <Modal open onClose={onClose} titleKey="adm.policy.acceptances" wide>
         {error ? <Unavailable error={error} />
           : rows === null ? <Skeleton rows={3} variant="table" />
-          : rows.length === 0 ? <p className="muted">{t('common.empty.title')}</p>
+          : rows.length === 0 ? <p className="u-text-2 u-small">{t('common.empty.title')}</p>
           : (
             <div className="table-wrap"><table className="table">
               <thead><tr>
@@ -831,7 +827,7 @@ function AcceptancesModal({ policy, onClose }: { policy: Rec; onClose: () => voi
                   <tr key={str(r.id ?? i)}>
                     <td><PersonCell rec={r.user} fallback={r.user_id} /></td>
                     <td>{str(r.kind)}</td>
-                    <td className="num">{str(r.version)}</td>
+                    <td className="ds-num">{str(r.version)}</td>
                     <td>{str(r.ip_address)}</td>
                     <td><DateCell value={r.accepted_at} /></td>
                   </tr>
@@ -876,7 +872,7 @@ export function PoliciesSection() {
   };
   return (
     <div>
-      <p className="muted">{t('adm.policy.publishHint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.policy.publishHint')}</p>
       <TableSection endpoint="/admin/policies" searchParam={null} emptyIcon="file" reloadKey={reloadKey}
         filters={[
           { param: 'kind', labelKey: 'adm.policy.kind', options: statusOptions(['terms', 'privacy', 'refund']) },
@@ -925,12 +921,15 @@ export function AuditSection() {
   const [actionFilter, setActionFilter] = useState('');
   return (
     <div>
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 12 }}>
-        <label className="field" style={{ marginBottom: 0, minWidth: 240 }}>
-          <span>{t('adm.audit.action')}</span>
-          <input value={actionFilter} placeholder={t('common.searchPlaceholder')}
-            onChange={(e) => setActionFilter(e.target.value.trim())} />
-        </label>
+      <div className="ds-toolbar">
+        <SearchInput value={actionFilter} placeholder={t('common.searchPlaceholder')}
+          ariaLabel={t('adm.audit.action')}
+          onChange={(e) => setActionFilter(e.target.value.trim())} />
+        {actionFilter && (
+          <Button variant="ghost" size="sm" icon="x" onClick={() => setActionFilter('')}>
+            {t('adm.clearFilters')}
+          </Button>
+        )}
       </div>
       <TableSection endpoint="/admin/audit-logs" searchParam={null} emptyIcon="list"
         exportType="audit-logs" dateRange
@@ -952,7 +951,7 @@ export function AuditSection() {
           ['adm.audit.actor', <PersonCell rec={detail.user} fallback={detail.user_id} />],
           ['adm.audit.target', `${str(detail.subject_type)} ${str(detail.subject_id)}`],
           ['adm.ip', str(detail.ip_address)],
-          ['adm.audit.meta', <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{prettyJson(detail.meta)}</pre>],
+          ['adm.audit.meta', <PreWrap>{prettyJson(detail.meta)}</PreWrap>],
           ['common.createdAt', <DateCell value={detail.created_at} />],
         ] : []} />
     </div>
@@ -999,44 +998,40 @@ export function AnalyticsSection() {
           { value: '30', label: t('adm.dash.days30') },
           { value: '90', label: t('adm.dash.days90') },
         ]} />
-      <div style={{ marginTop: 16 }}>
+      <div className="u-mt-4">
         {loading ? <Skeleton rows={4} variant="cards" />
           : error ? <Unavailable error={error} />
           : !data ? <EmptyState icon="chart" />
           : (
             <>
-              <div className="grid cols-4">
-                <StatCard icon="wallet" labelKey="adm.dash.revenue" value={<MoneyCell value={revenue.total} />} />
-                <StatCard icon="users" labelKey="adm.dash.signupsChart" value={<NumCell value={signups.total} />} />
-                <StatCard icon="clipboard" labelKey="adm.dash.attemptsChart" value={<NumCell value={attempts.total} />}
-                  hint={`${t('adm.dash.graded')}: ${formatNumber(locale, Number(attempts.graded) || 0)}`} />
-                <StatCard icon="card" labelKey="adm.dash.activeSubs" value={<NumCell value={subs.active} />}
-                  hint={`${t('adm.dash.newSubs')}: ${formatNumber(locale, Number(subs.new_in_range) || 0)} · ${t('adm.dash.cancelledSubs')}: ${formatNumber(locale, Number(subs.cancelled_in_range) || 0)}`} />
-              </div>
-              <div className="grid cols-2" style={{ marginTop: 16, alignItems: 'start' }}>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.revenueChart')}</h3>
+              <StatPanel items={[
+                { labelKey: 'adm.dash.revenue', value: <MoneyCell value={revenue.total} /> },
+                { labelKey: 'adm.dash.signupsChart', value: <NumCell value={signups.total} /> },
+                { labelKey: 'adm.dash.attemptsChart', value: <NumCell value={attempts.total} />,
+                  hint: `${t('adm.dash.graded')}: ${formatNumber(locale, Number(attempts.graded) || 0)}` },
+                { labelKey: 'adm.dash.activeSubs', value: <NumCell value={subs.active} />,
+                  hint: `${t('adm.dash.newSubs')}: ${formatNumber(locale, Number(subs.new_in_range) || 0)} · ${t('adm.dash.cancelledSubs')}: ${formatNumber(locale, Number(subs.cancelled_in_range) || 0)}` },
+              ]} />
+              <div className="grid cols-2 u-mt-4">
+                <Panel titleKey="adm.dash.revenueChart">
                   {series(revenue).length
                     ? <LineChart points={series(revenue)} ariaLabel={t('adm.dash.revenueChart')}
                         format={(v) => formatNumber(locale, Math.round(v))} />
-                    : <p className="muted">{t('common.empty.title')}</p>}
-                </section>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.signupsChart')}</h3>
+                    : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                </Panel>
+                <Panel titleKey="adm.dash.signupsChart">
                   {series(signups).length
                     ? <LineChart points={series(signups)} ariaLabel={t('adm.dash.signupsChart')}
                         format={(v) => formatNumber(locale, Math.round(v))} />
-                    : <p className="muted">{t('common.empty.title')}</p>}
-                </section>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.attemptsChart')}</h3>
+                    : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                </Panel>
+                <Panel titleKey="adm.dash.attemptsChart">
                   {series(attempts).length
                     ? <LineChart points={series(attempts)} ariaLabel={t('adm.dash.attemptsChart')}
                         format={(v) => formatNumber(locale, Math.round(v))} />
-                    : <p className="muted">{t('common.empty.title')}</p>}
-                </section>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.byMethod')}</h3>
+                    : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                </Panel>
+                <Panel titleKey="adm.dash.byMethod">
                   {byMethod.length ? (
                     <BarChart ariaLabel={t('adm.dash.byMethod')}
                       rows={byMethod.map((r) => ({
@@ -1045,66 +1040,63 @@ export function AnalyticsSection() {
                         hint: str(r.payments),
                       }))}
                       format={(v) => `${Math.round(v)}%`} />
-                  ) : <p className="muted">{t('common.empty.title')}</p>}
-                  <p className="muted">
+                  ) : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                  <p className="u-text-2 u-small u-mt-4">
                     {t('adm.sec.orders')}: {formatNumber(locale, Number(orders.total) || 0)} ·{' '}
                     {t('status.approved')}: {formatNumber(locale, Number(orders.approved) || 0)} ·{' '}
                     {t('adm.dash.pendingOrders')}: {formatNumber(locale, Number(orders.pending) || 0)}
                   </p>
-                </section>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.byPlan')}</h3>
+                </Panel>
+                <Panel titleKey="adm.dash.byPlan">
                   {byPlan.length ? (
                     <div className="table-wrap"><table className="table">
                       <thead><tr>
                         <th scope="col">{t('admin.plan')}</th>
-                        <th scope="col">{t('adm.sec.orders')}</th>
-                        <th scope="col">{t('adm.dash.revenue')}</th>
+                        <th scope="col" className="ds-num">{t('adm.sec.orders')}</th>
+                        <th scope="col" className="ds-num">{t('adm.dash.revenue')}</th>
                       </tr></thead>
                       <tbody>
                         {byPlan.map((r) => (
                           <tr key={str(r.plan_id)}>
                             <td>{localized(r, 'name', locale)}</td>
-                            <td><NumCell value={r.orders} /></td>
-                            <td><MoneyCell value={r.revenue} /></td>
+                            <td className="ds-num"><NumCell value={r.orders} /></td>
+                            <td className="ds-num"><MoneyCell value={r.revenue} /></td>
                           </tr>
                         ))}
                       </tbody>
                     </table></div>
-                  ) : <p className="muted">{t('common.empty.title')}</p>}
-                </section>
-                <section className="card">
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.byLevel')}</h3>
+                  ) : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                </Panel>
+                <Panel titleKey="adm.dash.byLevel">
                   {byLevel.length ? (
                     <div className="table-wrap"><table className="table">
                       <thead><tr>
                         <th scope="col">{t('adm.level')}</th>
-                        <th scope="col">{t('adm.dash.attemptsChart')}</th>
-                        <th scope="col">{t('adm.dash.accuracy')}</th>
+                        <th scope="col" className="ds-num">{t('adm.dash.attemptsChart')}</th>
+                        <th scope="col" className="ds-num">{t('adm.dash.accuracy')}</th>
                       </tr></thead>
                       <tbody>
                         {byLevel.map((r, i) => (
                           <tr key={str(r.level_id ?? i)}>
                             <td>{str(r.track_name)} · {str(r.level_name)}</td>
-                            <td><NumCell value={r.attempts} /></td>
-                            <td className="num">{str(r.avg_percent)}%</td>
+                            <td className="ds-num"><NumCell value={r.attempts} /></td>
+                            <td className="ds-num">{str(r.avg_percent)}%</td>
                           </tr>
                         ))}
                       </tbody>
                     </table></div>
-                  ) : <p className="muted">{t('common.empty.title')}</p>}
-                </section>
+                  ) : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+                </Panel>
               </div>
               {qStats.length > 0 && (
-                <section className="card" style={{ marginTop: 16 }}>
-                  <h3 style={{ marginTop: 0 }}>{t('adm.dash.questionStats')}</h3>
+                <Panel titleKey="adm.dash.questionStats" className="u-mt-4">
                   <BarChart ariaLabel={t('adm.dash.questionStats')}
                     rows={qStats.map((r) => ({
                       label: localized(r, 'name', locale),
                       value: Number(r.accuracy_percent) || 0,
                       hint: `${formatNumber(locale, Number(r.correct) || 0)}/${formatNumber(locale, Number(r.answered) || 0)}`,
                     }))} />
-                </section>
+                </Panel>
               )}
             </>
           )}
@@ -1138,15 +1130,15 @@ export function DangerSection() {
     } finally { setBusy(false); }
   };
   return (
-    <section className="card" style={{ maxWidth: 720, borderColor: 'var(--danger)' }}>
+    <section className="ds-panel ds-panel-danger prose">
       <div className="alert error" role="alert">
         <Icon name="alert" size={20} />
-        <div><strong>{t('adm.danger.title')}</strong><p style={{ margin: '4px 0' }}>{t('adm.danger.body')}</p></div>
+        <div><strong>{t('adm.danger.title')}</strong><p className="u-mt-2">{t('adm.danger.body')}</p></div>
       </div>
       <Field labelKey="adm.danger.typeConfirm">
         <input value={typed} autoComplete="off" onChange={(e) => setTyped(e.target.value)} />
       </Field>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '12px 0' }}>
+      <div className="u-row u-mt-3 u-mb-4">
         <Switch checked={reseed} onChange={setReseed} label={t('adm.danger.reseed')} />
         <span>{t('adm.danger.reseed')}</span>
       </div>

@@ -1,7 +1,8 @@
-// Auth surfaces (Slice A): split-screen login/register (email+password+Google),
-// forgot-password and reset-password wired to the existing API.
+// Auth surfaces: split editorial layout (quiet product panel, no photo /
+// gradient), login/register (email+password+Google), forgot/reset/verify
+// wired to the existing API — handlers unchanged by the design slice.
 // Routes (App.tsx): /login /register /forgot-password /reset-password?token&email
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api, ApiError, apiBase } from '../lib/api';
@@ -9,38 +10,64 @@ import { Button } from '../components/ui';
 import { Icon } from '../components/icons';
 import type { MessageKey } from '../i18n/messages';
 
+/** Monochrome Google "G" mark (one-accent system; no brand hexes). */
+function GoogleMark() {
+  return (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={2} strokeLinecap="round" aria-hidden="true" focusable="false">
+      <path d="M20.8 12.6A8.8 8.8 0 1 1 12 3.2c2.4 0 4.5.8 6.2 2.3" />
+      <path d="M21 12H12" />
+    </svg>
+  );
+}
+
 function AuthLayout({ titleKey, sub, children }: {
   titleKey: MessageKey; sub?: ReactNode; children: ReactNode;
 }) {
   const { t, navigate } = useApp();
   const benefits: MessageKey[] = ['auth.benefit1', 'auth.benefit2', 'auth.benefit3'];
+  const options: MessageKey[] = [
+    'landing.mock.opt1', 'landing.mock.opt2', 'landing.mock.opt3', 'landing.mock.opt4',
+  ];
+  const keys = ['A', 'B', 'C', 'D'];
   return (
     <div className="auth-wrap page" data-console="student">
       <aside className="auth-side" aria-hidden="true">
         <div>
+          <p className="eyebrow">{t('app.name')}</p>
           <h2>{t('auth.side.title')}</h2>
-          <p style={{ marginTop: 14 }}>{t('app.tagline')}</p>
+          <p className="u-mt-3">{t('app.tagline')}</p>
+        </div>
+        {/* Quiet product panel: the real exam UI shape with the generic
+            example question (illustrative only, no invented numbers). */}
+        <div className="ds-panel">
+          <div className="ds-panel-head">
+            <span className="ds-panel-title">{t('landing.mock.title')}</span>
+            <span className="u-meta">{t('landing.mock.try')}</span>
+          </div>
+          <p className="mock-question u-mt-0">{t('landing.mock.q')}</p>
+          <div className="mock-options u-mt-4">
+            {options.map((key, i) => (
+              <div key={key} className="option" aria-checked={i === 0}>
+                <span className="key">{keys[i]}</span>
+                <span>{t(key)}</span>
+                {i === 0 && <Icon name="check" size={17} className="u-ms-auto" />}
+              </div>
+            ))}
+          </div>
         </div>
         <ul className="auth-benefits">
           {benefits.map((key, i) => (
             <li key={key}>
-              <span className="icon-tile"><Icon name={(['timer', 'rotateCcw', 'trending'] as const)[i]} size={20} /></span>
+              <span className="icon-tile"><Icon name={(['timer', 'rotateCcw', 'trending'] as const)[i]} size={18} /></span>
               {t(key)}
             </li>
           ))}
         </ul>
-        <picture>
-          {/* auth-side is display:none <=900px: media source stops the
-              download on mobile instead of fetching a hidden image. */}
-          <source media="(min-width: 901px)" srcSet="/images/hero-stem-sm.webp" type="image/webp" />
-          <source media="(min-width: 901px)" srcSet="/images/hero-stem-sm.jpg" />
-          <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="
-            alt="" width={640} height={357} loading="lazy" decoding="async" />
-        </picture>
       </aside>
       <div className="auth-main">
         <div className="auth-card">
-          <a href="/" className="btn ghost small" style={{ marginBottom: 18, paddingInlineStart: 4 }}
+          <a href="/" className="btn ghost small u-mb-4"
             onClick={(e) => { e.preventDefault(); navigate('/'); }}>
             <Icon name="arrowLeft" size={17} />{t('auth.backHome')}
           </a>
@@ -73,6 +100,9 @@ function PasswordField({ value, onChange, autoComplete, error, hint }: {
 }) {
   const { t } = useApp();
   const [show, setShow] = useState(false);
+  const hintId = useId();
+  const errorId = useId();
+  const describedBy = [hint ? hintId : '', error ? errorId : ''].filter(Boolean).join(' ') || undefined;
   const score = Math.min(4,
     (value.length >= 8 ? 1 : 0) + (value.length >= 12 ? 1 : 0)
     + (/[0-9]/.test(value) && /[A-Za-z\u0980-\u09FF]/.test(value) ? 1 : 0)
@@ -82,12 +112,12 @@ function PasswordField({ value, onChange, autoComplete, error, hint }: {
   return (
     <label className="field">
       <span>{t('auth.password')}</span>
-      <span className="pw-wrap" style={{ display: 'block' }}>
+      <span className="pw-wrap u-rel">
         <input type={show ? 'text' : 'password'} value={value} required minLength={10}
           autoComplete={autoComplete} aria-invalid={!!error}
-          aria-describedby={hint ? 'pw-hint' : undefined}
+          aria-describedby={describedBy}
           onChange={(e) => onChange(e.target.value)} />
-        <button type="button" className="icon-btn pw-toggle"
+        <button type="button" className="icon-btn pw-toggle touch-target"
           aria-label={t(show ? 'auth.hidePassword' : 'auth.showPassword')}
           aria-pressed={show} onClick={() => setShow((s) => !s)}>
           <Icon name={show ? 'eyeOff' : 'eye'} size={20} />
@@ -103,8 +133,8 @@ function PasswordField({ value, onChange, autoComplete, error, hint }: {
           {t('auth.strength')}: {t(strengthKey)}
         </span>
       )}
-      {hint && <span id="pw-hint" className="field-hint">{t('auth.passwordHint')}</span>}
-      {error && <span className="field-error">{error}</span>}
+      {hint && <span id={hintId} className="field-hint">{t('auth.passwordHint')}</span>}
+      {error && <span id={errorId} className="field-error" role="alert">{error}</span>}
     </label>
   );
 }
@@ -118,7 +148,7 @@ function ResendVerification({ email }: { email: string }) {
   const [failed, setFailed] = useState(false);
   if (!email) return null;
   return (
-    <div style={{ marginTop: 14 }}>
+    <div className="u-mt-4">
       <Button variant="ghost" icon="send" loading={busy} onClick={async () => {
         setBusy(true); setFailed(false);
         try {
@@ -126,8 +156,12 @@ function ResendVerification({ email }: { email: string }) {
           setSent(true);
         } catch { setFailed(true); } finally { setBusy(false); }
       }}>{t('auth.verify.resend')}</Button>
-      {sent && <p role="status" style={{ marginTop: 10 }}>{t('auth.verify.resent')}</p>}
-      {failed && <p role="alert" className="field-error" style={{ marginTop: 10 }}>{t('error.unknown')}</p>}
+      {sent && (
+        <p className="alert ok u-mt-3" role="status">
+          <Icon name="checkCircle" size={18} /><span>{t('auth.verify.resent')}</span>
+        </p>
+      )}
+      {failed && <p role="alert" className="field-error u-mt-3">{t('error.unknown')}</p>}
     </div>
   );
 }
@@ -169,10 +203,10 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     return (
       <AuthLayout titleKey="auth.register.title" sub={t('app.tagline')}>
         <div className="empty-state" role="status">
-          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="mail" size={28} /></span>
+          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="mail" size={26} /></span>
           <p>{t('auth.register.sent')}</p>
           <ResendVerification email={email} />
-          <Button onClick={() => navigate('/login')} style={{ marginTop: 14 }}>{t('nav.login')}</Button>
+          <Button className="u-mt-4" onClick={() => navigate('/login')}>{t('nav.login')}</Button>
         </div>
       </AuthLayout>
     );
@@ -187,41 +221,47 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         {mode === 'login' && error?.code === 'email_not_verified' && (
           <ResendVerification email={email} />
         )}
-        <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
           {mode === 'register' && (
             <label className="field">
               <span>{t('auth.name')}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} required
-                autoComplete="name" aria-invalid={!!fieldError('name')} />
-              {fieldError('name') && <span className="field-error">{fieldError('name')}</span>}
+                autoComplete="name" aria-invalid={!!fieldError('name')}
+                aria-describedby={fieldError('name') ? 'auth-name-error' : undefined} />
+              {fieldError('name') && (
+                <span id="auth-name-error" className="field-error" role="alert">{fieldError('name')}</span>
+              )}
             </label>
           )}
           <label className="field">
             <span>{t('auth.email')}</span>
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
-              autoComplete="email" aria-invalid={!!fieldError('email')} />
-            {fieldError('email') && <span className="field-error">{fieldError('email')}</span>}
+              autoComplete="email" inputMode="email" aria-invalid={!!fieldError('email')}
+              aria-describedby={fieldError('email') ? 'auth-email-error' : undefined} />
+            {fieldError('email') && (
+              <span id="auth-email-error" className="field-error" role="alert">{fieldError('email')}</span>
+            )}
           </label>
           <PasswordField value={password} onChange={setPassword} hint={mode === 'register'}
             autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
             error={fieldError('password')} />
           {mode === 'login' && (
-            <p style={{ textAlign: 'end', margin: '-6px 0 16px' }}>
-              <a href="/forgot-password"
+            <p className="u-row u-mb-4">
+              <a className="u-ms-auto" href="/forgot-password"
                 onClick={(e) => { e.preventDefault(); navigate('/forgot-password'); }}>
                 {t('auth.forgot')}
               </a>
             </p>
           )}
-          <Button type="submit" size="lg" loading={busy} style={{ width: '100%' }}
+          <Button type="submit" size="lg" loading={busy} className="u-full"
             icon={mode === 'login' ? 'login' : 'user'}>
             {t(mode === 'login' ? 'nav.login' : 'nav.register')}
           </Button>
         </form>
-        <p className="auth-or">{t('auth.or')}</p>
+        <p className="auth-or" aria-hidden="true">{t('auth.or')}</p>
         {/* Full-page redirect: OAuth authorization-code flow on the API. */}
         <a className="btn google-btn" href={`${apiBase}/auth/google/redirect`}>
-          <Icon name="globe" size={19} />{t('auth.google')}
+          <GoogleMark />{t('auth.google')}
         </a>
         <p className="auth-foot">
           {t(mode === 'login' ? 'auth.noAccount' : 'auth.haveAccount')}{' '}
@@ -264,19 +304,19 @@ export function ForgotPasswordPage() {
     <AuthLayout titleKey="auth.forgot.title" sub={t('auth.forgot.body')}>
       {sent ? (
         <div className="empty-state" role="status">
-          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="mail" size={28} /></span>
+          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="mail" size={26} /></span>
           <p>{t('auth.forgot.sent')}</p>
           <Button onClick={() => navigate('/login')}>{t('nav.login')}</Button>
         </div>
       ) : (
-        <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
           <ErrorAlert error={error} />
           <label className="field">
             <span>{t('auth.email')}</span>
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-              required autoComplete="email" />
+              required autoComplete="email" inputMode="email" />
           </label>
-          <Button type="submit" size="lg" icon="send" loading={busy} style={{ width: '100%' }}>
+          <Button type="submit" size="lg" icon="send" loading={busy} className="u-full">
             {t('auth.forgot.send')}
           </Button>
           <p className="auth-foot">
@@ -319,17 +359,17 @@ export function ResetPasswordPage() {
     <AuthLayout titleKey="auth.reset.title" sub={t('auth.reset.body')}>
       {done ? (
         <div className="empty-state" role="status">
-          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="checkCircle" size={28} /></span>
+          <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="checkCircle" size={26} /></span>
           <p>{t('auth.reset.done')}</p>
           <Button onClick={() => navigate('/login')}>{t('nav.login')}</Button>
         </div>
       ) : (
-        <form onSubmit={onSubmit}>
+        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
           <ErrorAlert error={error} />
           <label className="field">
             <span>{t('auth.email')}</span>
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
-              required autoComplete="email" />
+              required autoComplete="email" inputMode="email" />
           </label>
           <label className="field">
             <span>{t('auth.reset.token')}</span>
@@ -340,10 +380,13 @@ export function ResetPasswordPage() {
           <label className="field">
             <span>{t('auth.reset.confirm')}</span>
             <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)}
-              required minLength={10} autoComplete="new-password" aria-invalid={mismatch} />
-            {mismatch && <span className="field-error" role="alert">{t('auth.reset.mismatch')}</span>}
+              required minLength={10} autoComplete="new-password" aria-invalid={mismatch}
+              aria-describedby={mismatch ? 'auth-confirm-error' : undefined} />
+            {mismatch && (
+              <span id="auth-confirm-error" className="field-error" role="alert">{t('auth.reset.mismatch')}</span>
+            )}
           </label>
-          <Button type="submit" size="lg" icon="key" loading={busy} style={{ width: '100%' }}>
+          <Button type="submit" size="lg" icon="key" loading={busy} className="u-full">
             {t('auth.reset.submit')}
           </Button>
         </form>
@@ -376,9 +419,12 @@ export function VerifyEmailPage() {
   }, [refreshMe]);
   return (
     <AuthLayout titleKey="auth.verify.title">
-      <div className="empty-state" role="status">
-        <span className={`icon-tile big${state === 'ok' ? ' tone-success' : ''}`} aria-hidden="true">
-          <Icon name={state === 'ok' ? 'checkCircle' : state === 'working' ? 'refresh' : 'alert'} size={28} />
+      <div className="empty-state" role="status" aria-busy={state === 'working' || undefined}>
+        <span className={`icon-tile big${state === 'ok' ? ' tone-success' : state === 'working' ? '' : ' tone-danger'}`}
+          aria-hidden="true">
+          {state === 'working'
+            ? <span className="spinner" />
+            : <Icon name={state === 'ok' ? 'checkCircle' : 'alert'} size={26} />}
         </span>
         <p>{t(state === 'working' ? 'auth.verify.working'
           : state === 'ok' ? 'auth.verify.ok'
@@ -387,7 +433,7 @@ export function VerifyEmailPage() {
           <ResendVerification email={linkEmail} />
         )}
         {state !== 'working' && (
-          <Button onClick={() => navigate(me ? '/profile' : '/login')} style={{ marginTop: 14 }}>
+          <Button className="u-mt-4" onClick={() => navigate(me ? '/profile' : '/login')}>
             {t(me ? 'auth.verify.goProfile' : 'auth.verify.goLogin')}
           </Button>
         )}

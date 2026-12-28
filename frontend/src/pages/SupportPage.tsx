@@ -3,12 +3,14 @@
 // fallback. Attachments + voice notes go through the R2 presign flow
 // (purpose=support); when storage is off the UI says so honestly and text
 // still works. Staff (manage_support) get the inbox + canned quick replies.
+// Design slice E: hairline panels/list rows, quiet bubbles, FAQ + contact
+// below the chat. Realtime/polling/send logic unchanged.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   Avatar, Badge, Button, EmptyState, Field, PageHeader, SafeImage,
-  Skeleton, StatusBadge, ToastStack, useToasts,
+  Skeleton, StatusBadge, StatusIndicator, ToastStack, useToasts,
 } from '../components/ui';
 import { Icon } from '../components/icons';
 import { api, ApiError } from '../lib/api';
@@ -37,6 +39,37 @@ const CANNED: MessageKey[] = [
 ];
 const ATTACH_TYPES = 'image/jpeg,image/png,image/webp,image/gif,application/pdf,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm';
 
+/** Help / FAQ / contact — same real FAQ copy as the landing page. */
+function FaqSection() {
+  const { t, navigate } = useApp();
+  const faqs: [MessageKey, MessageKey][] = [
+    ['landing.faq.q1', 'landing.faq.a1'], ['landing.faq.q2', 'landing.faq.a2'],
+    ['landing.faq.q3', 'landing.faq.a3'], ['landing.faq.q4', 'landing.faq.a4'],
+  ];
+  return (
+    <section className="u-mt-8" aria-label={t('landing.faq.title')}>
+      <p className="eyebrow">{t('landing.faq.eyebrow')}</p>
+      <h2 className="u-mt-0">{t('landing.faq.title')}</h2>
+      <div className="faq u-mt-4">
+        {faqs.map(([q, a]) => (
+          <details key={q}>
+            <summary>{t(q)}<Icon name="chevronDown" size={18} /></summary>
+            <p>{t(a)}</p>
+          </details>
+        ))}
+      </div>
+      <div className="u-row u-mt-6">
+        <Button variant="secondary" icon="mail" onClick={() => navigate('/contact')}>
+          {t('support.goContact')}
+        </Button>
+        <Button variant="ghost" icon="card" onClick={() => navigate('/plans')}>
+          {t('nav.plans')}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function SupportPage() {
   const { t, locale, me, navigate, online } = useApp();
   const [toasts, push] = useToasts();
@@ -45,6 +78,7 @@ export function SupportPage() {
   const [conversations, setConversations] = useState<Rec[] | null>(null);
   const [activeId, setActiveId] = useState('');
   const [messages, setMessages] = useState<Msg[]>([]);
+  const [threadLoading, setThreadLoading] = useState(false);
   const [live, setLive] = useState(false);
   const [staffOnline, setStaffOnline] = useState<boolean | null>(null);
   const [typing, setTyping] = useState(false);
@@ -103,6 +137,7 @@ export function SupportPage() {
     let failures = 0;
     let isLive = false;
     setMessages([]);
+    setThreadLoading(true);
     lastId.current = 0;
     setTyping(false);
     setStaffOnline(null);
@@ -127,6 +162,7 @@ export function SupportPage() {
         const msgs = Array.isArray(detail.messages) ? detail.messages as Rec[] : [];
         merge(msgs.map(parseMsg));
       } catch { if (!cancelled) setMessages([]); }
+      if (!cancelled) setThreadLoading(false);
       try {
         const grant = await api<Rec>('/support/chat-token',
           { method: 'POST', body: { conversation_id: num(activeId) } });
@@ -288,17 +324,20 @@ export function SupportPage() {
 
   if (!me) {
     return (
-      <div className="page" style={{ maxWidth: 680, margin: '0 auto' }}>
+      <div className="page form-card">
         <PageHeader titleKey="support.title" bodyKey="support.body" />
-        <EmptyState icon="headset" titleKey="support.guestTitle" bodyKey="support.guestBody"
-          action={(
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
-              <Button icon="login" onClick={() => navigate('/login')}>{t('nav.login')}</Button>
-              <Button variant="secondary" icon="mail" onClick={() => navigate('/contact')}>
-                {t('support.goContact')}
-              </Button>
-            </div>
-          )} />
+        <section className="ds-panel ds-empty">
+          <EmptyState icon="headset" titleKey="support.guestTitle" bodyKey="support.guestBody"
+            action={(
+              <div className="u-row u-justify-center">
+                <Button icon="login" onClick={() => navigate('/login')}>{t('nav.login')}</Button>
+                <Button variant="secondary" icon="mail" onClick={() => navigate('/contact')}>
+                  {t('support.goContact')}
+                </Button>
+              </div>
+            )} />
+        </section>
+        <FaqSection />
       </div>
     );
   }
@@ -308,7 +347,7 @@ export function SupportPage() {
       <ToastStack items={toasts} />
       <PageHeader titleKey="support.title" bodyKey="support.body"
         actions={(
-          <Button icon="plus" onClick={() => setShowNew(!showNew)}>
+          <Button icon="plus" aria-expanded={showNew} onClick={() => setShowNew(!showNew)}>
             {t('support.newChat')}
           </Button>
         )} />
@@ -318,13 +357,13 @@ export function SupportPage() {
         </div>
       )}
       {showNew && (
-        <form className="card" style={{ marginBottom: 20 }} onSubmit={createConversation}>
+        <form className="ds-panel u-mb-6" onSubmit={createConversation}>
           <Field labelKey="support.subject">
             <input value={newSubject} required minLength={3} maxLength={255}
               placeholder={t('support.subjectPlaceholder')}
               onChange={(e) => setNewSubject(e.target.value)} />
           </Field>
-          <div className="exam-actions">
+          <div className="exam-actions u-mt-0">
             <Button type="submit" loading={busy} icon="send">{t('support.startChat')}</Button>
             <Button variant="secondary" onClick={() => setShowNew(false)}>
               {t('common.cancel')}
@@ -332,9 +371,14 @@ export function SupportPage() {
           </div>
         </form>
       )}
-      <div className="grid cols-2" style={{ alignItems: 'start' }}>
-        <section className="card" aria-label={t('support.conversations')}>
-          <h2 style={{ marginTop: 0 }}>{t('support.conversations')}</h2>
+      <div className="grid cols-2">
+        <section className="ds-panel" aria-label={t('support.conversations')}>
+          <div className="ds-panel-head">
+            <h2 className="ds-panel-title u-mt-0">{t('support.conversations')}</h2>
+            {conversations !== null && (
+              <span className="u-meta num">{fmt(locale, sortedConversations.length)}</span>
+            )}
+          </div>
           {conversations === null ? <Skeleton rows={4} />
             : sortedConversations.length === 0 ? (
               <EmptyState icon="message" titleKey="support.title" bodyKey="support.empty"
@@ -344,58 +388,56 @@ export function SupportPage() {
                   </Button>
                 )} />
             ) : (
-              <div style={{ display: 'grid', gap: 8 }}>
+              <div className="ds-list">
                 {sortedConversations.map((c) => {
                   const owner = (c.user ?? {}) as Rec;
                   const unread = num(c.unread_count);
+                  const isActive = str(c.id) === activeId;
                   return (
-                    <button key={str(c.id)} type="button" className="card"
-                      aria-current={str(c.id) === activeId ? 'true' : undefined}
-                      style={{
-                        textAlign: 'start', cursor: 'pointer', font: 'inherit', color: 'inherit',
-                        borderColor: str(c.id) === activeId ? 'var(--accent)' : undefined,
-                        padding: 14,
-                      }}
+                    <button key={str(c.id)} type="button"
+                      className="ds-menu-item touch-target"
+                      aria-current={isActive ? 'true' : undefined}
+                      aria-pressed={isActive}
                       onClick={() => setActiveId(str(c.id))}>
-                      <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                        {isStaff && str(owner.name) && <Avatar name={str(owner.name)} size={28} />}
-                        <strong style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                          {str(c.subject)}
-                        </strong>
-                        <StatusBadge value={c.status} />
-                        {unread > 0 && (
-                          <Badge tone="danger">{fmt(locale, unread)}</Badge>
-                        )}
+                      {isStaff && str(owner.name) && <Avatar name={str(owner.name)} size={28} />}
+                      <span className="u-grow">
+                        <strong>{str(c.subject)}</strong>
+                        <br />
+                        <span className="u-meta">
+                          {isStaff && str(owner.name) ? `${str(owner.name)} · ` : ''}
+                          {formatDate(locale, c.last_message_at ?? c.created_at)}
+                        </span>
                       </span>
-                      <span className="muted" style={{ display: 'block', marginTop: 4 }}>
-                        {isStaff && str(owner.name) ? `${str(owner.name)} · ` : ''}
-                        {formatDate(locale, c.last_message_at ?? c.created_at)}
-                      </span>
+                      {isActive && <Icon name="check" size={16} />}
+                      <StatusBadge value={c.status} />
+                      {unread > 0 && (
+                        <Badge tone="danger"><span className="num">{fmt(locale, unread)}</span></Badge>
+                      )}
                     </button>
                   );
                 })}
               </div>
             )}
         </section>
-        <section className="card" aria-label={t('support.title')}>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <section className="ds-panel" aria-label={t('support.title')}>
+          <div className="u-row">
             <Badge tone={live ? 'success' : 'warning'} icon={live ? 'zap' : 'clock'}>
               {live ? t('support.connected') : t('support.polling')}
             </Badge>
             {staffOnline !== null && !isStaff && (
-              <span className={`status-ind ${staffOnline ? 'tone-success' : 'tone-warning'}`}>
-                <span className="dot" aria-hidden="true" />
+              <StatusIndicator tone={staffOnline ? 'success' : 'warning'}>
                 {staffOnline ? t('support.presenceOnline') : t('support.presenceOffline')}
-              </span>
+              </StatusIndicator>
             )}
             {!online && <Badge tone="danger">{t('common.offline')}</Badge>}
             {active && <StatusBadge value={active.status} />}
           </div>
-          {active && <h2 style={{ overflowWrap: 'anywhere' }}>{str(active.subject)}</h2>}
-          <div className="chat-log" ref={logRef} aria-live="polite" aria-label={t('support.title')}
-            style={{ marginTop: 12 }}>
-            {!activeId && <p className="muted">{t('support.empty')}</p>}
-            {activeId && messages.length === 0 && <p className="muted">{t('support.empty')}</p>}
+          {active && <h2 className="ds-section-title u-mt-4 u-break-anywhere">{str(active.subject)}</h2>}
+          <hr className="ds-divider" />
+          <div className="chat-log" ref={logRef} aria-live="polite" aria-label={t('support.title')}>
+            {!activeId && !threadLoading && <p className="muted u-center">{t('support.empty')}</p>}
+            {threadLoading && messages.length === 0 && <Skeleton rows={3} />}
+            {activeId && !threadLoading && messages.length === 0 && <p className="muted u-center">{t('support.empty')}</p>}
             {messages.map((m) => {
               const mine = m.senderId === myId;
               const att = m.attachment;
@@ -410,13 +452,13 @@ export function SupportPage() {
                     {mine && (m.readAt
                       ? ` · ${t('support.read')}` : ` · ${t('support.sent')}`)}
                   </small>
-                  {m.body && <span style={{ overflowWrap: 'anywhere' }}>{m.body}</span>}
+                  {m.body && <span className="u-break-anywhere">{m.body}</span>}
                   {(m.attachmentId || att) && (
-                    <span style={{ display: 'grid', gap: 6, marginTop: 6 }}>
+                    <span className="u-stack-2 u-mt-2">
                       {attUrl && attType.startsWith('image/')
                         ? <SafeImage src={attUrl} alt={attName || t('support.attachment')} />
                         : attUrl && attType.startsWith('audio/')
-                          ? <audio controls src={attUrl} preload="metadata" />
+                          ? <audio controls src={attUrl} preload="metadata" className="u-full" />
                           : attUrl
                             ? (
                               <a href={attUrl} target="_blank" rel="noreferrer"
@@ -436,16 +478,16 @@ export function SupportPage() {
               );
             })}
             {typing && (
-              <div className="bubble" role="status">
-                <small>{isStaff ? t('support.typingStudent') : t('support.typingStaff')}</small>
+              <div className="bubble u-row" role="status">
                 <span className="spinner" aria-hidden="true" />
+                <small>{isStaff ? t('support.typingStudent') : t('support.typingStaff')}</small>
               </div>
             )}
           </div>
           {closed && !isStaff ? (
-            <div className="alert warn" role="status" style={{ marginTop: 14 }}>
+            <div className="alert warn u-mt-4" role="status">
               <Icon name="lock" size={18} />
-              <span style={{ flex: 1 }}>{t('support.closedNote')}</span>
+              <span className="u-grow">{t('support.closedNote')}</span>
               <Button size="sm" icon="plus" onClick={() => setShowNew(true)}>
                 {t('support.newChat')}
               </Button>
@@ -453,12 +495,11 @@ export function SupportPage() {
           ) : (
             <>
               {isStaff && activeId && (
-                <div style={{ marginTop: 14 }}>
-                  <p className="muted" style={{ margin: '0 0 6px' }}>{t('support.quickReplies')}</p>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div className="u-mt-4">
+                  <p className="u-meta u-mt-0 u-mb-4">{t('support.quickReplies')}</p>
+                  <div className="u-row">
                     {CANNED.map((key) => (
-                      <button key={key} type="button" className="badge"
-                        style={{ cursor: 'pointer', minHeight: 36, padding: '6px 12px', textAlign: 'start' }}
+                      <button key={key} type="button" className="badge touch-target"
                         onClick={() => setDraft(t(key))}>
                         {t(key)}
                       </button>
@@ -467,23 +508,30 @@ export function SupportPage() {
                 </div>
               )}
               {pendingFile && (
-                <p style={{ marginTop: 12 }}>
-                  <Badge tone="success" icon="paperclip">{pendingFile.name}</Badge>{' '}
+                <p className="u-row u-mt-4">
+                  <Badge tone="success" icon="paperclip">{pendingFile.name}</Badge>
                   <Button variant="ghost" size="sm" onClick={() => setPendingFile(null)}>
                     {t('stu.removeFile')}
                   </Button>
                 </p>
               )}
-              {recording && (
-                <p role="status" style={{ color: 'var(--danger)', fontWeight: 700 }}>
-                  <Icon name="mic" size={17} />{' '}
-                  {t('support.voiceRecording', { seconds: fmt(locale, recordSecs) })}
+              {fileBusy && (
+                <p role="status" className="u-row u-mt-4">
+                  <span className="spinner" aria-hidden="true" />{t('stu.uploading')}
                 </p>
               )}
-              <form className="chat-form" onSubmit={send}>
-                <label className="icon-btn" aria-label={t('support.attach')}
-                  title={`${t('support.attach')} — ${t('support.attachHint')}`}
-                  style={{ cursor: fileBusy ? 'wait' : 'pointer' }}>
+              {recording && (
+                <p role="status" className="alert error u-mt-4">
+                  <Icon name="mic" size={17} />
+                  <span className="num">
+                    {t('support.voiceRecording', { seconds: fmt(locale, recordSecs) })}
+                  </span>
+                </p>
+              )}
+              <form className="chat-form" onSubmit={send} aria-busy={busy || undefined}>
+                <label className="icon-btn touch-target" aria-label={t('support.attach')}
+                  aria-disabled={fileBusy || !activeId || undefined}
+                  title={`${t('support.attach')} — ${t('support.attachHint')}`}>
                   <Icon name="paperclip" size={20} />
                   <input type="file" accept={ATTACH_TYPES} disabled={fileBusy || !activeId}
                     className="visually-hidden" aria-label={t('support.attach')}
@@ -493,12 +541,11 @@ export function SupportPage() {
                       e.target.value = '';
                     }} />
                 </label>
-                <button type="button" className="icon-btn"
+                <button type="button" className="icon-btn touch-target"
                   aria-label={recording ? t('support.voiceStop') : t('support.voiceStart')}
                   aria-pressed={recording} disabled={!activeId || fileBusy}
-                  style={recording ? { color: 'var(--danger)' } : undefined}
                   onClick={() => void toggleVoice()}>
-                  <Icon name="mic" size={20} />
+                  <Icon name={recording ? 'x' : 'mic'} size={20} />
                 </button>
                 <label className="visually-hidden" htmlFor="support-input">
                   {t('support.placeholder')}
@@ -511,14 +558,17 @@ export function SupportPage() {
                   {t('support.send')}
                 </Button>
               </form>
-              <p className="muted" style={{ textAlign: 'end', margin: '4px 0 0' }}>
-                {t('support.charCount', { count: fmt(locale, draft.length) })}
-                {' · '}{t('support.attachHint')}
+              <p className="u-row u-mt-2">
+                <span className="u-meta u-ms-auto num">
+                  {t('support.charCount', { count: fmt(locale, draft.length) })}
+                  {' · '}{t('support.attachHint')}
+                </span>
               </p>
             </>
           )}
         </section>
       </div>
+      <FaqSection />
     </div>
   );
 }

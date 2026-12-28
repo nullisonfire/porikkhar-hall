@@ -379,6 +379,13 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
   const fontScale = [0.92, 1, 1.18][fontStep];
   const palette = (
     <>
+      <p className="u-small u-text-2 num" role="status">
+        {t('exam.progress', {
+          answered: fmt(locale, answeredCount),
+          total: fmt(locale, attempt.questions.length),
+        })}
+        {flagged.size > 0 && ` · ${t('exam.flagged')}: ${fmt(locale, flagged.size)}`}
+      </p>
       <div className="palette">
         {attempt.questions.map((q, i) => {
           const done = (answers[q.id]?.length ?? 0) > 0 || (numeric[q.id] ?? '') !== '';
@@ -405,7 +412,21 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
   return (
     <div className={`page exam-shell${focusMode ? ' focus-mode' : ''}${fontStep === 2 ? ' large-text' : ''}`}
       style={{ fontSize: `${fontScale}rem` }}>
-      <h1 className="visually-hidden">{t('exam.title')}</h1>
+      <header className="page-head exam-hideable">
+        <div>
+          <h1 className="visually-hidden">{t('exam.title')}</h1>
+          <p className="ds-stat-value" aria-hidden="true">{t('exam.title')}</p>
+          <p className="num">
+            {t(isPractice ? 'exam.modePractice'
+              : attempt.mode === 'scheduled' ? 'exam.modeScheduled'
+              : attempt.mode === 'model_test' ? 'exam.modeModel' : 'exam.modeExam')}
+            {' · '}{t('exam.progress', {
+              answered: fmt(locale, answeredCount),
+              total: fmt(locale, attempt.questions.length),
+            })}
+          </p>
+        </div>
+      </header>
       <ToastStack items={toasts} />
       {isDemo && <div className="alert ok" role="status">{t('exam.demo')}</div>}
       {!online && (
@@ -421,7 +442,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
             : attempt.mode === 'scheduled' ? 'exam.modeScheduled'
             : attempt.mode === 'model_test' ? 'exam.modeModel' : 'exam.modeExam')}
         </Badge>
-        <div style={{ flex: '1 1 160px' }}>
+        <div className="u-grow">
           <ProgressBar value={attempt.questions.length
             ? (answeredCount / attempt.questions.length) * 100 : 0}
             ariaLabel={t('exam.progress', {
@@ -452,8 +473,8 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
         </button>
       </div>
 
-      <section className="card" style={{ marginTop: 16 }}>
-        <p className="muted" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+      <section className="ds-panel u-mt-4">
+        <p className="u-row u-small u-text-2">
           <strong>
             {t('exam.question', { n: fmt(locale, index + 1) })}
             {' · '}{t('exam.progress', {
@@ -475,7 +496,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
         <fieldset className="options">
           <legend className="question-text" id="exam-question-legend"><MathText text={question.text} /></legend>
           {question.imageUrl && (
-            <button type="button" className="btn ghost" style={{ padding: 0 }}
+            <button type="button" className="btn ghost"
               aria-label={t('exam.imageAlt')} onClick={() => setImageZoom(question.imageUrl)}>
               <SafeImage src={question.imageUrl} alt={t('exam.imageAlt')} />
             </button>
@@ -518,8 +539,8 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
                       ? ' practice-wrong' : ''}`}
                   aria-checked={selected.includes(opt.id)}
                   onClick={() => choose(opt.id)}>
-                  <span className="key" aria-hidden="true">{fmt(locale, i + 1)}</span>
-                  <span>
+                  <span className="key num" aria-hidden="true">{fmt(locale, i + 1)}</span>
+                  <span className="u-grow">
                     <MathText text={opt.text} />
                     {opt.imageUrl && (
                       <SafeImage src={opt.imageUrl} alt={t('exam.optionImageAlt')} />
@@ -546,7 +567,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
                     { value: reveals[question.id].correctNumeric })}</>
                 )}
                 {reveals[question.id].explanation && (
-                  <span style={{ display: 'block', marginTop: 6 }}>
+                  <span className="u-stack-2 u-mt-2">
                     <strong>{t('result.explanation')}:</strong>{' '}
                     <MathText text={reveals[question.id].explanation} />
                   </span>
@@ -609,12 +630,14 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
               {t('exam.abandon')}
             </Button>
           )}
-          <span className="muted" title={t('exam.shortcutsTitle')}>{t('exam.shortcutsBody')}</span>
+          <span className="u-meta" title={t('exam.shortcutsTitle')}>{t('exam.shortcutsBody')}</span>
         </div>
       </section>
 
-      <section className="card exam-hideable" style={{ marginTop: 16 }} aria-label={t('exam.palette')}>
-        <h2 style={{ marginTop: 0 }}>{t('exam.palette')}</h2>
+      <section className="ds-panel exam-hideable u-mt-4" aria-label={t('exam.palette')}>
+        <div className="ds-panel-head">
+          <h2 className="ds-panel-title">{t('exam.palette')}</h2>
+        </div>
         {palette}
       </section>
 
@@ -633,7 +656,27 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
       </BottomSheet>
 
       <Modal open={submitOpen} onClose={() => setSubmitOpen(false)} titleKey="exam.submitTitle">
-        <p>
+        <div className="ds-stat-panel u-mb-4">
+          <div>
+            <p className="ds-stat-label">{t('exam.answered')}</p>
+            <p className="ds-stat-value num">{fmt(locale, answeredCount)}</p>
+          </div>
+          <div>
+            <p className="ds-stat-label">{t('exam.unanswered')}</p>
+            <p className="ds-stat-value num">
+              {fmt(locale, attempt.questions.length - answeredCount)}
+            </p>
+          </div>
+          <div>
+            <p className="ds-stat-label">{t('exam.flagged')}</p>
+            <p className="ds-stat-value num">{fmt(locale, flagged.size)}</p>
+          </div>
+          <div>
+            <p className="ds-stat-label">{t('exam.palette')}</p>
+            <p className="ds-stat-value num">{fmt(locale, attempt.questions.length)}</p>
+          </div>
+        </div>
+        <p className="u-text-2">
           {t('exam.submitBody', {
             answered: fmt(locale, answeredCount),
             unanswered: fmt(locale, attempt.questions.length - answeredCount),

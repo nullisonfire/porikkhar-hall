@@ -7,7 +7,7 @@ import { api } from '../lib/api';
 import { countUpValue, prefersReducedMotion } from '../lib/logic';
 import {
   Badge, Button, EmptyState, ErrorState, MathText, PageHeader,
-  SafeImage, SegmentedControl, Skeleton, StatCard, StatusBadge, ToastStack,
+  SafeImage, SegmentedControl, Skeleton, StatusBadge, ToastStack,
   useToasts,
 } from '../components/ui';
 import { BarChart, ProgressRing } from '../components/charts';
@@ -203,35 +203,32 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
   });
 
   return (
-    <div className="page result-reveal" style={{ maxWidth: 860, margin: '0 auto' }}>
+    <div className="page exam-shell">
       <ToastStack items={toasts} />
-      <PageHeader titleKey="result.title" />
-      <section className="card" style={{ textAlign: 'center' }}>
-        <div className="stagger" aria-hidden="true"
-          style={{ display: 'flex', justifyContent: 'center', gap: 10, color: 'var(--warning)' }}>
-          <Icon name="sparkles" size={22} />
-          <Icon name={pct >= 65 ? 'trophy' : 'target'} size={30} />
-          <Icon name="sparkles" size={22} />
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'center', margin: '12px 0' }}>
-          <ProgressRing value={pct} size={168} stroke={14}
+      <PageHeader titleKey="result.title" actions={(
+        <Button variant="secondary" size="sm" icon="history"
+          onClick={() => navigate('/history')}>{t('result.history')}</Button>
+      )} />
+      <section className="ds-panel u-center u-stack-4">
+        <div className="u-row u-justify-center">
+          <ProgressRing value={pct} size={152} stroke={8}
             label={`${fmt(locale, Math.round(shownScore * 10) / 10, 1)} / ${fmt(locale, result.total, 1)}`}
             sublabel={`${fmt(locale, pct)}%`}
             ariaLabel={t('result.ringLabel', {
               score: fmt(locale, result.score, 1), total: fmt(locale, result.total, 1),
               pct: fmt(locale, pct),
             })}
-            tone={pct >= 70 ? 'success' : pct >= 40 ? 'warning' : 'danger'} />
+            tone="accent" />
         </div>
-        <p style={{ fontWeight: 700, fontSize: '1.1rem' }}>{t(celebrate)}</p>
-        <p style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+        <p className="ds-panel-title">{t(celebrate)}</p>
+        <p className="u-row u-justify-center num">
           <Badge tone="success" icon="checkCircle">
             {t('result.correct')}: {fmt(locale, result.correct)}
           </Badge>
           <Badge tone="danger" icon="x">{t('result.wrong')}: {fmt(locale, result.wrong)}</Badge>
           <Badge icon="eyeOff">{t('result.skipped')}: {fmt(locale, result.skipped)}</Badge>
         </p>
-        <div className="exam-actions" style={{ justifyContent: 'center' }}>
+        <div className="exam-actions u-justify-center u-mt-0">
           {result.wrong > 0 && attemptId !== 'demo' && (
             <Button icon="rotateCcw" loading={retrying} onClick={async () => {
               setRetrying(true);
@@ -256,7 +253,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
             {t('result.dashboard')}
           </Button>
         </div>
-        <div className="exam-actions" style={{ justifyContent: 'center' }}>
+        <div className="exam-actions u-justify-center u-mt-0">
           <Button variant="ghost" size="sm" icon="send" onClick={async () => {
             const nav = navigator as Navigator & {
               share?: (d: { text: string }) => Promise<void>;
@@ -274,39 +271,58 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </div>
       </section>
 
-      <div className="grid cols-3" style={{ marginTop: 20 }}>
-        <StatCard icon="target" labelKey="result.accuracy"
-          value={`${fmt(locale, accuracy)}%`} tone="success" />
-        <StatCard icon="timer" labelKey="result.timeTaken" value={timeLabel} tone="info" />
-        <StatCard icon="clock" labelKey="result.avgPerQ"
-          value={avgSeconds === null ? '—' : t('result.seconds', { count: fmt(locale, avgSeconds) })} />
+      <div className="ds-stat-panel u-mt-4">
+        <div>
+          <p className="ds-stat-label">{t('result.accuracy')}</p>
+          <p className="ds-stat-value num">{fmt(locale, accuracy)}%</p>
+        </div>
+        <div>
+          <p className="ds-stat-label">{t('result.timeTaken')}</p>
+          <p className="ds-stat-value num">{timeLabel}</p>
+        </div>
+        <div>
+          <p className="ds-stat-label">{t('result.avgPerQ')}</p>
+          <p className="ds-stat-value num">
+            {avgSeconds === null ? '—' : t('result.seconds', { count: fmt(locale, avgSeconds) })}
+          </p>
+        </div>
+        <div>
+          <p className="ds-stat-label">{t('result.correct')}</p>
+          <p className="ds-stat-value num">
+            {fmt(locale, result.correct)} / {fmt(locale, result.review.length)}
+          </p>
+        </div>
       </div>
 
       {(bySubject.length > 0 || byChapter.length > 0) && (
-        <div className="grid cols-2" style={{ marginTop: 20 }}>
+        <div className="grid cols-2 u-mt-4">
           {bySubject.length > 0 && (
-            <section className="card">
-              <h2 style={{ marginTop: 0 }}>{t('result.breakdownSubject')}</h2>
-              <p className="muted">{t('result.breakdownHint')}</p>
+            <section className="ds-panel">
+              <div className="ds-panel-head">
+                <h2 className="ds-panel-title">{t('result.breakdownSubject')}</h2>
+              </div>
+              <p className="u-small u-text-2 u-mb-4">{t('result.breakdownHint')}</p>
               <BarChart ariaLabel={t('result.breakdownSubject')} rows={bySubject} />
             </section>
           )}
           {byChapter.length > 0 && (
-            <section className="card">
-              <h2 style={{ marginTop: 0 }}>{t('result.breakdownChapter')}</h2>
-              <p className="muted">{t('result.breakdownHint')}</p>
+            <section className="ds-panel">
+              <div className="ds-panel-head">
+                <h2 className="ds-panel-title">{t('result.breakdownChapter')}</h2>
+              </div>
+              <p className="u-small u-text-2 u-mb-4">{t('result.breakdownHint')}</p>
               <BarChart ariaLabel={t('result.breakdownChapter')} rows={byChapter} />
             </section>
           )}
         </div>
       )}
 
-      <section className="card" style={{ marginTop: 20 }}>
-        <div style={{
-          display: 'flex', justifyContent: 'space-between', gap: 12,
-          flexWrap: 'wrap', alignItems: 'center',
-        }}>
-          <h2 style={{ marginTop: 0 }}>{t('result.review')}</h2>
+      <section className="ds-panel u-mt-4">
+        <div className="ds-panel-head">
+          <div className="u-stack-2">
+            <h2 className="ds-panel-title">{t('result.review')}</h2>
+            <p className="u-small u-text-2">{t('result.reviewHint')}</p>
+          </div>
           <SegmentedControl ariaLabel={t('result.review')} value={filter}
             onChange={(v) => setFilter(v as Filter)}
             options={[
@@ -317,13 +333,13 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
             ]} />
         </div>
         {filtered.length === 0
-          ? <p className="muted" role="status">{t('result.filterEmpty')}</p>
+          ? <p className="u-text-2" role="status">{t('result.filterEmpty')}</p>
           : filtered.map((q) => {
             const oc = outcome(q);
             const originalIndex = result.review.indexOf(q);
             return (
               <article className="review-item" key={q.id}>
-                <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <p className="u-row num">
                   <strong>{fmt(locale, originalIndex + 1)}.</strong>
                   <Badge tone={oc === 'correct' ? 'success' : oc === 'wrong' ? 'danger' : 'neutral'}
                     icon={oc === 'correct' ? 'checkCircle' : oc === 'wrong' ? 'x' : 'eyeOff'}>
@@ -353,24 +369,21 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                     )}
                   </>
                 ) : (
-                  <ol style={{ display: 'grid', gap: 8, paddingInlineStart: 22 }}>
+                  <ol className="u-stack-2">
                     {q.options.map((o) => {
                       const isCorrect = q.correct.includes(o.id);
                       const isSelected = q.selected.includes(o.id);
                       return (
-                        <li key={o.id} style={{
-                          ...(isCorrect ? { color: 'var(--success)', fontWeight: 700 } : {}),
-                          ...(isSelected && !isCorrect
-                            ? { color: 'var(--danger)', fontWeight: 700 } : {}),
-                        }}>
+                        <li key={o.id}
+                          className={isCorrect ? 'right' : isSelected ? 'wrong' : undefined}>
                           <MathText text={o.text} />
                           {isCorrect && <> <Icon name="checkCircle" size={16} /></>}
                           {isSelected && !isCorrect && <> <Icon name="x" size={16} /></>}
                           {isSelected && (
-                            <span className="muted"> ({t('result.yourAnswer')})</span>
+                            <span className="u-text-2"> ({t('result.yourAnswer')})</span>
                           )}
                           {isCorrect && !isSelected && (
-                            <span className="muted"> ({t('result.correctAnswer')})</span>
+                            <span className="u-text-2"> ({t('result.correctAnswer')})</span>
                           )}
                         </li>
                       );
@@ -378,10 +391,10 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                   </ol>
                 )}
                 {oc === 'skipped' && q.type !== 'numeric' && (
-                  <p className="muted">{t('result.noAnswer')}</p>
+                  <p className="u-text-2">{t('result.noAnswer')}</p>
                 )}
                 {q.explanation && (
-                  <p className="muted">
+                  <p className="u-text-2 u-mt-3">
                     <strong>{t('result.explanation')}:</strong>{' '}
                     <MathText text={q.explanation} />
                   </p>

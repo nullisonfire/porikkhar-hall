@@ -8,11 +8,11 @@ import { localized, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, Field, Modal, SegmentedControl, Skeleton, StatusBadge,
+  Badge, Button, Field, Modal, Skeleton, StatusBadge, TabPanel, Tabs,
 } from '../components/ui';
 import {
-  BoolBadge, DateCell, DetailModal, FormModal, PersonCell, TableSection, Unavailable,
-  statusOptions, useAction, useConsole, useCrud, useOptions,
+  BoolBadge, DateCell, DetailModal, FormModal, Panel, PersonCell, PreWrap,
+  Subline, TableSection, Unavailable, statusOptions, useAction, useConsole, useCrud, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -62,9 +62,7 @@ export function AnnouncementsSection() {
           { key: 'title', labelKey: 'common.titleEn', render: (r) => (
             <span><strong>{localized(r, 'title', locale)}</strong>
               {r.is_important ? <> <Badge tone="warning" icon="flag">{t('adm.ann.important')}</Badge></> : null}
-              <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>
-                {localized(r, 'body', locale).slice(0, 110)}
-              </span></span>) },
+              <Subline>{localized(r, 'body', locale).slice(0, 110)}</Subline></span>) },
           { key: 'target_type', labelKey: 'adm.ann.targetType', render: (r) => (
             <span>{str(r.target_type ?? 'all')}
               {r.target_role ? ` · ${str(r.target_role)}` : ''}
@@ -181,7 +179,7 @@ function EmailLogs() {
           ['adm.email.subjectEn', str(detail.subject)],
           ['common.status', <StatusBadge value={detail.status} />],
           ['adm.failed', str(detail.error)],
-          ['common.bodyEn', <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{str(detail.body)}</pre>],
+          ['common.bodyEn', <PreWrap>{str(detail.body)}</PreWrap>],
           ['common.createdAt', <DateCell value={detail.created_at} />],
         ] : []} />
     </div>
@@ -211,20 +209,21 @@ function EmailSend() {
   ));
   const smtp = (config?.smtp ?? {}) as Rec;
   return (
-    <div className="grid cols-2" style={{ alignItems: 'start' }}>
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>{t('adm.email.config')}</h3>
+    <div className="grid cols-2">
+      <Panel titleKey="adm.email.config">
         {configError ? <Unavailable error={configError} />
           : !config ? <Skeleton rows={3} />
           : (
-            <div className="table-wrap"><table className="table"><tbody>
-              <tr><th scope="row">{t('adm.email.mailer')}</th><td className="mono">{str(config.mailer)}</td></tr>
-              <tr><th scope="row">{t('adm.email.from')}</th>
-                <td>{str(config.from_name)} {str(config.from_address)}</td></tr>
-              <tr><th scope="row">{t('adm.email.smtpHost')}</th>
-                <td>{smtp.host_configured ? t('adm.ops.configured') : t('adm.ops.notConfigured')}</td></tr>
-              <tr><th scope="row">{t('adm.email.queue')}</th><td className="mono">{str(config.queue_connection)}</td></tr>
-            </tbody></table></div>
+            <div className="ds-list u-mb-4">
+              <div className="ds-list-row"><span className="u-meta">{t('adm.email.mailer')}</span>
+                <span className="mono u-grow">{str(config.mailer)}</span></div>
+              <div className="ds-list-row"><span className="u-meta">{t('adm.email.from')}</span>
+                <span className="u-grow">{str(config.from_name)} {str(config.from_address)}</span></div>
+              <div className="ds-list-row"><span className="u-meta">{t('adm.email.smtpHost')}</span>
+                <span className="u-grow">{smtp.host_configured ? t('adm.ops.configured') : t('adm.ops.notConfigured')}</span></div>
+              <div className="ds-list-row"><span className="u-meta">{t('adm.email.queue')}</span>
+                <span className="mono u-grow">{str(config.queue_connection)}</span></div>
+            </div>
           )}
         <Field labelKey="adm.email.to">
           <input type="email" value={testTo} placeholder={str(me?.user.email)}
@@ -235,10 +234,9 @@ function EmailSend() {
             { method: 'POST', body: { to: testTo || undefined } }), 'common.doneOk')}>
           {t('adm.testSend')}
         </Button>
-      </section>
+      </Panel>
 
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>{t('adm.send')}</h3>
+      <Panel titleKey="adm.send">
         <Field labelKey="adm.email.to">
           <input type="email" value={single.to}
             onChange={(e) => setSingle((c) => ({ ...c, to: e.target.value }))} />
@@ -270,11 +268,10 @@ function EmailSend() {
           }), 'common.doneOk')}>
           {t('adm.send')}
         </Button>
-      </section>
+      </Panel>
 
-      <section className="card">
-        <h3 style={{ marginTop: 0 }}>{t('adm.email.broadcast')}</h3>
-        <p className="muted">{t('adm.email.broadcastHint')}</p>
+      <Panel titleKey="adm.email.broadcast">
+        <p className="u-text-2 u-small u-mb-4">{t('adm.email.broadcastHint')}</p>
         <Field labelKey="adm.email.segment">
           <select value={broadcast.segment}
             onChange={(e) => setBroadcast((c) => ({ ...c, segment: e.target.value }))}>
@@ -333,7 +330,7 @@ function EmailSend() {
           })()}>
           {t('adm.email.broadcast')}
         </Button>
-      </section>
+      </Panel>
     </div>
   );
 }
@@ -343,17 +340,17 @@ export function EmailSection() {
   const [tab, setTab] = useState<'send' | 'templates' | 'logs'>('send');
   return (
     <div>
-      <SegmentedControl value={tab} onChange={setTab} ariaLabel={t('adm.sec.email')}
+      <Tabs idPrefix="adm-email" value={tab} onChange={setTab} ariaLabel={t('adm.sec.email')}
         options={[
           { value: 'send', label: t('adm.email.sendTab'), icon: 'send' },
           { value: 'templates', label: t('adm.email.templates'), icon: 'file' },
           { value: 'logs', label: t('adm.email.logs'), icon: 'list' },
         ]} />
-      <div style={{ marginTop: 16 }}>
+      <TabPanel idPrefix="adm-email" value={tab} className="u-mt-4">
         {tab === 'send' && <EmailSend />}
         {tab === 'templates' && <EmailTemplates />}
         {tab === 'logs' && <EmailLogs />}
-      </div>
+      </TabPanel>
     </div>
   );
 }
@@ -412,7 +409,7 @@ export function ContactSection() {
         rows={detail ? [
           ['common.name', <PersonCell rec={detail} />],
           ['adm.email.subjectEn', str(detail.subject)],
-          ['common.bodyEn', <span style={{ whiteSpace: 'pre-wrap' }}>{str(detail.body)}</span>],
+          ['common.bodyEn', <PreWrap>{str(detail.body)}</PreWrap>],
           ['adm.reply', str(detail.reply_body)],
           ['common.status', <StatusBadge value={detail.status} />],
           ['adm.ip', str(detail.ip_address)],
@@ -456,18 +453,20 @@ function CannedReplies({ onPick }: { onPick: (body: string) => void }) {
   if (!rows) return <Skeleton rows={3} />;
   return (
     <div>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 10 }}>
-        <strong style={{ flex: 1 }}>{t('adm.support.canned')}</strong>
+      <div className="u-row-between u-mb-4">
+        <strong className="ds-panel-title">{t('adm.support.canned')}</strong>
         <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>
           {t('admin.newItem')}
         </Button>
       </div>
-      {rows.length === 0 ? <p className="muted">{t('common.empty.title')}</p> : (
-        <div className="row-list">
+      {rows.length === 0 ? <p className="u-text-2">{t('common.empty.title')}</p> : (
+        <div className="ds-list">
           {rows.map((r) => (
-            <div key={str(r.id)} className="card" style={{ padding: 12 }}>
-              <strong>{str(r.title)}</strong>
-              <p className="muted" style={{ margin: '4px 0' }}>{localized(r, 'body', locale)}</p>
+            <div key={str(r.id)} className="ds-list-row">
+              <span className="u-grow">
+                <strong>{str(r.title)}</strong>
+                <Subline>{localized(r, 'body', locale)}</Subline>
+              </span>
               <span className="row-actions">
                 <Button variant="secondary" size="sm" icon="send"
                   onClick={() => onPick(localized(r, 'body', locale))}>{t('adm.support.useCanned')}</Button>
@@ -539,11 +538,11 @@ function ConversationView({ conversation, onClose, onChanged }: {
   };
   return (
     <Modal open onClose={onClose} wide titleKey="adm.support.conversation">
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 }}>
+      <div className="u-row u-mb-4">
         <PersonCell rec={conversation.user} fallback={conversation.user_id} />
         <StatusBadge value={conversation.status} />
-        <span className="muted">{str(conversation.subject)}</span>
-        <span style={{ flex: 1 }} />
+        <span className="u-text-2">{str(conversation.subject)}</span>
+        <span className="u-grow" />
         <span className="row-actions">
           <Button variant="secondary" size="sm" icon="userCog" loading={busy}
             onClick={() => void act('assign', { assigned_to: Number(me?.user.id) })}>
@@ -558,24 +557,24 @@ function ConversationView({ conversation, onClose, onChanged }: {
           )}
         </span>
       </div>
-      <div className="card" style={{ padding: 10, marginBottom: 10 }}>
+      <div className="ds-panel u-mb-4">
         <label className="field">
           <span>{t('adm.support.internalNote')}</span>
           <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} />
-          <small className="muted">{t('adm.support.internalNoteHint')}</small>
+          <small className="u-text-2">{t('adm.support.internalNoteHint')}</small>
         </label>
         <Button variant="secondary" size="sm" icon="check" loading={busy}
           onClick={() => void saveNote()}>{t('common.save')}</Button>
       </div>
-      <div ref={logRef} className="chat-log" style={{ maxHeight: 340, overflowY: 'auto' }}>
+      <div ref={logRef} className="chat-log">
         {messages === null ? <Skeleton rows={3} />
-          : messages.length === 0 ? <p className="muted">{t('support.empty')}</p>
+          : messages.length === 0 ? <p className="u-text-2">{t('support.empty')}</p>
           : messages.map((m) => {
             const mine = str(m.sender_id) === str(me?.user.id);
             return (
               <div key={str(m.id)} className={`bubble${mine ? ' mine' : ''}`}>
-                <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{str(m.body)}</p>
-                <span className="muted" style={{ fontSize: '.8em' }}>
+                <p><PreWrap>{str(m.body)}</PreWrap></p>
+                <span className="u-meta">
                   {mine ? t('support.staff') : t('support.you')} · <DateCell value={m.created_at} />
                 </span>
               </div>
@@ -583,11 +582,11 @@ function ConversationView({ conversation, onClose, onChanged }: {
           })}
       </div>
       {showCanned && (
-        <div style={{ marginTop: 12 }}>
+        <div className="u-mt-3">
           <CannedReplies onPick={(body) => { setDraft(body); setShowCanned(false); }} />
         </div>
       )}
-      <div className="chat-form" style={{ marginTop: 12 }}>
+      <div className="chat-form">
         <input className="input" value={draft} placeholder={t('adm.support.messagePlaceholder')}
           aria-label={t('adm.reply')}
           onChange={(e) => setDraft(e.target.value)}

@@ -133,4 +133,11 @@ export const enExam: Record<keyof typeof bnExam, string> = {
   "exam.practiceCorrectNumeric": "Correct answer: {value}",
   "exam.practiceCheckFailed": "Could not check. Review your connection and try again.",
   "result.print": "Print / PDF",
+  "setup.scopeTitle": "Subject & chapters",
+  "setup.instructionsTitle": "Before you start",
+  "setup.instructionTimer": "The timer runs once you start; the exam submits itself when time is up.",
+  "setup.instructionAutosave": "Every answer saves automatically — a local draft survives a lost connection.",
+  "setup.instructionReview": "Jump to any question from the palette and flag the hard ones for review.",
+  "result.history": "Exam history",
+  "result.reviewHint": "Your answer, the correct answer and the explanation for every question.",
 };

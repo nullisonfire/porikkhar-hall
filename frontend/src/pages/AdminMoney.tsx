@@ -14,8 +14,8 @@ import {
   Badge, Button, Field, Modal, ProgressBar, SafeImage, Skeleton, StatusBadge,
 } from '../components/ui';
 import {
-  BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, TableSection,
-  Unavailable, isUnavailable, statusOptions, useAction, useConsole, useCrud, useOptions,
+  BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, ScrollRegion,
+  Subline, TableSection, Unavailable, isUnavailable, statusOptions, useAction, useConsole, useCrud, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -55,15 +55,14 @@ export function PlansSection() {
   };
   return (
     <div>
-      <p className="muted">{t('adm.plan.scopeHint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.plan.scopeHint')}</p>
       <TableSection endpoint="/admin/plans" searchParam={null} emptyIcon="card" reloadKey={reloadKey}
         toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
         columns={[
           { key: 'name', labelKey: 'common.name', render: (r) => <strong>{localized(r, 'name', locale)}</strong> },
           { key: 'price', labelKey: 'common.price', render: (r) => (
             <span><MoneyCell value={r.promo_price ?? r.price} />
-              {r.promo_price ? <span className="muted" style={{ textDecoration: 'line-through', marginInlineStart: 6 }}>
-                <MoneyCell value={r.price} /></span> : null}</span>) },
+              {r.promo_price ? <> <s className="u-text-2"><MoneyCell value={r.price} /></s></> : null}</span>) },
           { key: 'duration_days', labelKey: 'admin.durationDays', render: (r) => <NumCell value={r.duration_days} /> },
           { key: 'level_id', labelKey: 'adm.level', render: (r) => levelName(r.level_id) },
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
@@ -228,7 +227,7 @@ function SenderMismatchBadge({ row }: { row: Rec }) {
   return (
     <span>
       <Badge tone="warning" icon="alert">{t('adm.payment.senderMismatch')}</Badge>
-      {reason && <span className="muted" style={{ display: 'block' }}>{reason}</span>}
+      {reason && <Subline>{reason}</Subline>}
     </span>
   );
 }
@@ -270,14 +269,14 @@ function StepUpApproveModal({ row, onClose, onDone }: {
             {t('adm.payment.senderMismatchHint')}
           </span>
         </div>
-      ) : <p className="muted">{t('adm.stepUp.body')}</p>}
+      ) : <p className="u-text-2">{t('adm.stepUp.body')}</p>}
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Field labelKey="auth.password" error={failed ? t('adm.stepUp.failed') : undefined}>
           <input type="password" required autoComplete="current-password" value={password}
             onChange={(e) => setPassword(e.target.value)} />
         </Field>
-        <div className="exam-actions" style={{ marginTop: 8 }}>
-          <Button variant="success" type="submit" loading={busy} icon="check">
+        <div className="u-row u-mt-4">
+          <Button variant="primary" type="submit" loading={busy} icon="check">
             {t('admin.approve')}
           </Button>
           <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
@@ -348,7 +347,7 @@ export function PaymentsSection() {
           <>
             <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
             {row.status === 'submitted' && can('approve_payments') && (
-              <Button variant="success" size="sm" icon="check" onClick={() => void approve(row, reload)}>
+              <Button variant="primary" size="sm" icon="check" onClick={() => void approve(row, reload)}>
                 {t('admin.approve')}
               </Button>
             )}
@@ -377,14 +376,12 @@ export function PaymentsSection() {
             ? [['adm.payment.senderFlag', (
               <span>
                 <SenderMismatchBadge row={detail} />
-                <span className="muted" style={{ display: 'block' }}>
-                  {t('adm.payment.senderMismatchHint')}
-                </span>
+                <Subline>{t('adm.payment.senderMismatchHint')}</Subline>
               </span>)] as [MessageKey, ReactNode]]
             : []),
           ['adm.payment.bank', str(detail.bank_name)],
           ['adm.payment.receipt', receiptUrl(detail)
-            ? <SafeImage src={receiptUrl(detail)} alt={t('adm.payment.receipt')} className="receipt-img" />
+            ? <SafeImage src={receiptUrl(detail)} alt={t('adm.payment.receipt')} />
             : t('adm.payment.noReceipt')],
           ['adm.payment.adminNote', str(detail.admin_note)],
           ['common.status', <StatusBadge value={detail.status} />],
@@ -415,7 +412,7 @@ export function PaymentsSection() {
           if (ok) setRefunding(null);
           return ok;
         }}>
-        <p className="muted">{t('adm.payment.refundHint')}</p>
+        <p className="u-text-2">{t('adm.payment.refundHint')}</p>
       </FormModal>
     </div>
   );
@@ -428,18 +425,18 @@ function VoucherCodesModal({ codes, onClose }: { codes: string[]; onClose: () =>
   return (
     <Modal open onClose={onClose} titleKey="admin.voucherCode">
       <div className="alert warn" role="alert"><Icon name="alert" size={18} />{t('adm.voucher.codeOnce')}</div>
-      <div className="row-list" style={{ maxHeight: 320, overflowY: 'auto' }}>
+      <ScrollRegion maxHeight={320}><div className="ds-list">
         {codes.map((code) => (
-          <div key={code} className="card" style={{ padding: 10, display: 'flex', gap: 10, alignItems: 'center' }}>
-            <span className="mono" style={{ flex: 1 }}>{code}</span>
+          <div key={code} className="ds-list-row">
+            <span className="mono u-grow">{code}</span>
             <Button variant="secondary" size="sm" icon="copy"
               onClick={() => void navigator.clipboard?.writeText(code).then(() => toast(t('adm.copied')))}>
               {t('adm.copy')}
             </Button>
           </div>
         ))}
-      </div>
-      <div className="exam-actions" style={{ marginTop: 12 }}>
+      </div></ScrollRegion>
+      <div className="u-row u-mt-3">
         <Button variant="secondary" icon="copy"
           onClick={() => void navigator.clipboard?.writeText(codes.join('\n')).then(() => toast(t('adm.copied')))}>
           {t('adm.copy')}
@@ -465,7 +462,7 @@ function RedemptionsModal({ voucher, onClose }: { voucher: Rec; onClose: () => v
     <Modal open onClose={onClose} wide titleKey="adm.voucher.redemptions">
       {error ? <Unavailable error={error} />
         : rows === null ? <Skeleton rows={3} variant="table" />
-        : rows.length === 0 ? <p className="muted">{t('common.empty.title')}</p>
+        : rows.length === 0 ? <p className="u-text-2">{t('common.empty.title')}</p>
         : (
           <div className="table-wrap"><table className="table">
             <thead><tr>
@@ -518,14 +515,14 @@ function VoucherStepUpModal({ onClose, onConfirm }: {
   };
   return (
     <Modal open onClose={onClose} titleKey="adm.stepUp.title">
-      <p className="muted">{t('adm.voucher.stepUpBody')}</p>
+      <p className="u-text-2">{t('adm.voucher.stepUpBody')}</p>
       <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Field labelKey="auth.password" error={failed ? t('adm.stepUp.failed') : undefined}>
           <input type="password" required autoComplete="current-password" value={password}
             onChange={(e) => setPassword(e.target.value)} />
         </Field>
-        <div className="exam-actions" style={{ marginTop: 8 }}>
-          <Button variant="success" type="submit" loading={busy} icon="lock">
+        <div className="u-row u-mt-4">
+          <Button variant="primary" type="submit" loading={busy} icon="lock">
             {t('common.confirm')}
           </Button>
           <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
@@ -677,12 +674,12 @@ export function VouchersSection() {
           { key: 'type', labelKey: 'admin.voucherType', render: (r) => <StatusBadge value={r.type} /> },
           { key: 'discount', labelKey: 'admin.discountValue', render: (r) => r.type === 'discount'
             ? <span className="num">{str(r.discount_value)}{r.discount_type === 'percent' ? '%' : ''}</span>
-            : <span className="muted">{'—'}</span> },
+            : <span className="u-text-2">{'—'}</span> },
           { key: 'usage', labelKey: 'adm.voucher.usage', render: (r) => {
             const used = Number(r.redeemed_count) || 0;
             const max = Number(r.max_redemptions) || 0;
             return (
-              <span style={{ display: 'block', minWidth: 110 }}>
+              <span className="u-stack-2">
                 <span className="num">{formatNumber(locale, used)}{max ? ` / ${formatNumber(locale, max)}` : ''}</span>
                 {max > 0 && <ProgressBar value={(used / max) * 100} ariaLabel={t('adm.voucher.usage')} />}
               </span>);

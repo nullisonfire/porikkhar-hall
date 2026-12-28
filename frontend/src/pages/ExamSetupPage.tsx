@@ -150,14 +150,13 @@ export function ExamSetupPage() {
   }
 
   const toggleRow = (label: string, checked: boolean, set: (v: boolean) => void) => (
-    <div style={{
-      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-      padding: '10px 0', borderTop: '1px solid var(--border-hairline)',
-    }}>
-      <span>{label}</span>
+    <div className="ds-list-row">
+      <span className="u-grow">{label}</span>
       <Switch checked={checked} label={label} onChange={set} />
     </div>
   );
+
+  const chip = (on: boolean) => (on ? 'primary' : 'secondary') as 'primary' | 'secondary';
 
   return (
     <LoginGate>
@@ -167,7 +166,7 @@ export function ExamSetupPage() {
         {activeAttemptId && (
           <div className="alert warn" role="alert">
             <Icon name="timer" size={18} />
-            <span style={{ flex: 1 }}>{t('setup.activeAttempt')}</span>
+            <span className="u-grow">{t('setup.activeAttempt')}</span>
             <Button size="sm" icon="play"
               onClick={() => navigate(activeAttemptId === 'dashboard'
                 ? '/dashboard' : `/exam/${activeAttemptId}`)}>
@@ -175,9 +174,31 @@ export function ExamSetupPage() {
             </Button>
           </div>
         )}
+        <section className="ds-panel u-mb-6" aria-label={t('setup.instructionsTitle')}>
+          <div className="ds-panel-head">
+            <h2 className="ds-panel-title">{t('setup.instructionsTitle')}</h2>
+          </div>
+          <div className="grid cols-3">
+            {(['setup.instructionTimer', 'setup.instructionAutosave',
+              'setup.instructionReview'] as const).map((key, i) => (
+              <p key={key} className="u-stack-2">
+                <span className="mono u-text-3" aria-hidden="true">
+                  {fmt(locale, i + 1).padStart(2, '০')}
+                </span>
+                <span className="u-small u-text-2">{t(key)}</span>
+              </p>
+            ))}
+          </div>
+        </section>
         <form onSubmit={onSubmit}>
-          <div className="grid cols-2 stagger" style={{ alignItems: 'start' }}>
-            <section className="card">
+          <div className="grid cols-2">
+            <section className="ds-panel">
+              <div className="ds-panel-head">
+                <h2 className="ds-panel-title">{t('setup.scopeTitle')}</h2>
+                {level && (level.is_free === true
+                  ? <Badge tone="success" icon="checkCircle">{t('setup.freeLevel')}</Badge>
+                  : <Badge tone="warning" icon="crown">{t('setup.premiumLevel')}</Badge>)}
+              </div>
               <Field labelKey="setup.track">
                 <select value={str(track?.id)} required
                   onChange={(e) => { setTrackId(e.target.value); setLevelId(''); setSubjectId(''); setChapterIds(new Set()); }}>
@@ -196,13 +217,6 @@ export function ExamSetupPage() {
                   ))}
                 </select>
               </Field>
-              {level && (
-                <p>
-                  {level.is_free === true
-                    ? <Badge tone="success" icon="checkCircle">{t('setup.freeLevel')}</Badge>
-                    : <Badge tone="warning" icon="crown">{t('setup.premiumLevel')}</Badge>}
-                </p>
-              )}
               <Field labelKey="setup.subject">
                 <select value={subjectId}
                   onChange={(e) => { setSubjectId(e.target.value); setChapterIds(new Set()); }}>
@@ -212,72 +226,65 @@ export function ExamSetupPage() {
                   ))}
                 </select>
               </Field>
-              <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
-                <legend style={{ fontWeight: 600, marginBottom: 6 }}>
+              <fieldset className="options u-mt-0">
+                <legend className="ds-panel-title">
                   {t('setup.chapters')}
                   {chapterIds.size > 0
                     ? ` · ${t('setup.chaptersSelected', { count: fmt(locale, chapterIds.size) })}`
                     : ''}
                 </legend>
-                <p className="muted" style={{ marginTop: 0 }}>{t('setup.chaptersHint')}</p>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="badge" aria-pressed={chapterIds.size === 0}
-                    style={{
-                      cursor: 'pointer', minHeight: 36, padding: '6px 14px',
-                      ...(chapterIds.size === 0
-                        ? { background: 'var(--accent)', color: 'var(--on-accent)' } : {}),
-                    }}
+                <p className="u-small u-text-2">{t('setup.chaptersHint')}</p>
+                <div className="u-row">
+                  <Button size="sm" variant={chip(chapterIds.size === 0)}
+                    aria-pressed={chapterIds.size === 0}
+                    icon={chapterIds.size === 0 ? 'check' : undefined}
                     onClick={() => setChapterIds(new Set())}>
                     {t('setup.chaptersAll')}
-                  </button>
+                  </Button>
                   {chapters.map((c) => {
                     const on = chapterIds.has(str(c.id));
                     return (
-                      <button key={str(c.id)} type="button" className="badge" aria-pressed={on}
-                        style={{
-                          cursor: 'pointer', minHeight: 36, padding: '6px 14px',
-                          ...(on ? { background: 'var(--accent)', color: 'var(--on-accent)' } : {}),
-                        }}
+                      <Button key={str(c.id)} size="sm" variant={chip(on)}
+                        aria-pressed={on} icon={on ? 'check' : undefined}
                         onClick={() => setChapterIds((cur) => {
                           const next = new Set(cur);
                           if (next.has(str(c.id))) next.delete(str(c.id));
                           else next.add(str(c.id));
                           return next;
                         })}>
-                        {on && <Icon name="check" size={14} />}
                         {localized(c, 'name', locale)}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
               </fieldset>
             </section>
-            <div style={{ display: 'grid', gap: 20 }}>
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('setup.mode')}</h2>
-                <div className="grid cols-2">
+            <div className="u-stack-4">
+              <section className="ds-panel">
+                <div className="ds-panel-head">
+                  <h2 className="ds-panel-title">{t('setup.mode')}</h2>
+                </div>
+                <div className="grid cols-2" role="radiogroup" aria-label={t('setup.mode')}>
                   {([
                     ['practice', 'setup.mode.practice', 'setup.modePracticeBody', 'bookOpen', practiceOff],
                     ['exam', 'setup.mode.exam', 'setup.modeExamBody', 'clipboard', examOff],
                   ] as const).map(([value, title, body, icon, off]) => (
-                    <button key={value} type="button" disabled={off} aria-pressed={mode === value}
-                      onClick={() => setMode(value)}
-                      className="card"
-                      style={{
-                        textAlign: 'start', cursor: off ? 'not-allowed' : 'pointer',
-                        font: 'inherit', color: 'inherit',
-                        borderColor: mode === value ? 'var(--accent)' : undefined,
-                        background: mode === value ? 'var(--accent-soft)' : undefined,
-                        opacity: off ? 0.55 : 1,
-                      }}>
-                      <span className="icon-tile" aria-hidden="true"><Icon name={icon} size={20} /></span>
-                      <strong style={{ display: 'block', marginTop: 8 }}>{t(title)}</strong>
-                      <span className="muted">{off ? t('setup.modeDisabled') : t(body)}</span>
+                    <button key={value} type="button" disabled={off} role="radio"
+                      aria-checked={mode === value}
+                      onClick={() => setMode(value)} className="option">
+                      <Icon name={icon} size={20} />
+                      <span className="u-stack-2 u-grow">
+                        <strong>{t(title)}</strong>
+                        <span className="u-small u-text-2">
+                          {off ? t('setup.modeDisabled') : t(body)}
+                        </span>
+                      </span>
+                      {mode === value && <Icon name="checkCircle" size={19} />}
                     </button>
                   ))}
                 </div>
-                <h3>{t('setup.presetTitle')}</h3>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <h3 className="ds-panel-title u-mt-6 u-mb-4">{t('setup.presetTitle')}</h3>
+                <div className="u-row">
                   <Button variant="secondary" size="sm" icon="zap"
                     onClick={() => applyPreset(10, 10)}>{t('setup.presetQuick')}</Button>
                   <Button variant="secondary" size="sm" icon="target"
@@ -286,23 +293,18 @@ export function ExamSetupPage() {
                     onClick={() => applyPreset(50, 60)}>{t('setup.presetFull')}</Button>
                 </div>
                 <Field labelKey="setup.count">
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div className="u-row">
                     {COUNT_PRESETS.map((n) => (
-                      <button key={n} type="button" className="badge" aria-pressed={count === n}
-                        style={{
-                          cursor: 'pointer', minHeight: 36, padding: '6px 14px',
-                          ...(count === n
-                            ? { background: 'var(--accent)', color: 'var(--on-accent)' } : {}),
-                        }}
+                      <Button key={n} size="sm" variant={chip(count === n)}
+                        aria-pressed={count === n}
                         onClick={() => {
                           setCount(n);
                           if (!durationTouched) setDuration(n);
                         }}>
-                        {fmt(locale, n)}
-                      </button>
+                        <span className="num">{fmt(locale, n)}</span>
+                      </Button>
                     ))}
-                    <button type="button" className="badge" disabled={!eligible}
-                      style={{ cursor: eligible ? 'pointer' : 'not-allowed', minHeight: 36, padding: '6px 14px' }}
+                    <Button size="sm" variant="secondary" disabled={!eligible}
                       onClick={() => {
                         if (!eligible) return;
                         const n = Math.min(200, eligible);
@@ -311,7 +313,7 @@ export function ExamSetupPage() {
                       }}>
                       {t('setup.countPresetAll')}
                       {eligible ? ` (${fmt(locale, eligible)})` : ''}
-                    </button>
+                    </Button>
                     <input type="number" min={1} max={200} value={count} required
                       aria-label={t('setup.count')} style={{ width: 110 }}
                       onChange={(e) => {
@@ -322,24 +324,22 @@ export function ExamSetupPage() {
                   </div>
                 </Field>
                 <Field labelKey="setup.duration">
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div className="u-row">
                     {DURATION_PRESETS.map((n) => (
-                      <button key={n} type="button" className="badge" aria-pressed={duration === n}
-                        style={{
-                          cursor: 'pointer', minHeight: 36, padding: '6px 14px',
-                          ...(duration === n
-                            ? { background: 'var(--accent)', color: 'var(--on-accent)' } : {}),
-                        }}
+                      <Button key={n} size="sm" variant={chip(duration === n)}
+                        aria-pressed={duration === n}
                         onClick={() => { setDuration(n); setDurationTouched(true); }}>
-                        {t('common.minutes', { count: fmt(locale, n) })}
-                      </button>
+                        <span className="num">
+                          {t('common.minutes', { count: fmt(locale, n) })}
+                        </span>
+                      </Button>
                     ))}
                     <input type="number" min={1} max={600} value={duration} required
                       aria-label={t('setup.duration')} style={{ width: 110 }}
                       onChange={(e) => { setDuration(num(e.target.value)); setDurationTouched(true); }} />
                   </div>
                 </Field>
-                {!durationTouched && <p className="muted">{t('setup.durationAuto')}</p>}
+                {!durationTouched && <p className="u-small u-text-2">{t('setup.durationAuto')}</p>}
                 <Field labelKey="setup.difficulty">
                   <SegmentedControl ariaLabel={t('setup.difficulty')} value={difficulty}
                     onChange={setDifficulty}
@@ -351,38 +351,46 @@ export function ExamSetupPage() {
                     ]} />
                 </Field>
               </section>
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('setup.filtersTitle')}</h2>
+              <section className="ds-panel">
+                <div className="ds-panel-head">
+                  <h2 className="ds-panel-title">{t('setup.filtersTitle')}</h2>
+                </div>
+                <div className="ds-list">
                 {toggleRow(t('setup.randomize'), randomize, setRandomize)}
                 {toggleRow(t('setup.randomizeOptions'), randomizeOptions, setRandomizeOptions)}
                 {toggleRow(t('setup.onlyWrong'), onlyWrong, setOnlyWrong)}
                 {toggleRow(t('setup.onlyFavourites'), onlyFavourites, setOnlyFavourites)}
                 {toggleRow(t('setup.excludeMastered'), excludeMastered, setExcludeMastered)}
-                <p className="muted">{t('setup.filtersNote')}</p>
+                </div>
+                <p className="u-small u-text-2 u-mt-3">{t('setup.filtersNote')}</p>
               </section>
             </div>
           </div>
-          <section className="card" style={{ marginTop: 20 }}>
-            <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span className="icon-tile" aria-hidden="true"><Icon name="scale" size={22} /></span>
-              <div style={{ flex: '1 1 280px' }}>
-                <strong>{t('setup.negativeTitle')}</strong>
-                <p className="muted" style={{ margin: '2px 0 0' }}>{t('setup.negativeBody')}</p>
+          <section className="ds-panel u-mt-4">
+            <div className="u-row-between">
+              <div className="u-grow u-stack-2">
+                <strong className="u-row">
+                  <Icon name="scale" size={18} />{t('setup.negativeTitle')}
+                </strong>
+                <p className="u-small u-text-2">{t('setup.negativeBody')}</p>
               </div>
-              <div aria-live="polite">
-                <strong>{t('setup.eligible')}: </strong>
+              <div aria-live="polite" className="u-stack-2">
+                <span className="ds-stat-label">{t('setup.eligible')}</span>
                 {eligibleState === 'checking'
-                  ? <span className="muted">{t('setup.eligibleChecking')}</span>
+                  ? <span className="u-text-2">{t('setup.eligibleChecking')}</span>
                   : eligible !== null
-                    ? <Badge tone={eligible === 0 ? 'danger' : eligible < count ? 'warning' : 'success'}>
-                        {t('setup.eligibleCount', { count: fmt(locale, eligible) })}
-                      </Badge>
-                    : <span className="muted">{t('setup.eligibleUnknown')}</span>}
+                    ? <span className="ds-stat-value num">{fmt(locale, eligible)}</span>
+                    : <span className="u-text-2">{t('setup.eligibleUnknown')}</span>}
+                {eligible !== null && eligible > 0 && (
+                  <span className="ds-stat-hint">
+                    {t('setup.eligibleCount', { count: fmt(locale, eligible) })}
+                  </span>
+                )}
                 {eligible !== null && eligible === 0 && (
                   <p className="field-error" role="alert">{t('setup.eligibleNone')}</p>
                 )}
                 {eligible !== null && eligible > 0 && eligible < count && (
-                  <p className="muted">
+                  <p className="u-small u-text-2">
                     {t('setup.eligibleLess', {
                       wanted: fmt(locale, count), count: fmt(locale, eligible),
                     })}
@@ -390,7 +398,8 @@ export function ExamSetupPage() {
                 )}
               </div>
             </div>
-            <p style={{ fontWeight: 700 }}>
+            <hr className="ds-divider" />
+            <p className="ds-panel-title">
               {t('setup.summaryTitle')}: {localized(track ?? {}, 'name', locale)}
               {level ? ` · ${localized(level, 'name', locale)}` : ''}
               {subject ? ` · ${localized(subject, 'name', locale)}` : ''}
@@ -400,28 +409,28 @@ export function ExamSetupPage() {
                 mode: t(mode === 'practice' ? 'exam.modePractice' : 'exam.modeExam'),
               })}
             </p>
-            <Button type="submit" size="lg" icon="play" loading={busy}
-              disabled={eligible === 0} style={{ width: '100%' }}>
+            <Button type="submit" size="lg" icon="play" loading={busy} className="u-full u-mt-4"
+              disabled={eligible === 0}>
               {t('setup.start')}
             </Button>
           </section>
         </form>
-        <section style={{ marginTop: 28 }}>
-          <div className="section-head">
-            <h2>{t('setup.scheduledTitle')}</h2>
+        <section className="u-mt-8">
+          <div className="ds-panel-head">
+            <h2 className="ds-panel-title">{t('setup.scheduledTitle')}</h2>
             <Button variant="secondary" size="sm" onClick={() => navigate('/scheduled')}>
               {t('stu.viewAll')}
             </Button>
           </div>
           {scheduled.loading ? <Skeleton rows={2} variant="cards" />
             : scheduledExams.length === 0
-              ? <p className="muted">{t('setup.scheduledEmpty')}</p>
+              ? <p className="u-text-2">{t('setup.scheduledEmpty')}</p>
               : (
                 <div className="grid cols-2">
                   {scheduledExams.slice(0, 4).map((exam) => (
-                    <article className="card" key={str(exam.id)}>
-                      <h3 style={{ marginTop: 0 }}>{localized(exam, 'title', locale)}</h3>
-                      <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <article className="ds-panel u-stack-3" key={str(exam.id)}>
+                      <h3 className="ds-panel-title">{localized(exam, 'title', locale)}</h3>
+                      <p className="u-row">
                         <StatusBadge value={exam.mode} />
                         {exam.is_open
                           ? <Badge tone="success" icon="zap">{t('scheduled.openNow')}</Badge>
@@ -429,7 +438,7 @@ export function ExamSetupPage() {
                               {t('scheduled.startsIn', { date: formatDate(locale, exam.starts_at) })}
                             </Badge>}
                       </p>
-                      <p className="muted">
+                      <p className="u-small u-text-2 num">
                         {t('common.minutes', { count: fmt(locale, num(exam.duration_minutes)) })}
                         {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
                       </p>

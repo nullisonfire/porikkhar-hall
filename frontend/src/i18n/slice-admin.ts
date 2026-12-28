@@ -427,4 +427,7 @@ export const bnAdmin = {
   'adm.q.importCommitHint': 'কমিটের আগে ড্রাই-রান প্রিভিউ চালান; লেখা বদলালে আবার প্রিভিউ লাগবে।',
   'adm.method.bkash': 'বিকাশ', 'adm.method.nagad': 'নগদ', 'adm.method.rocket': 'রকেট',
   'adm.method.upay': 'উপায়', 'adm.method.bank': 'ব্যাংক',
+  'adm.clearSelection': 'বাছাই মুছুন',
+  'adm.dash.queue': 'অপেক্ষমাণ কাজ',
+  'adm.dash.catalog': 'ক্যাটালগ',
 } as const;

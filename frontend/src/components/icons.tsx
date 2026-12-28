@@ -103,11 +103,15 @@ const P: Record<string, string[]> = {
   scale: ['M12 3v18M8 21h8', 'M12 6 6 6m6 0 6 0', 'M6 6 3.5 12a3.5 3.5 0 0 0 5 0z', 'M18 6l-2.5 6a3.5 3.5 0 0 0 5 0z'],
   building: ['M5 21V4h10v17', 'M15 9h4v12', 'M3 21h18', 'M8.5 8h.5M11.5 8h.5M8.5 12h.5M11.5 12h.5M8.5 16h.5M11.5 16h.5'],
   thumbsUp: ['M7 21H4V10h3z', 'M7 10l4.5-7c1.8 0 3 1.2 3 3l-.7 3H20a2 2 0 0 1 2 2.4l-1.2 7A2 2 0 0 1 18.8 20H7'],
+  gauge: ['M4 15a8 8 0 1 1 16 0', 'M12 15l4.5-4.5', 'M3.5 19.5h17'],
+  languages: ['M4 6h9M8.5 4v2c0 3.5-2 6.8-4.5 8.5M6 9.5c1 2.3 3 4.3 5.5 5.5', 'M12.5 20l4.5-9 4.5 9M14 16.5h6'],
+  arrowUpRight: ['M6 18 18 6', 'M9 6h9v9'],
+  circleDot: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z'],
 };
 
 export type IconName = keyof typeof P;
 
-export function Icon({ name, size = 20, className, style, strokeWidth = 1.9 }: {
+export function Icon({ name, size = 20, className, style, strokeWidth = 1.75 }: {
   name: IconName; size?: number; className?: string;
   style?: CSSProperties; strokeWidth?: number;
 }) {

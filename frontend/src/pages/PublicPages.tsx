@@ -70,10 +70,84 @@ const countAll = (tracks: TreeNode[], key: 'levels' | 'subjects' | 'chapters'): 
     : key === 'subjects' ? (t.levels ?? []).reduce((a, l) => a + (l.subjects?.length ?? 0), 0)
     : (t.levels ?? []).reduce((a, l) => a + (l.subjects ?? [])
       .reduce((b, s) => b + (s.chapters?.length ?? 0), 0), 0)), 0);
-const TRACK_GRADS = ['grad-teal', 'grad-blue', 'grad-violet', 'grad-amber', 'grad-navy'] as const;
 const TRACK_ICONS: IconName[] = ['sparkles', 'bookOpen', 'graduation', 'building', 'scale', 'target'];
 
 // --- Landing ------------------------------------------------------------------
+// Editorial hero + interactive product panel built from real UI patterns
+// (illustrative question, no fake stats/testimonials), benefits, real
+// catalog tracks, how-it-works, real plans, FAQ, CTA. No stock photos,
+// no gradient bands.
+function ProductPanel() {
+  const { t, locale } = useApp();
+  const [picked, setPicked] = useState(0);
+  const fmt = (n: number) => formatNumber(locale, n);
+  const options: MessageKey[] = [
+    'landing.mock.opt1', 'landing.mock.opt2', 'landing.mock.opt3', 'landing.mock.opt4',
+  ];
+  const keys = ['A', 'B', 'C', 'D'];
+  return (
+    <div className="hero-mock">
+      <div className="mock-bar">
+        <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+        <span>{t('landing.mock.title')}</span>
+        <span className="mock-live"><span className="dot" aria-hidden="true" />{t('landing.mock.live')}</span>
+      </div>
+      <div className="mock-body">
+        <div className="mock-main">
+          <div className="mock-qmeta">
+            <span>{t('common.of', { a: fmt(3), b: fmt(10) })}</span>
+            <span className="mock-timer"><Icon name="timer" size={15} />{fmt(14)}:{fmt(32)}</span>
+          </div>
+          <div className="progress" aria-hidden="true">
+            <div style={{ transform: 'scaleX(0.3)' }} />
+          </div>
+          <p className="mock-question">{t('landing.mock.q')}</p>
+          <div className="mock-options" role="radiogroup" aria-label={t('landing.mock.try')}>
+            {options.map((key, i) => (
+              <button key={key} type="button" role="radio" className="mock-option"
+                aria-checked={picked === i} onClick={() => setPicked(i)}>
+                <span className="key" aria-hidden="true">{keys[i]}</span>
+                <span>{t(key)}</span>
+                {picked === i && <Icon name="check" size={17} className="mock-check" />}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mock-side" aria-hidden="true">
+          <div>
+            <p className="mock-label">{t('landing.mock.palette')}</p>
+            <div className="mock-palette">
+              {Array.from({ length: 10 }, (_, i) => (
+                <span key={i} className={i < 2 ? 'done' : i === 2 ? 'current' : undefined}>
+                  {fmt(i + 1)}
+                </span>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="mock-label">{t('landing.mock.result')}</p>
+            <div className="mock-result">
+              <span className="icon-tile tone-success"><Icon name="checkCircle" size={20} /></span>
+              <p className="mock-value">{t('landing.b2.title')}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="mock-flow">
+        <div className="mock-steps">
+          {(['landing.mock.flow1', 'landing.mock.flow2', 'landing.mock.flow3'] as MessageKey[])
+            .map((key, i) => (
+              <span className="mock-step" key={key}>
+                <Icon name={(['bookOpen', 'timer', 'rotateCcw'] as IconName[])[i]} size={17} />
+                {t(key)}
+              </span>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function LandingPage() {
   const { t, locale, navigate, me } = useApp();
   const { tracks, error, reload } = useCatalogTree();
@@ -93,19 +167,13 @@ export function LandingPage() {
       .catch((e: unknown) => setPlansError(e));
   }, []);
   const fmt = (n: number) => formatNumber(locale, n);
-  const stats: { icon: IconName; value: number | null; labelKey: MessageKey }[] = [
-    { icon: 'layers', value: tracks?.length ?? null, labelKey: 'landing.stats.tracks' },
-    { icon: 'graduation', value: tracks ? countAll(tracks, 'levels') : null, labelKey: 'landing.stats.levels' },
-    { icon: 'bookOpen', value: tracks ? countAll(tracks, 'subjects') : null, labelKey: 'landing.stats.subjects' },
-    { icon: 'list', value: tracks ? countAll(tracks, 'chapters') : null, labelKey: 'landing.stats.chapters' },
-  ];
-  const features: { icon: IconName; title: MessageKey; body: MessageKey }[] = [
-    { icon: 'shield', title: 'landing.f1.title', body: 'landing.f1.body' },
-    { icon: 'layers', title: 'landing.f2.title', body: 'landing.f2.body' },
-    { icon: 'zap', title: 'landing.f3.title', body: 'landing.f3.body' },
-    { icon: 'rotateCcw', title: 'landing.f4.title', body: 'landing.f4.body' },
-    { icon: 'trending', title: 'landing.f5.title', body: 'landing.f5.body' },
-    { icon: 'scale', title: 'landing.f6.title', body: 'landing.f6.body' },
+  const benefits: { icon: IconName; title: MessageKey; body: MessageKey }[] = [
+    { icon: 'target', title: 'landing.b1.title', body: 'landing.b1.body' },
+    { icon: 'zap', title: 'landing.b2.title', body: 'landing.b2.body' },
+    { icon: 'rotateCcw', title: 'landing.b3.title', body: 'landing.b3.body' },
+    { icon: 'users', title: 'landing.b4.title', body: 'landing.b4.body' },
+    { icon: 'languages', title: 'landing.b5.title', body: 'landing.b5.body' },
+    { icon: 'gauge', title: 'landing.b6.title', body: 'landing.b6.body' },
   ];
   const faqs: [MessageKey, MessageKey][] = [
     ['landing.faq.q1', 'landing.faq.a1'], ['landing.faq.q2', 'landing.faq.a2'],
@@ -117,79 +185,58 @@ export function LandingPage() {
   return (
     <div className="landing page">
       <section className="hero">
-        <div className="wrap hero-grid">
-          <div className="stagger">
-            <span className="hero-pill"><Icon name="sparkles" size={15} />{t('landing.eyebrow')}</span>
-            <h1>{heroTitle || <>{t('landing.hero.title')} <span className="grad-text">{t('landing.hero.title2')}</span></>}</h1>
-            <p className="hero-sub">{heroSub || t('landing.hero.body')}</p>
+        <div className="wrap">
+          <div className="hero-copy stagger">
+            <span className="hero-pill"><Icon name="sparkles" size={14} />{t('landing.eyebrow')}</span>
+            <h1>{heroTitle || <>{t('landing.hero.headline')} <span className="grad-text">{t('landing.hero.headline2')}</span></>}</h1>
+            <p className="hero-sub">{heroSub || t('landing.hero.sub')}</p>
             <div className="hero-cta">
-              <Button size="lg" className="brand" icon="play" onClick={() => navigate('/exam/setup')}>
+              <Button size="lg" icon="play" onClick={() => navigate('/exam/setup')}>
                 {t('landing.cta.start')}
               </Button>
-              <Button size="lg" variant="secondary" onClick={() => navigate('/catalog')}>
-                {t('landing.cta.catalog')}<Icon name="arrowRight" size={18} className="arrow" />
+              <Button size="lg" variant="secondary" iconEnd="arrowRight"
+                onClick={() => navigate('/catalog')}>
+                {t('landing.cta.catalog')}
               </Button>
             </div>
-            <p className="hero-trust"><Icon name="checkCircle" size={19} /><span>{t('landing.trust')}</span></p>
+            <p className="hero-trust"><Icon name="checkCircle" size={17} /><span>{t('landing.trust')}</span></p>
+            {tracks && tracks.length > 0 && (
+              <div className="hero-proof">
+                <span><strong>{fmt(tracks.length)}</strong> {t('landing.stats.tracks')}</span>
+                <span><strong>{fmt(countAll(tracks, 'levels'))}</strong> {t('landing.stats.levels')}</span>
+                <span><strong>{fmt(countAll(tracks, 'subjects'))}</strong> {t('landing.stats.subjects')}</span>
+                <span><strong>{fmt(countAll(tracks, 'chapters'))}</strong> {t('landing.stats.chapters')}</span>
+              </div>
+            )}
           </div>
-          <div className="hero-mock-wrap animate-fade-up">
-            <div className="hero-mock">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-                <strong style={{ fontFamily: 'var(--font-display)' }}>{t('landing.mock.title')}</strong>
-                <span className="mock-live"><span className="dot" aria-hidden="true" />{t('landing.mock.live')}</span>
-              </div>
-              <picture>
-                <source type="image/webp" sizes="(max-width: 1023px) 100vw, 560px"
-                  srcSet="/images/hero-stem-sm.webp 640w, /images/hero-stem.webp 1280w" />
-                <img className="mock-photo" src="/images/hero-stem-sm.jpg"
-                  srcSet="/images/hero-stem-sm.jpg 640w, /images/hero-stem.jpg 1280w"
-                  sizes="(max-width: 1023px) 100vw, 560px" alt={t('landing.img.heroAlt')}
-                  width={1280} height={714} fetchPriority="high" decoding="async" />
-              </picture>
-              <div className="mock-row">
-                <div className="glass">
-                  <p className="mock-label">{t('landing.stats.levels')}</p>
-                  <p className="mock-value">{tracks ? fmt(countAll(tracks, 'levels')) : '—'}</p>
-                </div>
-                <div className="glass">
-                  <p className="mock-label">{t('landing.stats.subjects')}</p>
-                  <p className="mock-value">{tracks ? fmt(countAll(tracks, 'subjects')) : '—'}</p>
-                </div>
-              </div>
-              <div className="mock-flow">
-                <h3><Icon name="target" size={18} />{t('landing.how.title')}</h3>
-                <div className="mock-steps">
-                  {(['landing.mock.flow1', 'landing.mock.flow2', 'landing.mock.flow3'] as MessageKey[])
-                    .map((key, i) => (
-                      <span className="mock-step" key={key}>
-                        <span className={`icon-tile ${TRACK_GRADS[i]}`} aria-hidden="true">
-                          <Icon name={(['bookOpen', 'timer', 'rotateCcw'] as IconName[])[i]} size={19} />
-                        </span>
-                        {t(key)}
-                      </span>
-                    ))}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section className="stats-strip" aria-label={t('landing.mock.live')}>
-        <div className="wrap stats-grid">
-          {stats.map((s) => (
-            <div className="stat-cell" key={s.labelKey}>
-              <span className="icon-tile" aria-hidden="true"><Icon name={s.icon} size={22} /></span>
-              <div>
-                <p className="stat-value">{s.value === null ? '—' : fmt(s.value)}</p>
-                <p className="stat-label">{t(s.labelKey)}</p>
-              </div>
-            </div>
-          ))}
+          <Reveal className="u-mt-8">
+            <div className="hero-mock-wrap"><ProductPanel /></div>
+          </Reveal>
         </div>
       </section>
 
       <section className="section">
+        <div className="wrap">
+          <Reveal>
+            <div className="section-head">
+              <p className="eyebrow">{t('landing.benefits.eyebrow')}</p>
+              <h2>{t('landing.benefits.title')}</h2>
+            </div>
+          </Reveal>
+          <div className="grid cols-3">
+            {benefits.map((b, i) => (
+              <Reveal key={b.title} delay={(i % 3) * 60}>
+                <article className="feature-card">
+                  <span className="icon-tile" aria-hidden="true"><Icon name={b.icon} size={20} /></span>
+                  <h3>{t(b.title)}</h3><p>{t(b.body)}</p>
+                </article>
+              </Reveal>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="section alt">
         <div className="wrap">
           <Reveal>
             <div className="section-head">
@@ -208,10 +255,10 @@ export function LandingPage() {
                   const levels = track.levels ?? [];
                   const free = levels.filter((l) => l.is_free).length;
                   return (
-                    <Reveal key={track.id} delay={(i % 3) * 80}>
+                    <Reveal key={track.id} delay={(i % 3) * 60}>
                       <article className="card track-card hover-lift">
-                        <span className={`icon-tile big ${TRACK_GRADS[i % TRACK_GRADS.length]}`} aria-hidden="true">
-                          <Icon name={TRACK_ICONS[i % TRACK_ICONS.length]} size={27} />
+                        <span className="icon-tile" aria-hidden="true">
+                          <Icon name={TRACK_ICONS[i % TRACK_ICONS.length]} size={19} />
                         </span>
                         <h3>{name(track, locale)}</h3>
                         <div className="track-meta">
@@ -221,8 +268,9 @@ export function LandingPage() {
                           })}</Badge>
                           {free > 0 && <Badge tone="success" icon="zap">{t('landing.stats.free')}: {fmt(free)}</Badge>}
                         </div>
-                        <Button variant="secondary" onClick={() => navigate(`/catalog/track/${track.id}`)}>
-                          {t('catalog.browse')}<Icon name="arrowRight" size={17} className="arrow" />
+                        <Button variant="secondary" iconEnd="arrowRight"
+                          onClick={() => navigate(`/catalog/track/${track.id}`)}>
+                          {t('catalog.browse')}
                         </Button>
                       </article>
                     </Reveal>
@@ -233,24 +281,23 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section">
         <div className="wrap">
           <Reveal>
-            <div className="section-head center">
+            <div className="section-head">
               <p className="eyebrow">{t('landing.how.eyebrow')}</p>
               <h2>{t('landing.how.title')}</h2>
             </div>
           </Reveal>
           <div className="grid cols-3">
             {([
-              ['bookOpen', 'landing.how.s1.title', 'landing.how.s1.body'],
-              ['timer', 'landing.how.s2.title', 'landing.how.s2.body'],
-              ['rotateCcw', 'landing.how.s3.title', 'landing.how.s3.body'],
-            ] as [IconName, MessageKey, MessageKey][]).map(([icon, title, body], i) => (
-              <Reveal key={title} delay={i * 90}>
-                <article className="card how-card hover-lift">
-                  <span className="how-num" aria-hidden="true">{fmt(i + 1)}</span>
-                  <span className={`icon-tile big ${TRACK_GRADS[i]}`} aria-hidden="true"><Icon name={icon} size={27} /></span>
+              ['landing.how.s1.title', 'landing.how.s1.body'],
+              ['landing.how.s2.title', 'landing.how.s2.body'],
+              ['landing.how.s3.title', 'landing.how.s3.body'],
+            ] as [MessageKey, MessageKey][]).map(([title, body], i) => (
+              <Reveal key={title} delay={i * 60}>
+                <article className="how-card">
+                  <span className="how-num" aria-hidden="true">0{fmt(i + 1)}</span>
                   <h3>{t(title)}</h3><p>{t(body)}</p>
                 </article>
               </Reveal>
@@ -259,59 +306,7 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="section features-band">
-        <div className="wrap">
-          <Reveal>
-            <div className="section-head">
-              <p className="eyebrow">{t('landing.features.eyebrow')}</p>
-              <h2>{t('landing.features.title')}</h2>
-            </div>
-          </Reveal>
-          <div className="grid cols-3">
-            {features.map((f, i) => (
-              <Reveal key={f.title} delay={(i % 3) * 80}>
-                <article className="feature-card hover-lift">
-                  <span className="icon-tile" aria-hidden="true"
-                    style={{ background: 'rgb(94 234 212 / .14)', color: '#5eead4' }}>
-                    <Icon name={f.icon} size={23} />
-                  </span>
-                  <h3>{t(f.title)}</h3><p>{t(f.body)}</p>
-                </article>
-              </Reveal>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="section">
-        <div className="wrap mentor-grid">
-          <Reveal>
-            <picture>
-              <source type="image/webp" sizes="(max-width: 1023px) 100vw, 560px"
-                srcSet="/images/scholar-mentor-sm.webp 320w, /images/scholar-mentor.webp 640w" />
-              <img className="mentor-photo" src="/images/scholar-mentor-sm.jpg"
-                srcSet="/images/scholar-mentor-sm.jpg 320w, /images/scholar-mentor.jpg 640w"
-                sizes="(max-width: 1023px) 100vw, 560px" alt={t('landing.img.mentorAlt')}
-                width={640} height={640} loading="lazy" decoding="async" />
-            </picture>
-          </Reveal>
-          <Reveal delay={100}>
-            <p className="eyebrow">{t('landing.features.eyebrow')}</p>
-            <h2 style={{ fontSize: 'clamp(1.8rem,4vw,2.5rem)', fontWeight: 800, margin: '0 0 14px' }}>
-              {t('landing.mentor.title')}
-            </h2>
-            <p className="muted" style={{ fontSize: '1.05rem', lineHeight: 1.8 }}>{t('landing.mentor.body')}</p>
-            <picture>
-              <source srcSet="/images/subject-physics-sm.webp" type="image/webp" />
-              <img src="/images/subject-physics-sm.jpg" alt={t('landing.img.physicsAlt')}
-                width={480} height={358} loading="lazy" decoding="async"
-                style={{ width: '100%', height: 190, objectFit: 'cover', borderRadius: 'var(--radius-lg)', marginTop: 22 }} />
-            </picture>
-          </Reveal>
-        </div>
-      </section>
-
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section alt">
         <div className="wrap">
           <Reveal>
             <div className="section-head center">
@@ -327,9 +322,9 @@ export function LandingPage() {
             ) : (
               <div className="grid cols-3">
                 {sortedPlans.slice(0, 6).map((plan, i) => (
-                  <Reveal key={str(plan.id)} delay={(i % 3) * 80}>
+                  <Reveal key={str(plan.id)} delay={(i % 3) * 60}>
                     <article className={`card price-card hover-lift${i === 1 ? ' popular' : ''}`}>
-                      {i === 1 && <Badge tone="accent" icon="star">{t('landing.pricing.popular')}</Badge>}
+                      {i === 1 && <span className="badge pop-badge">{t('landing.pricing.popular')}</span>}
                       <h3>{localized(plan, 'name', locale)}</h3>
                       <p className="price-amount">{formatMoney(locale, plan.price)}</p>
                       <p className="muted">{t('landing.pricing.perDays', { days: fmt(num(plan.duration_days)) })}</p>
@@ -342,15 +337,15 @@ export function LandingPage() {
                 ))}
               </div>
             )}
-          <p style={{ textAlign: 'center', marginTop: 28 }}>
-            <Button variant="ghost" onClick={() => navigate('/plans')}>
-              {t('landing.pricing.all')}<Icon name="arrowRight" size={17} className="arrow" />
+          <p className="u-center u-mt-6">
+            <Button variant="ghost" iconEnd="arrowRight" onClick={() => navigate('/plans')}>
+              {t('landing.pricing.all')}
             </Button>
           </p>
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section">
         <div className="wrap">
           <Reveal>
             <div className="section-head center">
@@ -361,7 +356,7 @@ export function LandingPage() {
           <div className="faq">
             {faqs.map(([q, a]) => (
               <details key={q}>
-                <summary>{t(q)}<Icon name="chevronDown" size={20} /></summary>
+                <summary>{t(q)}<Icon name="chevronDown" size={18} /></summary>
                 <p>{t(a)}</p>
               </details>
             ))}
@@ -369,13 +364,13 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="section" style={{ paddingTop: 0 }}>
+      <section className="section u-pt-0">
         <div className="wrap">
           <Reveal>
             <div className="cta-band">
               <h2>{t('landing.cta.title')}</h2>
               <p>{t('landing.cta.body')}</p>
-              <div className="hero-cta" style={{ justifyContent: 'center', marginTop: 0 }}>
+              <div className="hero-cta u-row u-mt-0 u-justify-center">
                 <Button size="lg" icon="play" onClick={() => navigate('/exam/setup')}>
                   {t('landing.cta.start')}
                 </Button>
@@ -402,7 +397,7 @@ function Crumbs({ trail }: { trail: { href?: string; label: string }[] }) {
         <Icon name="bookOpen" size={16} />{t('catalog.title')}
       </a>
       {trail.map((c, i) => (
-        <span key={i} style={{ display: 'contents' }}>
+        <span key={i} className="side-group">
           <Icon name="chevronRight" size={15} aria-hidden="true" />
           {c.href ? (
             <a href={c.href} onClick={(e) => { e.preventDefault(); navigate(c.href as string); }}>{c.label}</a>
@@ -527,10 +522,10 @@ export function CatalogPage() {
           ? <EmptyState icon="bookOpen" titleKey="catalog.noSubjects" bodyKey="common.empty.body" />
           : (
             <div className="grid cols-2 stagger">
-              {subjects.map((subject, i) => (
+              {subjects.map((subject) => (
                 <a key={subject.id} className="subject-row" href={`/catalog/subject/${subject.id}`}
                   onClick={(e) => { e.preventDefault(); navigate(`/catalog/subject/${subject.id}`); }}>
-                  <span className={`icon-tile ${TRACK_GRADS[i % TRACK_GRADS.length]}`} aria-hidden="true">
+                  <span className="icon-tile" aria-hidden="true">
                     <Icon name="book" size={21} />
                   </span>
                   <div className="row-main">
@@ -619,7 +614,7 @@ export function CatalogPage() {
               const levels = track.levels ?? [];
               return (
                 <article className="card track-card hover-lift" key={track.id}>
-                  <span className={`icon-tile big ${TRACK_GRADS[i % TRACK_GRADS.length]}`} aria-hidden="true">
+                  <span className="icon-tile big" aria-hidden="true">
                     <Icon name={TRACK_ICONS[i % TRACK_ICONS.length]} size={27} />
                   </span>
                   <h3>{name(track, locale)}</h3>
@@ -630,7 +625,7 @@ export function CatalogPage() {
                     })}</Badge>
                     {levels.some((l) => l.is_free) && <Badge tone="success" icon="zap">{t('common.free')}</Badge>}
                   </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <div className="u-row">
                     <Button variant="secondary" onClick={() => navigate(`/catalog/track/${track.id}`)}>
                       {t('catalog.browse')}
                     </Button>
@@ -664,7 +659,7 @@ function PolicyPage({ kind }: { kind: 'terms' | 'privacy' }) {
   return (
     <div className="page prose">
       <p className="eyebrow">{t('footer.legal')}</p>
-      <h1 style={{ fontSize: 'clamp(1.9rem,4vw,2.6rem)', fontWeight: 800, margin: '0 0 10px' }}>
+      <h1 className="policy-title">
         {t(kind === 'terms' ? 'policy.terms.title' : 'policy.privacy.title')}
       </h1>
       {!!remote?.updated_at && (
@@ -712,7 +707,7 @@ export function ContactPage() {
         </div>
       </header>
       <div className="contact-grid">
-        <div className="card" style={{ padding: 28 }}>
+        <div className="card">
           {state === 'sent' ? (
             <div className="empty-state" role="status">
               <span className="icon-tile tone-success big" aria-hidden="true"><Icon name="checkCircle" size={28} /></span>
@@ -735,30 +730,21 @@ export function ContactPage() {
                 <input value={form.subject} onChange={set('subject')} required minLength={3} maxLength={190} /></label>
               <label className="field"><span>{t('contact.message')}</span>
                 <textarea value={form.message} onChange={set('message')} required minLength={10} maxLength={5000} /></label>
-              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} style={{ width: '100%' }}>
+              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} className="u-full">
                 {t('contact.send')}
               </Button>
             </form>
           )}
         </div>
-        <div style={{ display: 'grid', gap: 16 }}>
+        <div className="u-stack-4">
           <article className="card stat-card">
-            <span className="icon-tile grad-teal" aria-hidden="true"><Icon name="headset" size={22} /></span>
+            <span className="icon-tile" aria-hidden="true"><Icon name="headset" size={22} /></span>
             <div>
               <p className="stat-label">{t('support.title')}</p>
-              <p className="muted" style={{ margin: '4px 0 10px' }}>{t('support.body')}</p>
+              <p className="muted u-mt-2">{t('support.body')}</p>
               <Button size="sm" variant="secondary" onClick={() => navigate('/support')}>{t('nav.support')}</Button>
             </div>
           </article>
-          <picture>
-            <source type="image/webp" sizes="(max-width: 1023px) 100vw, 560px"
-              srcSet="/images/subject-physics-sm.webp 480w, /images/subject-physics.webp 960w" />
-            <img src="/images/subject-physics-sm.jpg"
-              srcSet="/images/subject-physics-sm.jpg 480w, /images/subject-physics.jpg 960w"
-              sizes="(max-width: 1023px) 100vw, 560px" alt={t('landing.img.physicsAlt')}
-              width={960} height={717} loading="lazy" decoding="async"
-              style={{ width: '100%', height: 240, objectFit: 'cover', borderRadius: 'var(--radius-lg)' }} />
-          </picture>
         </div>
       </div>
     </div>

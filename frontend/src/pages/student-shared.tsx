@@ -80,7 +80,7 @@ export async function uploadFile(file: File, purpose: string): Promise<UploadedF
 
 export function LoginGate({ children }: { children: ReactNode }) {
   const { t, me, authLoading, navigate } = useApp();
-  if (authLoading) return <Skeleton rows={4} variant="cards" />;
+  if (authLoading) return <Skeleton rows={5} variant="table" />;
   if (!me) {
     return (
       <EmptyState icon="lock" titleKey="common.loginRequired" bodyKey="stu.loginBody"
@@ -106,23 +106,24 @@ export function AttemptRow({ attempt }: { attempt: Rec }) {
     ? Math.round((num(attempt.score) / num(attempt.max_score)) * 100) : null;
   const modeKey = statusKey(attempt.mode);
   return (
-    <article className="card" style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+    <article className="ds-list-row u-row">
       <span className="icon-tile" aria-hidden="true">
-        <Icon name={MODE_ICON[str(attempt.mode)] ?? 'clipboard'} size={22} />
+        <Icon name={MODE_ICON[str(attempt.mode)] ?? 'clipboard'} size={20} />
       </span>
-      <div style={{ flex: '1 1 180px', minWidth: 0 }}>
-        <p style={{ margin: 0, fontWeight: 700 }}>
-          {modeKey ? t(modeKey) : str(attempt.mode)}{' · '}<StatusBadge value={status} />
+      <div className="row-main">
+        <p className="u-row">
+          <strong>{modeKey ? t(modeKey) : str(attempt.mode)}</strong>
+          <StatusBadge value={status} />
         </p>
-        <p className="muted" style={{ margin: '2px 0 0' }}>
+        <p className="u-meta">
           {formatDate(locale, attempt.submitted_at ?? attempt.started_at ?? attempt.created_at)}
           {pct !== null && status === 'graded'
             ? ` · ${t('hist.scorePct', { value: fmt(locale, pct) })} (${fmt(locale, num(attempt.score), 1)}/${fmt(locale, num(attempt.max_score), 1)})`
             : ''}
         </p>
         {status === 'graded' && pct !== null && (
-          <ProgressBar value={pct} ariaLabel={t('hist.scorePct', { value: fmt(locale, pct) })}
-            tone={pct >= 70 ? 'success' : pct >= 40 ? 'warning' : 'danger'} />
+          <div className="u-mt-2"><ProgressBar value={pct} ariaLabel={t('hist.scorePct', { value: fmt(locale, pct) })}
+            tone={pct >= 70 ? 'success' : pct >= 40 ? 'warning' : 'danger'} /></div>
         )}
       </div>
       {status === 'in_progress' ? (
@@ -141,37 +142,37 @@ export function AttemptRow({ attempt }: { attempt: Rec }) {
 
 export function LeaderboardTable({ rows }: { rows: Rec[] }) {
   const { t, locale } = useApp();
-  if (!rows.length) return <p className="muted">{t('leaderboard.empty')}</p>;
+  if (!rows.length) return <p className="muted u-small">{t('leaderboard.empty')}</p>;
   return (
     <div className="table-wrap">
       <table className="table">
         <thead><tr>
           <th scope="col">{t('leaderboard.rank')}</th>
           <th scope="col">{t('leaderboard.student')}</th>
-          <th scope="col">{t('leaderboard.score')}</th>
-          <th scope="col">{t('leaderboard.time')}</th>
+          <th scope="col" className="ds-num">{t('leaderboard.score')}</th>
+          <th scope="col" className="ds-num">{t('leaderboard.time')}</th>
         </tr></thead>
         <tbody>
           {rows.map((r, i) => (
             <tr key={`${str(r.rank)}-${i}`}
-              style={r.is_me ? { background: 'var(--accent-soft)', fontWeight: 700 } : undefined}>
+              style={r.is_me ? { background: 'var(--accent-soft)' } : undefined}>
               <td>{num(r.rank) <= 3 && num(r.rank) > 0
                 ? <Icon name="trophy" size={17} /> : null} {fmt(locale, num(r.rank) || i + 1)}</td>
               <td>
-                <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
+                <span className="u-row">
                   <Avatar name={str(r.display_name ?? r.name)} size={28} />
                   {str(r.display_name ?? r.name)}
                   {r.is_me ? <Badge tone="accent">{t('leaderboard.you')}</Badge> : null}
                 </span>
-                <span className="muted" style={{ display: 'block', fontSize: '.85rem' }}>
+                <span className="u-meta">
                   {t('leaderboard.correctWrong', {
                     correct: fmt(locale, num(r.correct_count)),
                     wrong: fmt(locale, num(r.wrong_count)),
                   })}
                 </span>
               </td>
-              <td>{fmt(locale, num(r.score), 1)}{num(r.max_score) ? ` / ${fmt(locale, num(r.max_score), 1)}` : ''}</td>
-              <td>{r.time_seconds !== undefined || r.duration_seconds !== undefined
+              <td className="ds-num">{fmt(locale, num(r.score), 1)}{num(r.max_score) ? ` / ${fmt(locale, num(r.max_score), 1)}` : ''}</td>
+              <td className="ds-num">{r.time_seconds !== undefined || r.duration_seconds !== undefined
                 ? t('leaderboard.seconds', { count: fmt(locale, num(r.time_seconds ?? r.duration_seconds)) })
                 : '—'}</td>
             </tr>
@@ -273,8 +274,8 @@ export function QuestionCard({ q, reveal, footer }: {
     (Array.isArray(q.correct_option_ids) ? q.correct_option_ids : []).map(String));
   const explanation = localized(q, 'explanation', locale);
   return (
-    <article className="card">
-      <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 0 }}>
+    <article className="ds-panel">
+      <p className="u-row u-mb-4">
         {str(q.difficulty) && <StatusBadge value={q.difficulty} />}
         {q.marks !== undefined && q.marks !== null && (
           <Badge tone="neutral" icon="target">
@@ -288,19 +289,19 @@ export function QuestionCard({ q, reveal, footer }: {
         )}
         {str(q.source) && <Badge>{t('exam.source', { source: str(q.source) })}</Badge>}
       </p>
-      <p className="question-text" style={{ marginTop: 0 }}>
+      <p className="question-text">
         <MathText text={localized(q, 'body', locale)} />
       </p>
       {str(q.image_url) && (
         <SafeImage src={str(q.image_url)} alt={t('exam.imageAlt')} />
       )}
       {options.length > 0 && (
-        <ol style={{ display: 'grid', gap: 8, paddingInlineStart: 22, margin: '10px 0' }}>
+        <ol className="u-stack-2 u-mt-4">
           {options.map((o) => {
             const isCorrect = !!reveal && (o.is_correct === true || correctIds.has(str(o.id)));
             return (
               <li key={str(o.id)}
-                style={isCorrect ? { color: 'var(--success)', fontWeight: 700 } : undefined}>
+                style={isCorrect ? { color: 'var(--success)' } : undefined}>
                 <MathText text={localized(o, 'body', locale)} />
                 {isCorrect && <> <Icon name="checkCircle" size={16} /></>}
               </li>
@@ -309,9 +310,13 @@ export function QuestionCard({ q, reveal, footer }: {
         </ol>
       )}
       {reveal && explanation && (
-        <p className="muted">
-          <strong>{t('result.explanation')}:</strong> <MathText text={explanation} />
-        </p>
+        <>
+          <hr className="ds-divider" />
+          <p className="muted u-small">
+            <span className="ds-panel-title">{t('result.explanation')}</span>{' '}
+            <MathText text={explanation} />
+          </p>
+        </>
       )}
       {footer}
     </article>
@@ -328,13 +333,12 @@ export function PolicyPrompt() {
   const due = rows.filter((r) => r.requires_acceptance === true && r.accepted !== true);
   if (dismissed || status.failed || due.length === 0) return null;
   return (
-    <section className="card" role="alertdialog" aria-label={t('policy.promptTitle')}
-      style={{ borderColor: 'var(--warning)', marginBottom: 20 }}>
+    <section className="ds-panel u-mb-6" role="alertdialog" aria-label={t('policy.promptTitle')}>
       <ToastStack items={toasts} />
-      <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <Icon name="shieldAlert" size={22} />{t('policy.promptTitle')}
+      <h2 className="ds-panel-title u-row">
+        <Icon name="shieldAlert" size={20} />{t('policy.promptTitle')}
       </h2>
-      <p className="muted">{t('policy.promptBody')}</p>
+      <p className="muted u-small u-mt-2">{t('policy.promptBody')}</p>
       <ul>
         {due.map((r) => (
           <li key={str(r.kind)}>

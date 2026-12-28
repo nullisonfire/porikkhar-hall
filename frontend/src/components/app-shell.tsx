@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { localized, str, unwrapList } from '../lib/adapters';
+import { can, localized, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { formatNumber } from '../i18n/messages';
@@ -43,51 +43,101 @@ export const STUDENT_NAV: NavGroup[] = [
 ];
 
 export const ADMIN_NAV: NavGroup[] = [
-  { titleKey: 'nav.group.core', items: [
-    { href: '/admin', labelKey: 'admin.dashboard', icon: 'dashboard' },
-    { href: '/admin/users', labelKey: 'admin.users', icon: 'users' },
-    { href: '/admin/support', labelKey: 'admin.supportInbox', icon: 'headset' },
+  { titleKey: 'adm.group.overview', items: [
+    { href: '/admin', labelKey: 'adm.sec.dashboard', icon: 'dashboard', permissions: ['view_analytics'] },
+    { href: '/admin/analytics', labelKey: 'adm.sec.analytics', icon: 'trending', permissions: ['view_analytics'] },
   ] },
-  { titleKey: 'nav.group.academic', items: [
-    { href: '/admin/taxonomy', labelKey: 'admin.taxonomy', icon: 'layers' },
-    { href: '/admin/questions', labelKey: 'admin.questions', icon: 'fileCheck' },
-    { href: '/admin/exams', labelKey: 'admin.exams', icon: 'clipboard' },
-    { href: '/admin/reports', labelKey: 'admin.reports', icon: 'flag' },
+  { titleKey: 'adm.group.academic', items: [
+    { href: '/admin/taxonomy', labelKey: 'adm.sec.taxonomy', icon: 'layers', permissions: ['manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters'] },
+    { href: '/admin/questions', labelKey: 'adm.sec.questions', icon: 'fileCheck', permissions: ['manage_questions', 'import_questions'] },
+    { href: '/admin/exams', labelKey: 'adm.sec.exams', icon: 'clipboard', permissions: ['manage_exams'] },
+    { href: '/admin/reports', labelKey: 'adm.sec.reports', icon: 'flag', permissions: ['manage_reports'] },
+    { href: '/admin/results', labelKey: 'adm.sec.results', icon: 'trophy', permissions: ['view_results'] },
   ] },
-  { titleKey: 'nav.group.money', items: [
-    { href: '/admin/plans', labelKey: 'admin.plans', icon: 'card' },
-    { href: '/admin/orders', labelKey: 'admin.orders', icon: 'receipt' },
-    { href: '/admin/payments', labelKey: 'admin.payments', icon: 'wallet' },
-    { href: '/admin/payment-accounts', labelKey: 'admin.paymentAccounts', icon: 'building' },
-    { href: '/admin/vouchers', labelKey: 'admin.vouchers', icon: 'ticket' },
+  { titleKey: 'adm.group.people', items: [
+    { href: '/admin/users', labelKey: 'adm.sec.users', icon: 'users', permissions: ['manage_students', 'manage_admins'] },
+    { href: '/admin/admins', labelKey: 'adm.sec.admins', icon: 'userCog', permissions: ['manage_admins'] },
   ] },
-  { titleKey: 'nav.group.comms', items: [
-    { href: '/admin/announcements', labelKey: 'admin.announcements', icon: 'megaphone' },
+  { titleKey: 'adm.group.money', items: [
+    { href: '/admin/plans', labelKey: 'adm.sec.plans', icon: 'card', permissions: ['manage_plans'] },
+    { href: '/admin/payment-accounts', labelKey: 'adm.sec.paymentAccounts', icon: 'building', permissions: ['manage_payment_accounts'] },
+    { href: '/admin/orders', labelKey: 'adm.sec.orders', icon: 'receipt', permissions: ['view_orders'] },
+    { href: '/admin/payments', labelKey: 'adm.sec.payments', icon: 'wallet', permissions: ['view_orders', 'approve_payments', 'reject_payments'] },
+    { href: '/admin/subscriptions', labelKey: 'adm.sec.subscriptions', icon: 'receipt', permissions: ['manage_subscriptions'] },
+    { href: '/admin/vouchers', labelKey: 'adm.sec.vouchers', icon: 'ticket', permissions: ['manage_vouchers'] },
   ] },
-  { titleKey: 'nav.group.ops', items: [
-    { href: '/admin/settings', labelKey: 'admin.settings', icon: 'settings' },
-    { href: '/admin/audit', labelKey: 'admin.auditLogs', icon: 'list' },
+  { titleKey: 'adm.group.comms', items: [
+    { href: '/admin/announcements', labelKey: 'adm.sec.announcements', icon: 'megaphone', permissions: ['manage_announcements'] },
+    { href: '/admin/email', labelKey: 'adm.sec.email', icon: 'mail', permissions: ['manage_email'] },
+    { href: '/admin/contact', labelKey: 'adm.sec.contact', icon: 'message', permissions: ['manage_content'] },
+    { href: '/admin/support', labelKey: 'adm.sec.support', icon: 'headset', permissions: ['manage_support'] },
+  ] },
+  { titleKey: 'adm.group.governance', items: [
+    { href: '/admin/permissions', labelKey: 'adm.sec.permissions', icon: 'key', permissions: ['manage_permissions'] },
+    { href: '/admin/security', labelKey: 'adm.sec.security', icon: 'shieldAlert', permissions: ['manage_security'] },
+    { href: '/admin/policies', labelKey: 'adm.sec.policies', icon: 'file', permissions: ['manage_policies'] },
+  ] },
+  { titleKey: 'adm.group.ops', items: [
+    { href: '/admin/maintenance', labelKey: 'adm.sec.maintenance', icon: 'wrench', permissions: ['manage_maintenance'] },
+    { href: '/admin/backups', labelKey: 'adm.sec.backups', icon: 'archive', permissions: ['manage_backups'] },
+    { href: '/admin/ops', labelKey: 'adm.sec.ops', icon: 'activity', permissions: ['manage_security', 'manage_settings'] },
+    { href: '/admin/flags', labelKey: 'adm.sec.flags', icon: 'flag', permissions: ['manage_settings'] },
+    { href: '/admin/site', labelKey: 'adm.sec.site', icon: 'globe', permissions: ['manage_settings'] },
+    { href: '/admin/content', labelKey: 'adm.sec.content', icon: 'grid', permissions: ['manage_content'] },
+  ] },
+  { titleKey: 'adm.group.oversight', items: [
+    { href: '/admin/audit', labelKey: 'adm.sec.audit', icon: 'list', permissions: ['view_audit_logs'] },
   ] },
 ];
 
 export const ROOT_NAV: NavGroup[] = [
-  { titleKey: 'nav.group.governance', items: [
-    { href: '/root', labelKey: 'admin.dashboard', icon: 'crown' },
-    { href: '/root/admins', labelKey: 'admin.users', icon: 'userCog' },
-    { href: '/root/permissions', labelKey: 'common.permissions', icon: 'key' },
-    { href: '/root/security', labelKey: 'nav.security', icon: 'shieldAlert' },
+  { titleKey: 'adm.group.overview', items: [
+    { href: '/root', labelKey: 'adm.sec.dashboard', icon: 'dashboard', permissions: ['view_analytics'] },
+    { href: '/root/analytics', labelKey: 'adm.sec.analytics', icon: 'trending', permissions: ['view_analytics'] },
   ] },
-  { titleKey: 'nav.group.ops', items: [
-    { href: '/root/settings', labelKey: 'admin.settings', icon: 'settings' },
-    { href: '/root/maintenance', labelKey: 'gate.maintenance.title', icon: 'wrench' },
-    { href: '/root/policies', labelKey: 'nav.terms', icon: 'file' },
-    { href: '/root/backups', labelKey: 'shell.backups', icon: 'archive' },
-    { href: '/root/health', labelKey: 'shell.health', icon: 'activity' },
+  { titleKey: 'adm.group.academic', items: [
+    { href: '/root/taxonomy', labelKey: 'adm.sec.taxonomy', icon: 'layers', permissions: ['manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters'] },
+    { href: '/root/questions', labelKey: 'adm.sec.questions', icon: 'fileCheck', permissions: ['manage_questions', 'import_questions'] },
+    { href: '/root/exams', labelKey: 'adm.sec.exams', icon: 'clipboard', permissions: ['manage_exams'] },
+    { href: '/root/reports', labelKey: 'adm.sec.reports', icon: 'flag', permissions: ['manage_reports'] },
+    { href: '/root/results', labelKey: 'adm.sec.results', icon: 'trophy', permissions: ['view_results'] },
   ] },
-  { titleKey: 'nav.group.oversight', items: [
-    { href: '/admin', labelKey: 'shell.admin', icon: 'dashboard' },
-    { href: '/root/audit', labelKey: 'admin.auditLogs', icon: 'list' },
-    { href: '/root/analytics', labelKey: 'nav.analytics', icon: 'trending' },
+  { titleKey: 'adm.group.people', items: [
+    { href: '/root/users', labelKey: 'adm.sec.users', icon: 'users', permissions: ['manage_students', 'manage_admins'] },
+    { href: '/root/admins', labelKey: 'adm.sec.admins', icon: 'userCog', permissions: ['manage_admins'] },
+  ] },
+  { titleKey: 'adm.group.money', items: [
+    { href: '/root/plans', labelKey: 'adm.sec.plans', icon: 'card', permissions: ['manage_plans'] },
+    { href: '/root/payment-accounts', labelKey: 'adm.sec.paymentAccounts', icon: 'building', permissions: ['manage_payment_accounts'] },
+    { href: '/root/orders', labelKey: 'adm.sec.orders', icon: 'receipt', permissions: ['view_orders'] },
+    { href: '/root/payments', labelKey: 'adm.sec.payments', icon: 'wallet', permissions: ['view_orders', 'approve_payments', 'reject_payments'] },
+    { href: '/root/subscriptions', labelKey: 'adm.sec.subscriptions', icon: 'receipt', permissions: ['manage_subscriptions'] },
+    { href: '/root/vouchers', labelKey: 'adm.sec.vouchers', icon: 'ticket', permissions: ['manage_vouchers'] },
+  ] },
+  { titleKey: 'adm.group.comms', items: [
+    { href: '/root/announcements', labelKey: 'adm.sec.announcements', icon: 'megaphone', permissions: ['manage_announcements'] },
+    { href: '/root/email', labelKey: 'adm.sec.email', icon: 'mail', permissions: ['manage_email'] },
+    { href: '/root/contact', labelKey: 'adm.sec.contact', icon: 'message', permissions: ['manage_content'] },
+    { href: '/root/support', labelKey: 'adm.sec.support', icon: 'headset', permissions: ['manage_support'] },
+  ] },
+  { titleKey: 'adm.group.governance', items: [
+    { href: '/root/permissions', labelKey: 'adm.sec.permissions', icon: 'key', permissions: ['manage_permissions'] },
+    { href: '/root/security', labelKey: 'adm.sec.security', icon: 'shieldAlert', permissions: ['manage_security'] },
+    { href: '/root/policies', labelKey: 'adm.sec.policies', icon: 'file', permissions: ['manage_policies'] },
+  ] },
+  { titleKey: 'adm.group.ops', items: [
+    { href: '/root/maintenance', labelKey: 'adm.sec.maintenance', icon: 'wrench', permissions: ['manage_maintenance'] },
+    { href: '/root/backups', labelKey: 'adm.sec.backups', icon: 'archive', permissions: ['manage_backups'] },
+    { href: '/root/ops', labelKey: 'adm.sec.ops', icon: 'activity', permissions: ['manage_security', 'manage_settings'] },
+    { href: '/root/flags', labelKey: 'adm.sec.flags', icon: 'flag', permissions: ['manage_settings'] },
+    { href: '/root/site', labelKey: 'adm.sec.site', icon: 'globe', permissions: ['manage_settings'] },
+    { href: '/root/content', labelKey: 'adm.sec.content', icon: 'grid', permissions: ['manage_content'] },
+  ] },
+  { titleKey: 'adm.group.oversight', items: [
+    { href: '/root/audit', labelKey: 'adm.sec.audit', icon: 'list', permissions: ['view_audit_logs'] },
+  ] },
+  { titleKey: 'adm.group.governance', items: [
+    { href: '/root/danger', labelKey: 'adm.sec.danger', icon: 'alert', rootOnly: true },
   ] },
 ];
 
@@ -95,22 +145,27 @@ export const ROOT_NAV: NavGroup[] = [
 function SideNav({ groups, badges, onNavigate }: {
   groups: NavGroup[]; badges?: Record<string, number>; onNavigate?: () => void;
 }) {
-  const { t, navigate, locale } = useApp();
+  const { t, navigate, locale, me } = useApp();
   const pathname = usePathname();
+  const visible = (item: NavItem) =>
+    (!item.rootOnly || me?.user.role === 'root')
+    && (!item.permissions?.length || can(me?.permissions, me?.user.role, ...item.permissions));
   const active = (href: string) =>
     pathname === href || (href !== '/admin' && href !== '/root' && href !== '/dashboard'
       && pathname.startsWith(`${href}/`));
   return (
     <nav className="side-nav" aria-label={t('nav.menu')}>
-      {groups.map((g) => (
-        <div key={g.titleKey} style={{ display: 'contents' }}>
+      {groups.filter((g) => g.items.some(visible)).map((g) => (
+        <div key={g.titleKey} className="side-group">
           <p className="side-group-title">{t(g.titleKey)}</p>
-          {g.items.map((item) => {
+          {g.items.filter(visible).map((item) => {
             const badge = badges?.[item.href] ?? item.badge;
             return (
               <a key={item.href} className="side-link" href={item.href}
                 aria-current={active(item.href) ? 'page' : undefined}
-                aria-label={t(item.labelKey)}
+                aria-label={badge && badge > 0
+                  ? `${t(item.labelKey)} (${formatNumber(locale, badge)})`
+                  : t(item.labelKey)}
                 onClick={(e) => { e.preventDefault(); onNavigate?.(); navigate(item.href); }}>
                 <Icon name={item.icon} size={19} />
                 <span className="side-label">{t(item.labelKey)}</span>
@@ -186,6 +241,38 @@ function AnnouncementBanner() {
 
 export type ConsoleKind = 'student' | 'admin' | 'root';
 
+/** Pending-queue badges for admin/root sidebar, from the existing dashboard
+ *  counts endpoint. Permission-safe: only fetched when the user may view
+ *  analytics (the endpoint's own gate), and SideNav only renders badges on
+ *  nav items the user is allowed to see. One fetch per shell mount — the
+ *  shell persists across console navigation, so no polling. */
+function useAdminBadges(kind: ConsoleKind): Record<string, number> {
+  const { me } = useApp();
+  const [badges, setBadges] = useState<Record<string, number>>({});
+  const allowed = kind !== 'student'
+    && can(me?.permissions, me?.user.role, 'view_analytics');
+  useEffect(() => {
+    if (!allowed) { setBadges({}); return; }
+    let live = true;
+    api<unknown>('/admin/dashboard')
+      .then((d) => {
+        if (!live) return;
+        const stats = unwrapRecord(d, 'stats', 'data');
+        const base = kind === 'root' ? '/root' : '/admin';
+        const count = (v: unknown) => Math.max(0, Number(v) || 0);
+        setBadges({
+          [`${base}/orders`]: count(stats.orders_pending),
+          [`${base}/payments`]: count(stats.payments_pending),
+          [`${base}/support`]: count(stats.support_open),
+          [`${base}/reports`]: count(stats.reports_open),
+        });
+      })
+      .catch(() => { if (live) setBadges({}); });
+    return () => { live = false; };
+  }, [allowed, kind]);
+  return badges;
+}
+
 export function AppShell({ kind, titleKey, unread, badges, children }: {
   kind: ConsoleKind; titleKey: MessageKey; unread?: number;
   badges?: Record<string, number>; children: ReactNode;
@@ -197,6 +284,7 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
   });
   const [drawer, setDrawer] = useState(false);
   const plan = usePlanChip();
+  const adminBadges = useAdminBadges(kind);
   const groups = kind === 'student' ? STUDENT_NAV : kind === 'admin' ? ADMIN_NAV : ROOT_NAV;
   const subKey: MessageKey = kind === 'student' ? 'shell.student' : kind === 'admin' ? 'shell.admin' : 'shell.root';
   const hasAdmin = !!me && (me.permissions.length > 0 || me.user.role === 'root' || me.user.role === 'admin');
@@ -213,8 +301,9 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
     <>
       <div className="sidebar-head">
         <Brand subKey={subKey} />
+        {kind === 'root' && <span className="root-dot" aria-hidden="true" />}
       </div>
-      <SideNav groups={groups} badges={{ '/notifications': unread ?? 0, ...badges }} onNavigate={onNavigate} />
+      <SideNav groups={groups} badges={{ '/notifications': unread ?? 0, ...adminBadges, ...badges }} onNavigate={onNavigate} />
       <div className="side-foot">
         {crossLinks.map((l) => (
           <a key={l.href} className="side-link" href={l.href} aria-label={t(l.labelKey)}
@@ -234,8 +323,8 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
             <div className="side-user-meta">
               <strong>{me.user.name}</strong><span>{me.user.email}</span>
             </div>
-            <button type="button" className="icon-btn" aria-label={t('nav.logout')}
-              style={{ marginInlineStart: 'auto' }}
+            <button type="button" aria-label={t('nav.logout')}
+              className="icon-btn u-ms-auto"
               onClick={() => void logout(navigate, refreshMe)}>
               <Icon name="logout" size={19} />
             </button>
@@ -252,7 +341,11 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
       { href: '/question-bank', labelKey: 'nav.qbank', icon: 'bookOpen' },
     { href: '/wrong-questions', labelKey: 'nav.wrong', icon: 'rotateCcw' },
     ]
-    : groups.flatMap((g) => g.items).slice(0, 4);
+    : groups.flatMap((g) => g.items)
+      .filter((item) => (!item.rootOnly || me?.user.role === 'root')
+        && (!item.permissions?.length
+          || can(me?.permissions, me?.user.role, ...item.permissions)))
+      .slice(0, 4);
   return (
     <div className={`shell${kind !== 'student' ? ' console' : ''}${collapsed ? ' collapsed' : ''}`}
       data-console={kind}>
@@ -272,8 +365,7 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
           <span className="topbar-spacer" />
           <LangThemeToggles />
           {me && (
-            <a className="icon-btn" href="/notifications" aria-label={t('nav.notifications')}
-              style={{ position: 'relative' }}
+            <a className="icon-btn u-rel" href="/notifications" aria-label={t('nav.notifications')}
               onClick={(e) => { e.preventDefault(); navigate('/notifications'); }}>
               <Icon name="bell" size={20} />
               {!!unread && unread > 0 && <span className="nav-badge" aria-hidden="true">{unread}</span>}
@@ -299,8 +391,7 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
       </nav>
       <SlideDrawer open={drawer} onClose={() => setDrawer(false)} labelKey="nav.menu"
         className={kind !== 'student' ? 'console' : undefined}>
-        <div className={kind !== 'student' ? 'drawer-console-inner' : undefined}
-          style={{ display: 'flex', flexDirection: 'column', minHeight: '100%' }}>
+        <div className="drawer-inner">
           {sidebarBody(() => setDrawer(false))}
         </div>
       </SlideDrawer>

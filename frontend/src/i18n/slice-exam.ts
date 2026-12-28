@@ -133,4 +133,11 @@ export const bnExam = {
   "exam.practiceCorrectNumeric": "সঠিক উত্তর: {value}",
   "exam.practiceCheckFailed": "যাচাই করা যায়নি। সংযোগ দেখে আবার চেষ্টা করুন।",
   "result.print": "ছাপুন / PDF",
+  "setup.scopeTitle": "বিষয় ও অধ্যায়",
+  "setup.instructionsTitle": "শুরু করার আগে",
+  "setup.instructionTimer": "সময় শুরু হলে টাইমার চলতে থাকবে; শেষ হলে পরীক্ষা নিজে জমা হবে।",
+  "setup.instructionAutosave": "প্রতিটি উত্তর নিজে থেকে সংরক্ষিত হয় — সংযোগ ছিন্ন হলেও খসড়া থাকে।",
+  "setup.instructionReview": "প্রশ্নের তালিকা থেকে যেকোনো প্রশ্নে ফিরুন, কঠিনগুলো চিহ্নিত করে রাখুন।",
+  "result.history": "পরীক্ষার ইতিহাস",
+  "result.reviewHint": "প্রতিটি প্রশ্নে আপনার উত্তর, সঠিক উত্তর ও ব্যাখ্যা।",
 } as const;

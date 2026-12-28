@@ -13,7 +13,7 @@ import { formatNumber } from '../i18n/messages';
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import {
-  Badge, Button, EmptyState, ErrorState, Field, Modal, Pagination, Skeleton, StatusBadge, Switch,
+  Badge, Button, EmptyState, ErrorState, Field, Modal, Pagination, SearchInput, Skeleton, StatusBadge, Switch,
 } from '../components/ui';
 import type { Tone } from '../components/ui';
 
@@ -95,11 +95,11 @@ export const qs = (params: Record<string, string | number | undefined | null>): 
 export function PersonCell({ rec, fallback }: { rec: unknown; fallback?: unknown }) {
   const r = (rec ?? {}) as Rec;
   const name = str(r.name) || str(fallback);
-  if (!name && !r.email) return <span className="muted">{'—'}</span>;
+  if (!name && !r.email) return <span className="u-text-2">{'—'}</span>;
   return (
     <span>
       <strong>{name}</strong>
-      {r.email ? <span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{str(r.email)}</span> : null}
+      {r.email ? <Subline>{str(r.email)}</Subline> : null}
     </span>
   );
 }
@@ -113,7 +113,7 @@ export function BoolBadge({ value }: { value: unknown }) {
 
 export function DateCell({ value }: { value: unknown }) {
   const { locale } = useApp();
-  if (!value) return <span className="muted">{'—'}</span>;
+  if (!value) return <span className="u-text-2">{'—'}</span>;
   return <span className="num">{formatDate(locale, value)}</span>;
 }
 
@@ -125,6 +125,83 @@ export function MoneyCell({ value }: { value: unknown }) {
 export function NumCell({ value }: { value: unknown }) {
   const { locale } = useApp();
   return <span className="num">{formatNumber(locale, num(value))}</span>;
+}
+
+// --- Design-system layout helpers (shared by every console section) -------
+/** Muted secondary line under a primary cell value (email, subject, …). */
+export function Subline({ children }: { children: ReactNode }) {
+  return <span className="u-text-2 u-small" style={{ display: 'block' }}>{children}</span>;
+}
+
+/** Pre-wrapped body text (email/contact/policy bodies, JSON meta). */
+export function PreWrap({ children }: { children: ReactNode }) {
+  return <span style={{ whiteSpace: 'pre-wrap' }}>{children}</span>;
+}
+
+/** Hairline panel with an optional quiet title row + actions. */
+export function Panel({ titleKey, actions, className, children }: {
+  titleKey?: MessageKey; actions?: ReactNode; className?: string; children: ReactNode;
+}) {
+  const { t } = useApp();
+  return (
+    <section className={className ? `ds-panel ${className}` : 'ds-panel'}>
+      {(titleKey || actions) && (
+        <div className="ds-panel-head">
+          {titleKey && <h3 className="ds-panel-title">{t(titleKey)}</h3>}
+          {actions}
+        </div>
+      )}
+      {children}
+    </section>
+  );
+}
+
+export interface StatItem {
+  labelKey: MessageKey; value: ReactNode; hint?: ReactNode;
+  onClick?: () => void;
+}
+/** Divided stat panel — one hairline panel, never a row of stat cards.
+ *  Chunks of four so the ds-stat-panel grid/divider rules hold. */
+export function StatPanel({ items, className }: { items: StatItem[]; className?: string }) {
+  const { t } = useApp();
+  const chunks: StatItem[][] = [];
+  for (let i = 0; i < items.length; i += 4) chunks.push(items.slice(i, i + 4));
+  return (
+    <div className={className ? `u-stack-4 ${className}` : 'u-stack-4'}>
+      {chunks.map((chunk, ci) => (
+        <div key={ci} className="ds-stat-panel">
+          {chunk.map((item) => {
+            const body = (
+              <>
+                <span className="ds-stat-label u-row-between">
+                  {t(item.labelKey)}
+                  {item.onClick && <Icon name="arrowRight" size={14} />}
+                </span>
+                <span className="ds-stat-value">{item.value}</span>
+                {item.hint && <span className="ds-stat-hint">{item.hint}</span>}
+              </>
+            );
+            return item.onClick ? (
+              <button key={item.labelKey} type="button" className="stat-card" onClick={item.onClick}
+                style={{
+                  textAlign: 'start', background: 'none', font: 'inherit', color: 'inherit',
+                  cursor: 'pointer', borderTop: 0, borderBottom: 0, borderInlineEnd: 0,
+                }}>
+                {body}
+              </button>
+            ) : (
+              <div key={item.labelKey} className="stat-card">{body}</div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Scroll-capped list region (drafts, voucher codes, chat history). */
+export function ScrollRegion({ maxHeight, children }: { maxHeight: number; children: ReactNode }) {
+  return <div className="u-scroll-x" style={{ maxHeight, overflowY: 'auto' }}>{children}</div>;
 }
 
 // --- CSV -------------------------------------------------------------------
@@ -191,7 +268,7 @@ export function FormFields({ fields, values, onChange }: {
         const v = values[f.name];
         if (f.kind === 'switch') {
           return (
-            <div key={f.name} className="field" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div key={f.name} className="field u-row">
               <Switch checked={v === true} onChange={(nv) => onChange(f.name, nv)} label={t(f.labelKey)} />
               <span>{t(f.labelKey)}</span>
             </div>
@@ -278,7 +355,7 @@ export function FormModal({ open, titleKey, fields, initial, onClose, onSubmit, 
           </div>
         )}
         {children}
-        <div className="exam-actions" style={{ marginTop: 8 }}>
+        <div className="u-row u-mt-4">
           <Button variant={variant} type="submit" loading={busy} icon="check">
             {t(submitKey ?? 'common.save')}
           </Button>
@@ -289,7 +366,7 @@ export function FormModal({ open, titleKey, fields, initial, onClose, onSubmit, 
   );
 }
 
-/** Read-only detail modal: label/value rows. */
+/** Read-only detail modal: hairline label/value rows. */
 export function DetailModal({ open, titleKey, rows, onClose }: {
   open: boolean; titleKey: MessageKey;
   rows: [MessageKey, ReactNode][]; onClose: () => void;
@@ -298,19 +375,15 @@ export function DetailModal({ open, titleKey, rows, onClose }: {
   if (!open) return null;
   return (
     <Modal open={open} onClose={onClose} titleKey={titleKey} wide>
-      <div className="table-wrap">
-        <table className="table">
-          <tbody>
-            {rows.map(([labelKey, value], i) => (
-              <tr key={`${labelKey}-${i}`}>
-                <th scope="row" style={{ width: '34%' }}>{t(labelKey)}</th>
-                <td>{value ?? <span className="muted">{'—'}</span>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="ds-list">
+        {rows.map(([labelKey, value], i) => (
+          <div key={`${labelKey}-${i}`} className="ds-list-row">
+            <span className="u-meta">{t(labelKey)}</span>
+            <span className="u-grow">{value ?? <span className="u-text-2">{'—'}</span>}</span>
+          </div>
+        ))}
       </div>
-      <div className="exam-actions" style={{ marginTop: 12 }}>
+      <div className="u-row u-mt-4">
         <Button variant="secondary" onClick={onClose}>{t('common.close')}</Button>
       </div>
     </Modal>
@@ -386,7 +459,7 @@ export function CascadePicker({ value, onChange, depth = 4, requiredSubject }: {
   const fSubjects = value.level_id ? subjects.filter((s) => str(s.level_id) === value.level_id) : subjects;
   const fChapters = value.subject_id ? chapters.filter((c) => str(c.subject_id) === value.subject_id) : chapters;
   return (
-    <div className="grid cols-2" style={{ gap: 12 }}>
+    <div className="grid cols-2">
       <Picker labelKey="adm.track" rows={tracks} value={value.track_id}
         onChange={(v) => onChange({ track_id: v, level_id: '', subject_id: '', chapter_id: '' })} />
       <Picker labelKey="adm.level" rows={fLevels} value={value.level_id}
@@ -406,8 +479,13 @@ export function CascadePicker({ value, onChange, depth = 4, requiredSubject }: {
 // --- Dense data table section -------------------------------------------------
 export interface Col {
   key: string; labelKey: MessageKey; sort?: string;
+  /** Right-align + tabular numerals (.ds-num). Money/count/score columns
+   *  are also auto-detected by key when this is unset. */
+  numeric?: boolean;
   render?: (row: Rec) => ReactNode;
 }
+const NUMERIC_KEY = /(amount|price|total|count|score|percent|marks|revenue|balance|duration|size_bytes|latency|version|sort_order|attempt_limit|per_user_limit|discount|usage|question_count|imported_count|redeemed)/;
+const isNumericCol = (col: Col): boolean => col.numeric ?? NUMERIC_KEY.test(col.key);
 export interface FilterDef { param: string; labelKey: MessageKey; options: FieldOption[] }
 export interface BulkDef {
   labelKey: MessageKey; icon?: IconName; danger?: boolean;
@@ -546,22 +624,24 @@ export function TableSection({
     setPage(1);
   };
 
+  const hasActiveFilters = !!debouncedQ || !!from || !!to
+    || Object.values(filterVals).some(Boolean);
+  const clearFilters = () => {
+    setQ(''); setDebouncedQ(''); setFilterVals({}); setFrom(''); setTo(''); setPage(1);
+  };
   return (
     <div>
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 12 }}>
+      <div className="ds-toolbar">
         {searchParam && (
-          <div className="search-box">
-            <Icon name="search" size={18} />
-            <input className="input" type="search" value={q}
-              placeholder={t(searchPlaceholderKey ?? 'common.searchPlaceholder')}
-              aria-label={t('common.search')}
-              onChange={(e) => setQ(e.target.value)} />
-          </div>
+          <SearchInput type="search" value={q}
+            placeholder={t(searchPlaceholderKey ?? 'common.searchPlaceholder')}
+            ariaLabel={t('common.search')}
+            onChange={(e) => setQ(e.target.value)} />
         )}
         {filters.map((f) => (
-          <label key={f.param} className="field" style={{ marginBottom: 0, minWidth: 150 }}>
-            <span>{t(f.labelKey)}</span>
-            <select value={filterVals[f.param] ?? ''}
+          <label key={f.param} className="u-stack-2">
+            <span className="u-meta">{t(f.labelKey)}</span>
+            <select className="input" value={filterVals[f.param] ?? ''}
               onChange={(e) => { setFilterVals((cur) => ({ ...cur, [f.param]: e.target.value })); setPage(1); }}>
               <option value="">{t('common.all')}</option>
               {f.options.map((o) => (
@@ -572,23 +652,28 @@ export function TableSection({
         ))}
         {dateRange && (
           <>
-            <label className="field" style={{ marginBottom: 0 }}>
-              <span>{t('adm.from')}</span>
-              <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+            <label className="u-stack-2">
+              <span className="u-meta">{t('adm.from')}</span>
+              <input className="input" type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
             </label>
-            <label className="field" style={{ marginBottom: 0 }}>
-              <span>{t('adm.to')}</span>
-              <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
+            <label className="u-stack-2">
+              <span className="u-meta">{t('adm.to')}</span>
+              <input className="input" type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
             </label>
           </>
         )}
-        <label className="field" style={{ marginBottom: 0 }}>
-          <span>{t('adm.perPage')}</span>
-          <select value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
+        <label className="u-stack-2">
+          <span className="u-meta">{t('adm.perPage')}</span>
+          <select className="input" value={perPage} onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}>
             {[10, 20, 50].map((n) => <option key={n} value={n}>{formatNumber(locale, n)}</option>)}
           </select>
         </label>
-        <span style={{ flex: 1 }} />
+        {hasActiveFilters && (
+          <Button variant="ghost" size="sm" icon="x" onClick={clearFilters}>
+            {t('adm.clearFilters')}
+          </Button>
+        )}
+        <span className="spacer" />
         {toolbar}
         <Button variant="secondary" size="sm" icon="refresh" onClick={reload}>{t('adm.refresh')}</Button>
         <Button variant="secondary" size="sm" icon="download" onClick={() => void doExport()}>
@@ -597,7 +682,7 @@ export function TableSection({
       </div>
 
       {selectedRows.length > 0 && bulk.length > 0 && (
-        <div className="alert info" role="status" style={{ alignItems: 'center' }}>
+        <div className="alert info u-row" role="status">
           <strong>{t('adm.selected', { count: selectedRows.length })}</strong>
           <span className="row-actions">
             {bulk.map((def) => (
@@ -606,6 +691,9 @@ export function TableSection({
                 onClick={() => void runBulk(def)}>{t(def.labelKey)}</Button>
             ))}
           </span>
+          <Button variant="ghost" size="sm" icon="x" onClick={() => setSelected(new Set())}>
+            {t('adm.clearSelection')}
+          </Button>
         </div>
       )}
 
@@ -627,8 +715,11 @@ export function TableSection({
                       </th>
                     )}
                     {columns.map((col) => (
-                      <th key={col.key} scope="col">
-                        <button type="button" className="icon-btn" style={{ width: 'auto', gap: 4, fontWeight: 700 }}
+                      <th key={col.key} scope="col"
+                        className={isNumericCol(col) ? 'ds-num' : undefined}
+                        aria-sort={sort?.key === (col.sort ?? col.key)
+                          ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                        <button type="button" className="btn ghost small"
                           aria-label={t('adm.sortBy', { label: t(col.labelKey) })}
                           onClick={() => toggleSort(col)}>
                           {t(col.labelKey)}
@@ -658,11 +749,11 @@ export function TableSection({
                           </td>
                         )}
                         {columns.map((col) => (
-                          <td key={col.key}>
+                          <td key={col.key} className={isNumericCol(col) ? 'ds-num' : undefined}>
                             {col.render ? col.render(row)
                               : col.key === 'status' || col.key === 'role' || col.key === 'mode'
                                 ? <StatusBadge value={row[col.key]} />
-                                : str(row[col.key]) || <span className="muted">{'—'}</span>}
+                                : str(row[col.key]) || <span className="u-text-2">{'—'}</span>}
                           </td>
                         ))}
                         {rowActions && <td><span className="row-actions">{rowActions(row, reload)}</span></td>}
@@ -672,9 +763,9 @@ export function TableSection({
                 </tbody>
               </table>
             </div>
-            <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="u-row">
               <Pagination page={page} pages={pages} onPage={setPage} />
-              <span className="muted">{t('common.total', { count: formatNumber(locale, total) })}</span>
+              <span className="u-meta">{t('common.total', { count: formatNumber(locale, total) })}</span>
             </div>
           </>
         )}

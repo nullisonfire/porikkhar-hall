@@ -198,7 +198,8 @@ export function audiencesForPath(pathname: string): Audience[] {
   }
   const student = ['/dashboard', '/wrong-questions', '/security', '/redeem-voucher',
     '/subscriptions', '/plans', '/my-orders', '/scheduled', '/history',
-    '/favourites', '/analytics', '/notifications', '/announcements', '/profile'];
+    '/favourites', '/analytics', '/question-bank', '/notifications',
+    '/announcements', '/profile'];
   if (student.includes(pathname)) return ['student', 'exam'];
   return [];
 }

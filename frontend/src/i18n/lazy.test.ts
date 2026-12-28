@@ -64,5 +64,6 @@ describe('lazy i18n catalogues', () => {
     expect(audiencesForPath('/exam/setup')).toEqual(['student', 'exam']);
     expect(audiencesForPath('/results/9')).toEqual(['exam', 'student']);
     expect(audiencesForPath('/support')).toEqual(['student', 'exam']);
+    expect(audiencesForPath('/question-bank')).toEqual(['student', 'exam']);
   });
 });

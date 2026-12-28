@@ -9,7 +9,7 @@ import { useApp } from '../context/AppContext';
 import {
   Badge, Button, EmptyState, Field, ListState, Modal,
   PageHeader, Pagination, Reveal, SegmentedControl,
-  Skeleton, StatCard, StatusBadge, ToastStack, useFetch, useToasts,
+  Skeleton, StatusBadge, ToastStack, useFetch, useToasts,
 } from '../components/ui';
 import { BarChart, LineChart, ProgressRing, Sparkline } from '../components/charts';
 import { Icon } from '../components/icons';
@@ -143,10 +143,10 @@ export function DashboardPage() {
         <PolicyPrompt />
         {banner && str(banner.display_type) !== 'modal' && (
           <section className="announce-banner" role="status">
-            <Icon name="megaphone" size={20} />
-            <div style={{ flex: 1 }}>
-              <strong>{localized(banner, 'title', locale)}</strong>
-              <p style={{ margin: '2px 0 0' }}>{localized(banner, 'body', locale)}</p>
+            <Icon name="megaphone" size={18} />
+            <div className="u-grow">
+              <span className="ds-panel-title">{localized(banner, 'title', locale)}</span>
+              <p>{localized(banner, 'body', locale)}</p>
             </div>
             <button type="button" className="icon-btn" aria-label={t('dash.dismiss')}
               onClick={() => { dismissAnnouncement(str(banner.id)); setDismissed(readDismissed()); }}>
@@ -156,7 +156,7 @@ export function DashboardPage() {
         )}
         {modalAnnounce && !modalSeen && (
           <Modal open onClose={() => setModalSeen(true)} titleKey="dash.announceTitle">
-            <h3 style={{ marginTop: 0 }}>{localized(modalAnnounce, 'title', locale)}</h3>
+            <h3 className="ds-panel-title">{localized(modalAnnounce, 'title', locale)}</h3>
             <p>{localized(modalAnnounce, 'body', locale)}</p>
             <div className="exam-actions">
               <Button onClick={() => {
@@ -166,27 +166,50 @@ export function DashboardPage() {
             </div>
           </Modal>
         )}
-        {loading ? <Skeleton rows={4} variant="cards" /> : (
-          <div className="stagger" style={{ display: 'grid', gap: 20 }}>
+        {loading ? <Skeleton rows={6} variant="table" /> : (
+          <div className="stagger u-stack-6">
             {running && (
-              <section className="card" style={{ borderColor: 'var(--accent)' }}>
-                <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <Icon name="timer" size={22} />{t('dash.continueTitle')}
-                </h2>
-                <p className="muted">{t('dash.continueBody')}</p>
+              <section className="ds-panel">
+                <div className="ds-panel-head">
+                  <h2 className="ds-panel-title u-row">
+                    <Icon name="timer" size={18} />{t('dash.continueTitle')}
+                  </h2>
+                  <Badge tone="accent">{t('status.in_progress')}</Badge>
+                </div>
+                <p className="muted u-small">{t('dash.continueBody')}</p>
                 <Button icon="play" onClick={() => navigate(`/exam/${str(running.id)}`)}>
                   {t('dash.continueCta')}
                 </Button>
               </section>
             )}
-            <section className="card" style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-              <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
-                sublabel={t('dash.statAccuracy')}
-                ariaLabel={t('dash.accuracyRing', { value: fmt(locale, Math.round(accuracy)) })}
-                tone={accuracy >= 70 ? 'success' : accuracy >= 40 ? 'warning' : 'danger'} />
-              <div style={{ flex: '1 1 260px' }}>
-                <h2 style={{ marginTop: 0 }}>{t('dash.nextStepTitle')}</h2>
-                <p className="muted">{nextStep.text}</p>
+            <section className="ds-panel grid cols-2">
+              <div className="u-row">
+                <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
+                  sublabel={t('dash.statAccuracy')}
+                  ariaLabel={t('dash.accuracyRing', { value: fmt(locale, Math.round(accuracy)) })}
+                  tone={accuracy >= 70 ? 'success' : accuracy >= 40 ? 'warning' : 'danger'} />
+                <div className="u-stack-2">
+                  <span className="status-ind tone-warning">
+                    <Icon name="flame" size={18} />
+                    {fmt(locale, streak)} {t('dash.statStreak')}
+                  </span>
+                  {wrongCount !== null && (
+                    <button type="button" className="btn ghost small" onClick={() => navigate('/wrong-questions')}>
+                      <Icon name="rotateCcw" size={16} />
+                      {t('dash.statWrong')}: {fmt(locale, wrongCount)}
+                    </button>
+                  )}
+                  {favCount !== null && (
+                    <button type="button" className="btn ghost small" onClick={() => navigate('/favourites')}>
+                      <Icon name="heart" size={16} />
+                      {t('dash.statFavourites')}: {fmt(locale, favCount)}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div>
+                <h2 className="ds-panel-title">{t('dash.nextStepTitle')}</h2>
+                <p className="muted u-small u-mt-2">{nextStep.text}</p>
                 <div className="exam-actions">
                   <Button icon="arrowRight" onClick={() => navigate(nextStep.to)}>{nextStep.cta}</Button>
                   <Button variant="secondary" icon="target" onClick={() => navigate('/exam/setup')}>
@@ -194,51 +217,43 @@ export function DashboardPage() {
                   </Button>
                 </div>
               </div>
-              <div style={{ display: 'grid', gap: 6 }}>
-                <span className="status-ind tone-warning">
-                  <Icon name="flame" size={18} />
-                  {fmt(locale, streak)} {t('dash.statStreak')}
-                </span>
-                {wrongCount !== null && (
-                  <button type="button" className="btn ghost small" onClick={() => navigate('/wrong-questions')}>
-                    <Icon name="rotateCcw" size={16} />
-                    {t('dash.statWrong')}: {fmt(locale, wrongCount)}
-                  </button>
-                )}
-                {favCount !== null && (
-                  <button type="button" className="btn ghost small" onClick={() => navigate('/favourites')}>
-                    <Icon name="heart" size={16} />
-                    {t('dash.statFavourites')}: {fmt(locale, favCount)}
-                  </button>
-                )}
+            </section>
+            <section className="ds-stat-panel" aria-label={t('stu.head.analytics')}>
+              <div>
+                <p className="ds-stat-label">{t('dash.statExams')}</p>
+                <p className="ds-stat-value">{fmt(locale, graded)}</p>
+              </div>
+              <div>
+                <p className="ds-stat-label">{t('dash.statAccuracy')}</p>
+                <p className="ds-stat-value">{fmt(locale, Math.round(accuracy))}%</p>
+              </div>
+              <div>
+                <p className="ds-stat-label">{t('dash.statAvg')}</p>
+                <p className="ds-stat-value">{fmt(locale, Math.round(avg))}%</p>
+              </div>
+              <div>
+                <p className="ds-stat-label">{t('dash.statStreak')}</p>
+                <p className="ds-stat-value">{fmt(locale, streak)}</p>
               </div>
             </section>
-            <div className="grid cols-4">
-              <StatCard icon="clipboard" labelKey="dash.statExams" value={fmt(locale, graded)} />
-              <StatCard icon="target" labelKey="dash.statAccuracy"
-                value={`${fmt(locale, Math.round(accuracy))}%`} tone="success" />
-              <StatCard icon="trending" labelKey="dash.statAvg"
-                value={`${fmt(locale, Math.round(avg))}%`} tone="info" />
-              <StatCard icon="flame" labelKey="dash.statStreak" value={fmt(locale, streak)} tone="warning" />
-            </div>
             <div className="grid cols-2">
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('dash.weeklyTitle')}</h2>
-                <p className="muted">{t('dash.weeklyBody')}</p>
+              <section className="ds-panel">
+                <h2 className="ds-panel-title">{t('dash.weeklyTitle')}</h2>
+                <p className="muted u-small u-mt-2 u-mb-4">{t('dash.weeklyBody')}</p>
                 {weekly.length >= 2
                   ? <LineChart points={weekly} ariaLabel={t('dash.weeklyTitle')} />
-                  : <p className="muted">{t('dash.weeklyEmpty')}</p>}
+                  : <p className="muted u-small">{t('dash.weeklyEmpty')}</p>}
               </section>
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('dash.focusTitle')}</h2>
-                <p className="muted">{t('dash.focusBody')}</p>
+              <section className="ds-panel">
+                <h2 className="ds-panel-title">{t('dash.focusTitle')}</h2>
+                <p className="muted u-small u-mt-2 u-mb-4">{t('dash.focusBody')}</p>
                 {focus.length ? (
                   <BarChart ariaLabel={t('dash.focusTitle')} rows={focus.map((s) => ({
                     label: localized(s, 'name', locale) || str(s.subject_id),
                     value: num(s.accuracy_percent),
                     hint: t('analytics.answeredCount', { count: fmt(locale, num(s.answered ?? s.answered_total)) }),
                   }))} />
-                ) : <p className="muted">{t('dash.focusEmpty')}</p>}
+                ) : <p className="muted u-small">{t('dash.focusEmpty')}</p>}
                 <div className="exam-actions">
                   <Button variant="secondary" size="sm" icon="chart"
                     onClick={() => navigate('/analytics')}>{t('dash.quickAnalytics')}</Button>
@@ -247,34 +262,32 @@ export function DashboardPage() {
             </div>
             <Reveal>
               <section>
-                <div className="section-head">
+                <div className="ds-panel-head">
                   <div>
-                    <h2>{t('dash.recommendedTitle')}</h2>
-                    <p className="muted">{t('dash.recommendedBody')}</p>
+                    <h2 className="ds-panel-title">{t('dash.recommendedTitle')}</h2>
+                    <p className="muted u-small u-mt-2">{t('dash.recommendedBody')}</p>
                   </div>
                   <Button variant="secondary" size="sm" onClick={() => navigate('/catalog')}>
                     {t('stu.viewAll')}
                   </Button>
                 </div>
-                {tree.loading ? <Skeleton rows={3} variant="cards" /> : tracks.length ? (
+                {tree.loading ? <Skeleton rows={3} variant="table" /> : tracks.length ? (
                   <div className="grid cols-3">
-                    {tracks.slice(0, 6).map((track, i) => {
+                    {tracks.slice(0, 6).map((track) => {
                       const levels = Array.isArray(track.levels) ? track.levels as Rec[] : [];
-                      const grads = ['grad-teal', 'grad-blue', 'grad-violet', 'grad-amber', 'grad-navy'];
                       return (
-                        <article className="card hover-lift" key={str(track.id)}>
-                          <span className={`icon-tile ${grads[i % grads.length]}`} aria-hidden="true">
-                            <Icon name="graduation" size={22} />
+                        <article className="ds-panel u-stack-3" key={str(track.id)}>
+                          <span className="icon-tile" aria-hidden="true">
+                            <Icon name="graduation" size={20} />
                           </span>
-                          <h3>{localized(track, 'name', locale)}</h3>
-                          <p className="muted">
+                          <h3 className="ds-panel-title">{localized(track, 'name', locale)}</h3>
+                          <p className="muted u-small">
                             {t('dash.levelsCount', { count: fmt(locale, levels.length) })}
                             {levels.some((l) => l.is_free === true) ? ` · ${t('dash.freeLevels')}` : ''}
                           </p>
-                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <div className="u-row">
                             {levels.slice(0, 4).map((l) => (
-                              <button key={str(l.id)} type="button" className="badge"
-                                style={{ cursor: 'pointer', minHeight: 32 }}
+                              <button key={str(l.id)} type="button" className="btn secondary small"
                                 onClick={() => navigate(`/exam/setup?track=${str(track.id)}&level=${str(l.id)}`)}>
                                 {localized(l, 'name', locale)}
                                 {l.is_free === true ? ` · ${t('common.free')}` : ''}
@@ -295,30 +308,30 @@ export function DashboardPage() {
               </section>
             </Reveal>
             <div className="grid cols-2">
-              <section className="card">
-                <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <Icon name="trophy" size={22} />{t('dash.leaderboardTitle')}
+              <section className="ds-panel">
+                <h2 className="ds-panel-title u-row">
+                  <Icon name="trophy" size={18} />{t('dash.leaderboardTitle')}
                 </h2>
                 {boardExam ? (
                   <>
-                    <p className="muted">
+                    <p className="muted u-small u-mt-2 u-mb-4">
                       {t('dash.leaderboardBody', { exam: localized(boardExam, 'title', locale) })}
                     </p>
                     {board.loading ? <Skeleton rows={3} variant="table" />
                       : <LeaderboardTable rows={boardRows} />}
                   </>
-                ) : <p className="muted">{t('dash.leaderboardEmpty')}</p>}
+                ) : <p className="muted u-small u-mt-2">{t('dash.leaderboardEmpty')}</p>}
                 <div className="exam-actions">
                   <Button variant="secondary" size="sm" icon="calendar"
                     onClick={() => navigate('/scheduled')}>{t('dash.quickScheduled')}</Button>
                 </div>
               </section>
               <section>
-                <h2 style={{ marginTop: 0 }}>{t('dash.recentTitle')}</h2>
+                <h2 className="ds-panel-title u-mb-4">{t('dash.recentTitle')}</h2>
                 {recent.length ? (
-                  <div style={{ display: 'grid', gap: 12 }}>
+                  <div className="ds-panel"><div className="ds-list">
                     {recent.slice(0, 5).map((r) => <AttemptRow key={str(r.id)} attempt={r} />)}
-                  </div>
+                  </div></div>
                 ) : (
                   <EmptyState icon="history" titleKey="dash.recentTitle" bodyKey="dash.recentEmpty"
                     action={(
@@ -334,9 +347,9 @@ export function DashboardPage() {
                 </div>
               </section>
             </div>
-            <section className="card">
-              <h2 style={{ marginTop: 0 }}>{t('dash.quickTitle')}</h2>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <section className="ds-panel">
+              <h2 className="ds-panel-title u-mb-4">{t('dash.quickTitle')}</h2>
+              <div className="u-row">
                 <Button variant="secondary" icon="rotateCcw" onClick={() => navigate('/wrong-questions')}>
                   {t('dash.quickWrong')}
                 </Button>
@@ -382,17 +395,18 @@ export function ScheduledPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="scheduled.title" bodyKey="scheduled.body" />
+        <PageHeader titleKey="stu.head.scheduled" bodyKey="scheduled.body" />
         <ListState loading={loading} error={error} empty={exams.length === 0}
-          onRetry={reload} skeleton="cards">
-          <div className="grid cols-2 stagger">
+          onRetry={reload} skeleton="table">
+          <div className="ds-panel stagger"><div className="ds-list">
             {exams.map((exam) => {
               const left = exam.attempts_remaining;
               const noLeft = left !== null && left !== undefined && num(left) <= 0;
               return (
-                <article className="card hover-lift" key={str(exam.id)}>
-                  <h2 style={{ marginTop: 0 }}>{localized(exam, 'title', locale)}</h2>
-                  <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <article className="ds-list-row u-row" key={str(exam.id)}>
+                  <div className="row-main u-stack-2">
+                  <h2 className="ds-panel-title">{localized(exam, 'title', locale)}</h2>
+                  <p className="u-row">
                     <StatusBadge value={exam.mode} />
                     {exam.is_open
                       ? <Badge tone="success" icon="zap">{t('scheduled.openNow')}</Badge>
@@ -403,14 +417,15 @@ export function ScheduledPage() {
                       <Badge tone="warning">{t('scheduled.negative')}</Badge>
                     )}
                   </p>
-                  <p className="muted">
+                  <p className="u-meta">
                     <Icon name="timer" size={15} /> {t('common.minutes', { count: fmt(locale, num(exam.duration_minutes)) })}
                     {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
                     {left !== null && left !== undefined
                       && ` · ${t('scheduled.attemptsLeft', { count: fmt(locale, num(left)) })}`}
                     {str(exam.ends_at) && ` · ${t('scheduled.endsAt', { date: formatDate(locale, exam.ends_at) })}`}
                   </p>
-                  <div className="exam-actions">
+                  </div>
+                  <div className="row-actions">
                     <Button icon="play" disabled={!exam.is_open || noLeft}
                       loading={starting === str(exam.id)} onClick={() => void start(exam)}>
                       {noLeft ? t('scheduled.noAttemptsLeft') : t('scheduled.start')}
@@ -424,10 +439,10 @@ export function ScheduledPage() {
                 </article>
               );
             })}
-          </div>
+          </div></div>
         </ListState>
         {!loading && !error && exams.length === 0 && (
-          <EmptyState icon="calendar" titleKey="scheduled.title" bodyKey="scheduled.emptyBody"
+          <EmptyState icon="calendar" titleKey="stu.head.scheduled" bodyKey="scheduled.emptyBody"
             action={(
               <Button icon="play" onClick={() => navigate('/exam/setup')}>
                 {t('stu.practiceNow')}
@@ -435,8 +450,8 @@ export function ScheduledPage() {
             )} />
         )}
         {board && (
-          <section className="card" aria-label={t('leaderboard.title')} style={{ marginTop: 20 }}>
-            <h2 style={{ marginTop: 0 }}>
+          <section className="ds-panel u-mt-6" aria-label={t('leaderboard.title')}>
+            <h2 className="ds-panel-title u-mb-4">
               {t('leaderboard.title')} — {localized(board, 'title', locale)}
             </h2>
             <ListState loading={leaderboard.loading} error={leaderboard.error}
@@ -501,12 +516,12 @@ export function WrongQuestionsPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="wrong.title" bodyKey="wrong.body" />
-        {wrong.loading ? <Skeleton rows={4} variant="cards" />
+        <PageHeader titleKey="stu.head.wrong" bodyKey="wrong.body" />
+        {wrong.loading ? <Skeleton rows={5} variant="table" />
           : wrong.failed ? (
             <EmptyState icon="rotateCcw" titleKey="wrong.pendingTitle" bodyKey="wrong.pendingBody"
               action={(
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <div className="u-row u-justify-center">
                   <Button icon="play" onClick={() => navigate('/exam/setup?only_wrong=1')}>
                     {t('wrong.drill')}
                   </Button>
@@ -516,15 +531,16 @@ export function WrongQuestionsPage() {
                 </div>
               )} />
           ) : (
-            <div style={{ display: 'grid', gap: 20 }}>
-              <section className="card" style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div className="u-stack-6">
+              <section className="ds-panel grid cols-2">
+                <div className="u-row">
                 <ProgressRing value={masteryPct} label={`${fmt(locale, masteryPct)}%`}
                   sublabel={t('wrong.masteryTitle')}
                   ariaLabel={`${t('wrong.masteryTitle')}: ${fmt(locale, masteryPct)}%`}
                   tone="success" />
-                <div style={{ flex: '1 1 240px' }}>
-                  <h2 style={{ marginTop: 0 }}>{t('wrong.masteryTitle')}</h2>
-                  <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div className="u-grow">
+                  <h2 className="ds-panel-title">{t('wrong.masteryTitle')}</h2>
+                  <p className="u-row u-mt-2">
                     <Badge tone="success" icon="checkCircle">
                       {t('wrong.mastered', { count: fmt(locale, mastered) })}
                     </Badge>
@@ -533,7 +549,7 @@ export function WrongQuestionsPage() {
                     </Badge>
                     <Badge>{t('wrong.everWrong', { count: fmt(locale, everWrong) })}</Badge>
                   </p>
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end' }}>
+                  <div className="ds-toolbar u-mt-4">
                     <Field labelKey="wrong.drillCount">
                       <select value={drillCount} onChange={(e) => setDrillCount(num(e.target.value))}>
                         {[5, 10, 20, 30, 50].map((n) => (
@@ -547,9 +563,10 @@ export function WrongQuestionsPage() {
                     </Button>
                   </div>
                 </div>
+                </div>
                 {bySubject.length > 0 && (
-                  <div style={{ flex: '1 1 280px' }}>
-                    <h3 style={{ marginTop: 0 }}>{t('wrong.bySubject')}</h3>
+                  <div>
+                    <h3 className="ds-panel-title u-mb-4">{t('wrong.bySubject')}</h3>
                     <BarChart ariaLabel={t('wrong.bySubject')} rows={bySubject.slice(0, 6).map((s) => ({
                       label: localized(s, 'name', locale) || str(s.subject_id),
                       value: num(s.accuracy_percent),
@@ -557,7 +574,7 @@ export function WrongQuestionsPage() {
                   </div>
                 )}
               </section>
-              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end' }}>
+              <div className="ds-toolbar">
                 <Field labelKey="setup.subject">
                   <select value={subjectId}
                     onChange={(e) => { setSubjectId(e.target.value); setPage(1); }}>
@@ -642,14 +659,14 @@ export function HistoryPage() {
   return (
     <LoginGate>
       <div className="page">
-        <PageHeader titleKey="history.title" bodyKey="hist.body"
+        <PageHeader titleKey="stu.head.history" bodyKey="hist.body"
           actions={trend.length >= 2 ? (
-            <span style={{ display: 'grid', justifyItems: 'end' }}>
+            <span className="u-stack-2">
               <Sparkline values={trend} ariaLabel={t('hist.trend')} width={160} height={44} />
-              <span className="muted">{t('hist.trend')}</span>
+              <span className="u-meta">{t('hist.trend')}</span>
             </span>
           ) : undefined} />
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', marginBottom: 16 }}>
+        <div className="ds-toolbar">
           <SegmentedControl ariaLabel={t('admin.mode')} value={mode} onChange={setMode}
             options={[
               { value: 'all', label: t('hist.filterAll') },
@@ -658,7 +675,7 @@ export function HistoryPage() {
               { value: 'scheduled', label: t('status.scheduled'), icon: 'calendar' },
               { value: 'model_test', label: t('status.model_test'), icon: 'trophy' },
             ]} />
-          <label className="search-box" style={{ flex: '1 1 200px' }}>
+          <label className="ds-search">
             <Icon name="search" size={18} />
             <span className="visually-hidden">{t('hist.search')}</span>
             <input className="input" value={query} placeholder={t('hist.search')}
@@ -670,14 +687,14 @@ export function HistoryPage() {
           {filtered.length === 0
             ? <p className="muted" role="status">{t('hist.noMatch')}</p>
             : (
-              <div className="grid stagger">
+              <div className="ds-panel stagger"><div className="ds-list">
                 {filtered.map((r) => <AttemptRow key={str(r.id)} attempt={r} />)}
-              </div>
+              </div></div>
             )}
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
         {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="history" titleKey="history.title" bodyKey="hist.emptyBody"
+          <EmptyState icon="history" titleKey="stu.head.history" bodyKey="hist.emptyBody"
             action={(
               <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
             )} />
@@ -710,16 +727,16 @@ export function FavouritesPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="favourites.title"
+        <PageHeader titleKey="stu.head.favourites"
           actions={(
             <Button icon="play" disabled={list.total === 0}
               onClick={() => navigate('/exam/setup?only_favourites=1')}>
               {t('fav.practice')}
             </Button>
           )} />
-        <p className="muted">{t('fav.count', { count: fmt(locale, list.total) })}</p>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end', marginBottom: 16 }}>
-          <label className="search-box" style={{ flex: '1 1 220px' }}>
+        <p className="muted u-small u-mb-4">{t('fav.count', { count: fmt(locale, list.total) })}</p>
+        <div className="ds-toolbar">
+          <label className="ds-search">
             <Icon name="search" size={18} />
             <span className="visually-hidden">{t('fav.search')}</span>
             <input className="input" value={query} placeholder={t('fav.search')}
@@ -774,7 +791,7 @@ export function FavouritesPage() {
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
         {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="heart" titleKey="favourites.title" bodyKey="fav.emptyBody"
+          <EmptyState icon="heart" titleKey="stu.head.favourites" bodyKey="fav.emptyBody"
             action={(
               <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
             )} />
@@ -812,33 +829,36 @@ export function AnalyticsPage() {
   return (
     <LoginGate>
       <div className="page">
-        <PageHeader titleKey="analytics.title" bodyKey="analytics.body" />
-        <ListState loading={loading} error={error} empty={empty} onRetry={reload} skeleton="cards">
-          <div className="stagger" style={{ display: 'grid', gap: 20 }}>
-            <section className="card" style={{ display: 'flex', gap: 20, flexWrap: 'wrap', alignItems: 'center' }}>
-              <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
-                sublabel={t('dash.statAccuracy')}
-                ariaLabel={t('analytics.masteryRing', { value: fmt(locale, Math.round(accuracy)) })}
-                tone={accuracy >= 70 ? 'success' : accuracy >= 40 ? 'warning' : 'danger'} />
-              <div className="grid cols-3" style={{ flex: '1 1 420px' }}>
-                <StatCard icon="clipboard" labelKey="analytics.gradedAttempts"
-                  value={fmt(locale, num(stats.graded_attempts))} />
-                <StatCard icon="trending" labelKey="analytics.averageScore"
-                  value={`${fmt(locale, Math.round(num(stats.avg_score_percent)))}%`} tone="info" />
-                <StatCard icon="flame" labelKey="analytics.streakDays"
-                  value={fmt(locale, num(stats.streak_days))} tone="warning"
-                  hint={t('analytics.streakHint')} />
-                <StatCard icon="checkCircle" labelKey="analytics.correctTotal"
-                  value={fmt(locale, num(stats.correct_total))} tone="success" />
-                <StatCard icon="x" labelKey="analytics.wrongTotal"
-                  value={fmt(locale, num(stats.wrong_total))} tone="danger" />
-                <StatCard icon="eyeOff" labelKey="analytics.skippedTotal"
-                  value={fmt(locale, num(stats.skipped_total))} />
+        <PageHeader titleKey="stu.head.analytics" bodyKey="analytics.body" />
+        <ListState loading={loading} error={error} empty={empty} onRetry={reload} skeleton="table">
+          <div className="stagger u-stack-6">
+            <section className="ds-panel grid cols-2">
+              <div className="u-row u-justify-center">
+                <ProgressRing value={accuracy} label={`${fmt(locale, Math.round(accuracy))}%`}
+                  sublabel={t('dash.statAccuracy')}
+                  ariaLabel={t('analytics.masteryRing', { value: fmt(locale, Math.round(accuracy)) })}
+                  tone={accuracy >= 70 ? 'success' : accuracy >= 40 ? 'warning' : 'danger'} />
+              </div>
+              <div className="grid cols-3">
+                {([
+                  ['analytics.gradedAttempts', fmt(locale, num(stats.graded_attempts)), null],
+                  ['analytics.averageScore', `${fmt(locale, Math.round(num(stats.avg_score_percent)))}%`, null],
+                  ['analytics.streakDays', fmt(locale, num(stats.streak_days)), t('analytics.streakHint')],
+                  ['analytics.correctTotal', fmt(locale, num(stats.correct_total)), null],
+                  ['analytics.wrongTotal', fmt(locale, num(stats.wrong_total)), null],
+                  ['analytics.skippedTotal', fmt(locale, num(stats.skipped_total)), null],
+                ] as const).map(([labelKey, value, hint]) => (
+                  <div key={labelKey}>
+                    <p className="ds-stat-label">{t(labelKey)}</p>
+                    <p className="ds-stat-value">{value}</p>
+                    {hint && <p className="ds-stat-hint">{hint}</p>}
+                  </div>
+                ))}
               </div>
             </section>
-            <section className="card">
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-                <h2 style={{ marginTop: 0 }}>{t('analytics.daily')}</h2>
+            <section className="ds-panel">
+              <div className="ds-panel-head">
+                <h2 className="ds-panel-title">{t('analytics.daily')}</h2>
                 <SegmentedControl ariaLabel={t('analytics.daily')} value={windowDays}
                   onChange={setWindowDays}
                   options={[
@@ -848,18 +868,18 @@ export function AnalyticsPage() {
               </div>
               {points.length >= 2
                 ? <LineChart points={points} ariaLabel={t('analytics.dailyChart')} height={190} />
-                : <p className="muted">{t('dash.weeklyEmpty')}</p>}
+                : <p className="muted u-small">{t('dash.weeklyEmpty')}</p>}
             </section>
             {bySubject.length > 0 && (
               <>
-                <section className="card">
-                  <h2 style={{ marginTop: 0 }}>{t('analytics.subjectAccuracy')}</h2>
+                <section className="ds-panel">
+                  <h2 className="ds-panel-title u-mb-4">{t('analytics.subjectAccuracy')}</h2>
                   <BarChart ariaLabel={t('analytics.subjectAccuracy')} rows={subjectRows(sorted)} />
                 </section>
                 <div className="grid cols-2">
-                  <section className="card">
-                    <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <Icon name="alert" size={20} />{t('analytics.weakest')}
+                  <section className="ds-panel">
+                    <h2 className="ds-panel-title u-row u-mb-4">
+                      <Icon name="alert" size={18} />{t('analytics.weakest')}
                     </h2>
                     <BarChart ariaLabel={t('analytics.weakest')} rows={subjectRows(weakest)} />
                     <div className="exam-actions">
@@ -867,9 +887,9 @@ export function AnalyticsPage() {
                         onClick={() => navigate('/wrong-questions')}>{t('dash.quickWrong')}</Button>
                     </div>
                   </section>
-                  <section className="card">
-                    <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <Icon name="award" size={20} />{t('analytics.strongest')}
+                  <section className="ds-panel">
+                    <h2 className="ds-panel-title u-row u-mb-4">
+                      <Icon name="award" size={18} />{t('analytics.strongest')}
                     </h2>
                     <BarChart ariaLabel={t('analytics.strongest')} rows={subjectRows(strongest)} />
                   </section>
@@ -879,7 +899,7 @@ export function AnalyticsPage() {
           </div>
         </ListState>
         {empty && (
-          <EmptyState icon="chart" titleKey="analytics.title" bodyKey="analytics.emptyBody"
+          <EmptyState icon="chart" titleKey="stu.head.analytics" bodyKey="analytics.emptyBody"
             action={(
               <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
             )} />
@@ -916,15 +936,15 @@ export function QuestionBankPage() {
   return (
     <LoginGate>
       <div className="page">
-        <PageHeader titleKey="qbank.title" bodyKey="qbank.body"
+        <PageHeader titleKey="stu.head.qbank" bodyKey="qbank.body"
           actions={(
             <Button icon="play" onClick={() => navigate('/exam/setup')}>
               {t('stu.startExam')}
             </Button>
           )} />
-        <p className="muted">{t('qbank.lockedHint')}</p>
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end', marginBottom: 16 }}>
-          <label className="search-box" style={{ flex: '1 1 220px' }}>
+        <p className="muted u-small u-mb-4">{t('qbank.lockedHint')}</p>
+        <div className="ds-toolbar">
+          <label className="ds-search">
             <Icon name="search" size={18} />
             <span className="visually-hidden">{t('qbank.search')}</span>
             <input className="input" type="search" value={query}
@@ -952,7 +972,7 @@ export function QuestionBankPage() {
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
           onRetry={reload} skeleton="cards">
-          <div className="grid stagger">
+          <div className="grid cols-2 stagger">
             {list.items.map((q) => (
               <QuestionCard key={str(q.id)} q={q} footer={(
                 <div className="exam-actions">

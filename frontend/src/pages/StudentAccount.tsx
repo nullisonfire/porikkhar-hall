@@ -71,14 +71,14 @@ export function NotificationsPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="notifications.title" bodyKey="notif.body"
+        <PageHeader titleKey="stu.head.notifications" bodyKey="notif.body"
           actions={unreadCount > 0 ? (
             <Button variant="secondary" size="sm" icon="check"
               onClick={() => void mark('/notifications/read-all', t('notif.markedAll'))}>
               {t('notifications.markAllRead')}
             </Button>
           ) : undefined} />
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16, flexWrap: 'wrap' }}>
+        <div className="ds-toolbar">
           <SegmentedControl ariaLabel={t('notifications.title')} value={filter}
             onChange={(v) => { setFilter(v); setPage(1); }}
             options={[
@@ -90,30 +90,28 @@ export function NotificationsPage() {
           )}
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
-          onRetry={reload} skeleton="cards">
-          <div style={{ display: 'grid', gap: 20 }}>
+          onRetry={reload} skeleton="table">
+          <div className="u-stack-6">
             {groups.filter((g) => g.items.length).map((g) => (
               <section key={g.key}>
-                <h2>{t(g.key)}</h2>
-                <div className="grid stagger">
+                <h2 className="ds-panel-title u-mb-4">{t(g.key)}</h2>
+                <div className="ds-panel stagger"><div className="ds-list">
                   {g.items.map((n) => {
                     const link = notifLink(n);
                     const typeKey = Object.keys(NOTIF_ICON)
                       .find((k) => str(n.type).toLowerCase().includes(k));
                     return (
-                      <article className="card" key={str(n.id)}
-                        style={!n.read_at ? { borderColor: 'var(--accent)' } : undefined}>
-                        <div style={{ display: 'flex', gap: 12 }}>
+                      <article className="ds-list-row u-row" key={str(n.id)}>
                           <span className="icon-tile" aria-hidden="true">
                             <Icon name={typeKey ? NOTIF_ICON[typeKey] : 'bell'} size={20} />
                           </span>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <h3 style={{ margin: '0 0 4px' }}>
+                          <div className="row-main">
+                            <h3 className="ds-panel-title u-row">
                               {localized(n, 'title', locale)}
-                              {!n.read_at && <> <Badge tone="accent">{t('notif.filterUnread')}</Badge></>}
+                              {!n.read_at && <Badge tone="accent">{t('notif.filterUnread')}</Badge>}
                             </h3>
-                            <p style={{ margin: 0 }}>{localized(n, 'body', locale)}</p>
-                            <p className="muted">{formatDate(locale, n.created_at)}</p>
+                            <p className="u-small u-text-2 u-mt-2">{localized(n, 'body', locale)}</p>
+                            <p className="u-meta u-mt-2">{formatDate(locale, n.created_at)}</p>
                             <div className="exam-actions">
                               {link && (
                                 <Button size="sm" icon="arrowRight" onClick={async () => {
@@ -132,18 +130,17 @@ export function NotificationsPage() {
                               )}
                             </div>
                           </div>
-                        </div>
                       </article>
                     );
                   })}
-                </div>
+                </div></div>
               </section>
             ))}
           </div>
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
         {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="bell" titleKey="notifications.title" bodyKey="notif.emptyBody" />
+          <EmptyState icon="bell" titleKey="stu.head.notifications" bodyKey="notif.emptyBody" />
         )}
       </div>
     </LoginGate>
@@ -164,26 +161,24 @@ export function AnnouncementsPage() {
   return (
     <div className="page">
       <ToastStack items={toasts} />
-      <PageHeader titleKey="announcements.title" bodyKey="announce.body" />
-      {source.loading ? <Skeleton rows={4} variant="cards" />
+      <PageHeader titleKey="stu.head.announcements" bodyKey="announce.body" />
+      {source.loading ? <Skeleton rows={5} variant="table" />
         : items.length === 0 ? (
-          <EmptyState icon="megaphone" titleKey="announcements.title" bodyKey="announce.emptyBody" />
+          <EmptyState icon="megaphone" titleKey="stu.head.announcements" bodyKey="announce.emptyBody" />
         ) : (
-          <div className="grid stagger">
+          <div className="ds-panel stagger"><div className="ds-list">
             {items.map((a) => (
-              <article className="card" key={str(a.id)}
-                style={a.is_important ? { borderColor: 'var(--warning)' } : undefined}>
-                <div style={{ display: 'flex', gap: 12 }}>
-                  <span className="icon-tile tone-warning" aria-hidden="true">
+              <article className="ds-list-row u-row" key={str(a.id)}>
+                  <span className={`icon-tile${a.is_important ? ' tone-warning' : ''}`} aria-hidden="true">
                     <Icon name="megaphone" size={20} />
                   </span>
-                  <div style={{ flex: 1 }}>
-                    <h2 style={{ margin: '0 0 4px' }}>
-                      {localized(a, 'title', locale)}{' '}
+                  <div className="row-main">
+                    <h2 className="ds-panel-title u-row">
+                      {localized(a, 'title', locale)}
                       {!!a.is_important && <Badge tone="warning">{t('announce.important')}</Badge>}
                     </h2>
-                    <p style={{ margin: 0 }}>{localized(a, 'body', locale)}</p>
-                    <p className="muted">{formatDate(locale, a.published_at ?? a.created_at)}</p>
+                    <p className="u-small u-text-2 u-mt-2">{localized(a, 'body', locale)}</p>
+                    <p className="u-meta u-mt-2">{formatDate(locale, a.published_at ?? a.created_at)}</p>
                   </div>
                   <button type="button" className="icon-btn" aria-label={t('dash.dismiss')}
                     onClick={() => {
@@ -193,10 +188,9 @@ export function AnnouncementsPage() {
                     }}>
                     <Icon name="x" size={18} />
                   </button>
-                </div>
               </article>
             ))}
-          </div>
+          </div></div>
         )}
     </div>
   );
@@ -215,11 +209,12 @@ function EmailVerifyBanner({ email, push }: {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   return (
-    <section className="card" role="alert" style={{ borderColor: 'var(--warning)', marginBottom: 20 }}>
-      <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-        <Icon name="mail" size={22} />{t('profile.verifyBannerTitle')}
+    <section className="ds-panel u-mb-6" role="alert">
+      <h2 className="ds-panel-title u-row">
+        <Icon name="mail" size={18} />{t('profile.verifyBannerTitle')}
+        <Badge tone="warning">{t('security.emailUnverified')}</Badge>
       </h2>
-      <p className="muted">{t('profile.verifyBannerBody', { email })}</p>
+      <p className="muted u-small u-mt-2 u-mb-4">{t('profile.verifyBannerBody', { email })}</p>
       {sent
         ? <p role="status"><Badge tone="success" icon="checkCircle">{t('profile.verifyResent')}</Badge></p>
         : (
@@ -269,7 +264,7 @@ export function ProfilePage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="profile.title" bodyKey="profile.body"
+        <PageHeader titleKey="stu.head.profile" bodyKey="profile.body"
           actions={(
             <Button variant="secondary" icon="shield" onClick={() => navigate('/security')}>
               {t('profile.securityLink')}
@@ -280,7 +275,7 @@ export function ProfilePage() {
           <EmailVerifyBanner email={str(user.email)} push={push} />
         )}
         <div className="grid cols-2 stagger">
-          <form className="card" onSubmit={async (e: FormEvent) => {
+          <form className="ds-panel" onSubmit={async (e: FormEvent) => {
             e.preventDefault(); setSaving(true);
             try {
               await api('/profile', {
@@ -290,15 +285,15 @@ export function ProfilePage() {
               push(t('profile.savedOk')); await refreshMe();
             } catch (err) { push(errText(t, err), 'danger'); } finally { setSaving(false); }
           }}>
-            <div style={{ display: 'flex', gap: 16, alignItems: 'center', marginBottom: 16 }}>
+            <div className="u-row u-mb-4">
               {avatarPreview
                 ? <img src={avatarPreview} alt={t('profile.avatar')} width={64} height={64}
-                    style={{ borderRadius: '50%', objectFit: 'cover' }} />
+                    className="avatar" />
                 : <Avatar name={str(user.name)} size={64} />}
               <div>
-                <p style={{ margin: 0, fontWeight: 800, fontSize: '1.15rem' }}>{str(user.name)}</p>
-                <p className="muted" style={{ margin: '2px 0' }}>{str(user.email)}</p>
-                <p style={{ margin: 0, display: 'flex', gap: 6 }}>
+                <p className="ds-panel-title">{str(user.name)}</p>
+                <p className="muted u-small">{str(user.email)}</p>
+                <p className="u-row u-mt-2">
                   <StatusBadge value={user.role} />
                   <StatusBadge value={user.status ?? 'active'} />
                   {!!user.email_verified_at && (
@@ -330,7 +325,7 @@ export function ProfilePage() {
                   } finally { setAvatarBusy(false); }
                 }} />
             </Field>
-            <p className="muted">{t('profile.avatarHint')}</p>
+            <p className="muted u-small u-mb-4">{t('profile.avatarHint')}</p>
             <Field labelKey="auth.name">
               <input value={name} placeholder={str(user.name)} minLength={2} maxLength={120}
                 onChange={(e) => setName(e.target.value)} />
@@ -360,13 +355,13 @@ export function ProfilePage() {
             </div>
             <Button type="submit" loading={saving} icon="check">{t('common.save')}</Button>
           </form>
-          <div style={{ display: 'grid', gap: 20, alignContent: 'start' }}>
-            <section className="card">
-              <h2 style={{ marginTop: 0 }}>{t('profile.subscriptionSummary')}</h2>
+          <div className="u-stack-6">
+            <section className="ds-panel">
+              <h2 className="ds-panel-title u-mb-4">{t('profile.subscriptionSummary')}</h2>
               {activeSub ? (
                 <>
                   <p><Badge tone="success" icon="crown">{t('dash.planActive')}</Badge></p>
-                  <p className="muted">
+                  <p className="muted u-small u-mt-2 u-mb-4">
                     {t('orders.validUntil', { date: formatDate(locale, activeSub.expires_at) })}
                   </p>
                   <Button variant="secondary" size="sm" onClick={() => navigate('/subscriptions')}>
@@ -375,39 +370,36 @@ export function ProfilePage() {
                 </>
               ) : (
                 <>
-                  <p className="muted">{t('profile.noSubBody')}</p>
+                  <p className="muted u-small u-mb-4">{t('profile.noSubBody')}</p>
                   <Button size="sm" icon="crown" onClick={() => navigate('/plans')}>
                     {t('nav.plans')}
                   </Button>
                 </>
               )}
             </section>
-            <section className="card">
-              <h2 style={{ marginTop: 0 }}>{t('profile.emailPrefs')}</h2>
-              <p className="muted">{t('profile.emailPrefsBody')}</p>
+            <section className="ds-panel">
+              <h2 className="ds-panel-title">{t('profile.emailPrefs')}</h2>
+              <p className="muted u-small u-mt-2">{t('profile.emailPrefsBody')}</p>
+              <div className="ds-list u-mt-2">
               {([
                 ['exam', 'profile.prefExam'], ['payment', 'profile.prefPayment'],
                 ['support', 'profile.prefSupport'], ['announce', 'profile.prefAnnounce'],
               ] as [PrefKey, MessageKey][]).map(([key, label]) => (
-                <div key={key} style={{
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                  padding: '10px 0', borderTop: '1px solid var(--border-hairline)',
-                }}>
-                  <span>{t(label)}</span>
+                <div key={key} className="ds-list-row">
+                  <span className="row-main u-small">{t(label)}</span>
                   <Switch checked={prefs[key]} label={t(label)}
                     onChange={(v) => setPref(key, v)} />
                 </div>
               ))}
+              </div>
             </section>
             {!policies.failed && policyRows.length > 0 && (
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('profile.policyTitle')}</h2>
+              <section className="ds-panel">
+                <h2 className="ds-panel-title">{t('profile.policyTitle')}</h2>
+                <div className="ds-list u-mt-2">
                 {policyRows.map((r) => (
-                  <div key={str(r.kind)} style={{
-                    display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap',
-                    padding: '8px 0', borderTop: '1px solid var(--border-hairline)',
-                  }}>
-                    <span style={{ flex: 1 }}>{localized(r, 'title', locale) || str(r.kind)}</span>
+                  <div key={str(r.kind)} className="ds-list-row u-row">
+                    <span className="row-main u-small">{localized(r, 'title', locale) || str(r.kind)}</span>
                     {r.accepted === true
                       ? <Badge tone="success" icon="checkCircle">
                           {t('profile.policyAccepted', { date: formatDate(locale, r.accepted_at) })}
@@ -427,6 +419,7 @@ export function ProfilePage() {
                     )}
                   </div>
                 ))}
+                </div>
               </section>
             )}
           </div>
@@ -469,7 +462,7 @@ export function SecurityPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
-        <PageHeader titleKey="security.title" bodyKey="security.body"
+        <PageHeader titleKey="stu.head.security" bodyKey="security.body"
           actions={(
             <Badge tone={emailVerified ? 'success' : 'warning'}
               icon={emailVerified ? 'checkCircle' : 'alert'}>
@@ -484,10 +477,10 @@ export function SecurityPage() {
             <Icon name="info" size={18} /><span>{t('security.pendingBody')}</span>
           </div>
         )}
-        <div className="stagger" style={{ display: 'grid', gap: 20 }}>
-          <section className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <h2 style={{ marginTop: 0 }}>{t('security.sessionsTitle')}</h2>
+        <div className="stagger u-stack-6">
+          <section className="ds-panel">
+            <div className="ds-panel-head">
+              <h2 className="ds-panel-title">{t('security.sessionsTitle')}</h2>
               {sessionRows.length > 1 && (
                 <Button variant="danger" size="sm" icon="logout" onClick={async () => {
                   try {
@@ -499,27 +492,22 @@ export function SecurityPage() {
             </div>
             <ListState loading={sessions.loading} error={sessions.error}
               empty={sessionRows.length === 0} onRetry={sessions.reload} skeleton="table">
-              <div className="grid">
+              <div className="ds-list">
                 {sessionRows.map((s) => (
-                  <article key={str(s.id)} style={{
-                    display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap',
-                    padding: '12px 0', borderTop: '1px solid var(--border-hairline)',
-                  }}>
+                  <article key={str(s.id)} className="ds-list-row u-row">
                     <span className="icon-tile" aria-hidden="true"><Icon name="shield" size={20} /></span>
-                    <div style={{ flex: '1 1 220px', minWidth: 0 }}>
-                      <p style={{ margin: 0, fontWeight: 700 }}>
-                        {deviceLabel(str(s.user_agent)) || t('security.deviceUnknown')}
-                        {s.is_current ? <> <Badge tone="success">{t('profile.thisDevice')}</Badge></> : null}
+                    <div className="row-main">
+                      <p className="u-row">
+                        <strong>{deviceLabel(str(s.user_agent)) || t('security.deviceUnknown')}</strong>
+                        {s.is_current ? <Badge tone="success">{t('profile.thisDevice')}</Badge> : null}
                       </p>
-                      <p className="muted" style={{ margin: '2px 0 0', overflowWrap: 'anywhere' }}>
+                      <p className="u-meta u-mt-2">
                         {t('security.ip')}: {str(s.ip_address ?? s.ip)}
                         {' · '}{t('security.lastActive', {
                           date: formatDate(locale, s.last_activity ?? s.last_active_at),
                         })}
                       </p>
-                      <p className="muted" style={{ margin: 0, fontSize: '.82rem', overflowWrap: 'anywhere' }}>
-                        {str(s.user_agent)}
-                      </p>
+                      <p className="u-meta mono u-break-anywhere">{str(s.user_agent)}</p>
                     </div>
                     {!s.is_current && (
                       <Button variant="danger" size="sm" onClick={async () => {
@@ -535,7 +523,7 @@ export function SecurityPage() {
             </ListState>
           </section>
           <div className="grid cols-2">
-            <form className="card" onSubmit={async (e: FormEvent) => {
+            <form className="ds-panel" onSubmit={async (e: FormEvent) => {
               e.preventDefault();
               if (next !== confirm) { push(t('error.validation'), 'danger'); return; }
               setPwBusy(true);
@@ -550,7 +538,7 @@ export function SecurityPage() {
                 setCurrent(''); setNext(''); setConfirm(''); sessions.reload();
               } catch (err) { push(errText(t, err), 'danger'); } finally { setPwBusy(false); }
             }}>
-              <h2 style={{ marginTop: 0 }}>{t('security.changePasswordTitle')}</h2>
+              <h2 className="ds-panel-title u-mb-4">{t('security.changePasswordTitle')}</h2>
               <Field labelKey="profile.currentPassword">
                 <input type="password" required autoComplete="current-password"
                   value={current} onChange={(e) => setCurrent(e.target.value)} />
@@ -567,7 +555,7 @@ export function SecurityPage() {
                 {t('profile.changePassword')}
               </Button>
             </form>
-            <form className="card" style={{ borderColor: 'var(--danger)' }}
+            <form className="ds-panel"
               onSubmit={async (e: FormEvent) => {
                 e.preventDefault(); setHijackBusy(true);
                 try {
@@ -580,10 +568,13 @@ export function SecurityPage() {
                 } catch (err) { push(errText(t, err), 'danger'); }
                 finally { setHijackBusy(false); }
               }}>
-              <h2 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}>
-                <Icon name="shieldAlert" size={22} />{t('security.hijackTitle')}
+              <h2 className="ds-panel-title u-row">
+                <span className="icon-tile tone-danger" aria-hidden="true">
+                  <Icon name="shieldAlert" size={20} />
+                </span>
+                {t('security.hijackTitle')}
               </h2>
-              <p className="muted">{t('security.hijackBody')}</p>
+              <p className="muted u-small u-mt-2 u-mb-4">{t('security.hijackBody')}</p>
               <Field labelKey="security.hijackDesc">
                 <textarea required minLength={10} maxLength={5000} value={hijackDesc}
                   onChange={(e) => setHijackDesc(e.target.value)} />
@@ -593,36 +584,38 @@ export function SecurityPage() {
               </Button>
               {reports.length > 0 && (
                 <>
-                  <h3>{t('security.myReports')}</h3>
+                  <hr className="ds-divider" />
+                  <h3 className="ds-panel-title u-mb-4">{t('security.myReports')}</h3>
+                  <div className="ds-list">
                   {reports.map((r) => (
-                    <p key={str(r.id)} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <p key={str(r.id)} className="ds-list-row u-small">
                       <StatusBadge value={r.status} />
-                      <span className="muted">{formatDate(locale, r.created_at)}</span>
-                      <span>{str(r.description)}</span>
+                      <span className="u-meta">{formatDate(locale, r.created_at)}</span>
+                      <span className="row-main">{str(r.description)}</span>
                     </p>
                   ))}
+                  </div>
                 </>
               )}
             </form>
           </div>
           {!overview.failed && (
             <div className="grid cols-2">
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('security.incidents')}</h2>
+              <section className="ds-panel">
+                <h2 className="ds-panel-title u-mb-4">{t('security.incidents')}</h2>
                 {incidents.length === 0
-                  ? <p className="muted">{t('security.incidentsEmpty')}</p>
-                  : incidents.map((ev) => (
-                    <article key={str(ev.id)} style={{
-                      padding: '10px 0', borderTop: '1px solid var(--border-hairline)',
-                    }}>
-                      <p style={{ margin: 0, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  ? <p className="muted u-small">{t('security.incidentsEmpty')}</p>
+                  : <div className="ds-list">{incidents.map((ev) => (
+                    <article key={str(ev.id)} className="ds-list-row">
+                      <div className="row-main u-stack-2">
+                      <p className="u-row">
                         <Badge tone={str(ev.severity) === 'critical' ? 'danger' : 'warning'}>
                           {str(ev.type ?? ev.event_type)}
                         </Badge>
-                        <span className="muted">{formatDate(locale, ev.created_at)}</span>
+                        <span className="u-meta">{formatDate(locale, ev.created_at)}</span>
                       </p>
                       {!!ev.ip_address && (
-                        <p className="muted" style={{ margin: '4px 0' }}>
+                        <p className="u-meta mono">
                           {t('security.ip')}: {str(ev.ip_address)}
                         </p>
                       )}
@@ -635,25 +628,23 @@ export function SecurityPage() {
                           } catch (e) { push(errText(t, e), 'danger'); }
                         }}>{t('security.acknowledge')}</Button>
                       )}
+                      </div>
                     </article>
-                  ))}
+                  ))}</div>}
               </section>
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('security.loginHistory')}</h2>
+              <section className="ds-panel">
+                <h2 className="ds-panel-title u-mb-4">{t('security.loginHistory')}</h2>
                 {loginAttempts.length === 0
-                  ? <p className="muted">{t('security.incidentsEmpty')}</p>
-                  : loginAttempts.map((a) => (
-                    <p key={str(a.id)} style={{
-                      display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center',
-                      padding: '8px 0', borderTop: '1px solid var(--border-hairline)', margin: 0,
-                    }}>
+                  ? <p className="muted u-small">{t('security.incidentsEmpty')}</p>
+                  : <div className="ds-list">{loginAttempts.map((a) => (
+                    <p key={str(a.id)} className="ds-list-row u-row u-small">
                       <Icon name={a.success ? 'checkCircle' : 'ban'} size={17} />
                       <span>{a.success ? t('security.loginOk') : t('security.loginFail')}</span>
-                      <span className="muted">{str(a.ip_address)}</span>
-                      <span className="muted">{deviceLabel(str(a.user_agent))}</span>
-                      <span className="muted">{formatDate(locale, a.created_at)}</span>
+                      <span className="u-meta mono">{str(a.ip_address)}</span>
+                      <span className="u-meta">{deviceLabel(str(a.user_agent))}</span>
+                      <span className="u-meta u-ms-auto">{formatDate(locale, a.created_at)}</span>
                     </p>
-                  ))}
+                  ))}</div>}
               </section>
             </div>
           )}

@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="পরীক্ষার হল — স্কুল থেকে ICAB, ICMAB ও বিশ্ববিদ্যালয় ভর্তি পর্যন্ত সময় ধরে MCQ অনুশীলন, সার্ভার-নির্ভর ন্যায্য মূল্যায়ন আর ভুল থেকে শেখা। বাংলা-প্রথম, ধীর নেটওয়ার্কেও দ্রুত।" />
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f8fd" />
-    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b1120" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0a0b" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Porikkhar Hall" />
     <meta property="og:title" content="পরীক্ষার হল · Porikkhar Hall" />
@@ -22,10 +22,13 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/favicon-180.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <!-- Fonts: self-hosted subset woff2 in /fonts (see styles.css @font-face).
-         Preload the Bangla faces that carry first paint; font-display: swap. -->
+    <!-- Fonts: self-hosted subset woff2 in /fonts (Inter latin variable +
+         Hind Siliguri bengali 400/500/600; see styles.css @font-face).
+         Preload only the Bangla faces that carry first paint (bn default);
+         Inter loads via unicode-range when latin glyphs render. No external
+         font requests, font-display: swap. -->
     <link rel="preload" href="/fonts/HindSiliguri-400-bengali.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/HindSiliguri-700-bengali.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/HindSiliguri-600-bengali.woff2" as="font" type="font/woff2" crossorigin />
     <noscript><style>.reveal{opacity:1!important;transform:none!important}</style></noscript>
     <title>পরীক্ষার হল · Porikkhar Hall</title>
     <script>

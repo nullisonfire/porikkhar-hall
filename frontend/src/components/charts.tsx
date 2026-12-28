@@ -6,7 +6,7 @@ import { useId } from 'react';
 const clamp = (v: number) => Math.max(0, Math.min(100, v));
 
 /** Progress / accuracy ring with centred label. value = percent 0..100. */
-export function ProgressRing({ value, size = 128, stroke = 11, label, sublabel, ariaLabel, tone }: {
+export function ProgressRing({ value, size = 128, stroke = 8, label, sublabel, ariaLabel, tone }: {
   value: number; size?: number; stroke?: number; label: string;
   sublabel?: string; ariaLabel: string; tone?: 'accent' | 'success' | 'warning' | 'danger';
 }) {
@@ -19,7 +19,7 @@ export function ProgressRing({ value, size = 128, stroke = 11, label, sublabel, 
       style={{ width: size, height: size }}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none"
-          stroke="var(--surface-2)" strokeWidth={stroke} />
+          stroke="var(--surface-3)" strokeWidth={stroke} />
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color}
           strokeWidth={stroke} strokeLinecap="round"
           strokeDasharray={c} strokeDashoffset={c * (1 - clamp(value) / 100)}
@@ -53,8 +53,8 @@ export function LineChart({ points, ariaLabel, height = 160, format }: {
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
         <defs>
           <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.32" />
-            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.02" />
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.10" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
           </linearGradient>
         </defs>
         {[0.25, 0.5, 0.75, 1].map((f) => (
@@ -62,7 +62,7 @@ export function LineChart({ points, ariaLabel, height = 160, format }: {
             stroke="var(--border)" strokeDasharray="3 5" strokeWidth="1" />
         ))}
         <path d={area} fill={`url(#${gid})`} />
-        <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2.5"
+        <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2"
           strokeLinejoin="round" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
         {points.map((p, i) => (
           <circle key={i} cx={x(i)} cy={y(p.value)} r="3.5" fill="var(--surface)"

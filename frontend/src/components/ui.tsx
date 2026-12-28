@@ -2,7 +2,10 @@
 // slices depend on them); new primitives are additive. All strings via t().
 // Charts live in ./charts (lazy pages only), icons in ./icons.
 import { Component, cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { ButtonHTMLAttributes, ReactElement, ReactNode } from 'react';
+import type {
+  ButtonHTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode,
+  SelectHTMLAttributes, TextareaHTMLAttributes,
+} from 'react';
 import { useApp } from '../context/AppContext';
 import { api, ApiError } from '../lib/api';
 import { statusKey, str } from '../lib/adapters';
@@ -13,17 +16,19 @@ import type { IconName } from './icons';
 
 // --- Buttons / badges / surfaces -------------------------------------------
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'admin' | 'root' | 'success';
-export function Button({ variant = 'primary', size, icon, loading, className, children, disabled, ...rest }:
+export function Button({ variant = 'primary', size, icon, iconEnd, loading, className, children, disabled, ...rest }:
   ButtonHTMLAttributes<HTMLButtonElement> & {
-    variant?: ButtonVariant; size?: 'sm' | 'md' | 'lg'; icon?: IconName; loading?: boolean;
+    variant?: ButtonVariant; size?: 'sm' | 'md' | 'lg';
+    icon?: IconName; iconEnd?: IconName; loading?: boolean;
   }) {
   const cls = ['btn', variant !== 'primary' ? variant : '', size === 'sm' ? 'small' : size === 'lg' ? 'large' : '', className ?? '']
     .filter(Boolean).join(' ');
   return (
     <button type="button" {...rest} className={cls} disabled={disabled || loading}
       aria-busy={loading || undefined}>
-      {loading ? <span className="spinner" aria-hidden="true" /> : icon ? <Icon name={icon} size={18} /> : null}
+      {loading ? <span className="spinner" aria-hidden="true" /> : icon ? <Icon name={icon} size={17} /> : null}
       {children}
+      {!loading && iconEnd ? <Icon name={iconEnd} size={17} className="arrow" /> : null}
     </button>
   );
 }
@@ -144,9 +149,9 @@ export function SafeImage({ src, alt, className, eager }: {
   const [failed, setFailed] = useState(false);
   if (failed) return <span className={`safe-img-fallback ${className ?? ''}`} role="img" aria-label={alt}><Icon name="image" size={28} /></span>;
   return (
-    <img src={src} alt={alt} className={className} loading={eager ? 'eager' : 'lazy'}
+    <img src={src} alt={alt} loading={eager ? 'eager' : 'lazy'}
       decoding="async" width={640} height={400}
-      style={{ aspectRatio: '16 / 10', objectFit: 'contain', maxWidth: '100%', height: 'auto' }}
+      className={`u-aspect-16-10 u-object-contain u-max-w-full u-h-auto${className ? ` ${className}` : ''}`}
       onError={() => setFailed(true)} />
   );
 }
@@ -537,5 +542,150 @@ export function Field({ labelKey, labelParams, error, children, hintKey }: {
       {control}
       {error && <span id={errorId} className="field-error" role="alert">{error}</span>}
     </label>
+  );
+}
+
+// --- Form controls (new, additive) -------------------------------------------
+export function Input({ className, ...rest }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input {...rest} className={className ? `input ${className}` : 'input'} />;
+}
+export function Select({ className, children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return <select {...rest} className={className ? `input ${className}` : 'input'}>{children}</select>;
+}
+export function Textarea({ className, ...rest }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea {...rest} className={className ? `input ${className}` : 'input'} />;
+}
+export function SearchInput({ ariaLabel, className, ...rest }:
+  InputHTMLAttributes<HTMLInputElement> & { ariaLabel: string }) {
+  return (
+    <div className={className ? `ds-search ${className}` : 'ds-search'}>
+      <Icon name="search" size={17} />
+      <input {...rest} type="search" className="input" aria-label={ariaLabel} />
+    </div>
+  );
+}
+export function Checkbox(props: InputHTMLAttributes<HTMLInputElement> & { children: ReactNode }) {
+  const { children, ...rest } = props;
+  return (
+    <label className="ds-check">
+      <input {...rest} type="checkbox" />
+      <span>{children}</span>
+    </label>
+  );
+}
+
+// --- Tabs (underline, roving tabindex) ----------------------------------------
+// Pair with <TabPanel idPrefix value> using the same idPrefix so each tab's
+// aria-controls resolves to a role="tabpanel" labelled by that tab.
+export function Tabs<T extends string>({ options, value, onChange, ariaLabel, idPrefix }: {
+  options: { value: T; label: string; icon?: IconName }[];
+  value: T; onChange: (v: T) => void; ariaLabel: string; idPrefix?: string;
+}) {
+  const autoId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const prefix = idPrefix ?? `tabs-${autoId}`;
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKey = (e: React.KeyboardEvent, i: number) => {
+    const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!dir) return;
+    e.preventDefault();
+    const next = (i + dir + options.length) % options.length;
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  };
+  return (
+    <div className="ds-tabs" role="tablist" aria-label={ariaLabel}>
+      {options.map((o, i) => (
+        <button key={o.value} type="button" role="tab" className="ds-tab"
+          id={`${prefix}-tab-${o.value}`} aria-controls={`${prefix}-panel-${o.value}`}
+          ref={(el) => { refs.current[i] = el; }}
+          aria-selected={value === o.value} tabIndex={value === o.value ? 0 : -1}
+          onClick={() => onChange(o.value)} onKeyDown={(e) => onKey(e, i)}>
+          {o.icon && <Icon name={o.icon} size={16} />}{o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function TabPanel({ idPrefix, value, className, children }: {
+  idPrefix: string; value: string; className?: string; children: ReactNode;
+}) {
+  return (
+    <div role="tabpanel" id={`${idPrefix}-panel-${value}`}
+      aria-labelledby={`${idPrefix}-tab-${value}`} tabIndex={0} className={className}>
+      {children}
+    </div>
+  );
+}
+
+// --- Dropdown menu --------------------------------------------------------------
+export interface MenuItem {
+  label: string; icon?: IconName; danger?: boolean; disabled?: boolean;
+  onSelect?: () => void; href?: string;
+}
+export function DropdownMenu({ triggerLabel, triggerIcon = 'more', items, ariaLabel }: {
+  triggerLabel?: string; triggerIcon?: IconName; items: (MenuItem | 'sep')[];
+  ariaLabel: string;
+}) {
+  const { navigate } = useApp();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDoc);
+    document.addEventListener('keydown', onKey);
+    wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', onDoc);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+  return (
+    <div className="ds-menu-wrap" ref={wrapRef}>
+      <button type="button" className={triggerLabel ? 'btn secondary small' : 'icon-btn'}
+        aria-haspopup="menu" aria-expanded={open} aria-label={ariaLabel}
+        onClick={() => setOpen((v) => !v)}>
+        {triggerLabel ?? <Icon name={triggerIcon} size={19} />}
+        {triggerLabel && <Icon name="chevronDown" size={15} />}
+      </button>
+      {open && (
+        <div className="ds-menu" role="menu" aria-label={ariaLabel}>
+          {items.map((item, i) => item === 'sep'
+            ? <div key={i} className="ds-menu-sep" role="separator" />
+            : (
+              <button key={i} type="button" role="menuitem" disabled={item.disabled}
+                className={`ds-menu-item${item.danger ? ' danger' : ''}`}
+                onClick={() => {
+                  setOpen(false);
+                  if (item.href) navigate(item.href);
+                  item.onSelect?.();
+                }}>
+                {item.icon && <Icon name={item.icon} size={16} />}{item.label}
+              </button>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --- Tooltip (hover + focus, text only) -----------------------------------------
+export function Tooltip({ label, children }: { label: string; children: ReactNode }) {
+  const [show, setShow] = useState(false);
+  const id = useId();
+  return (
+    <span className="ds-tooltip-wrap"
+      onMouseEnter={() => setShow(true)} onMouseLeave={() => setShow(false)}
+      onFocus={() => setShow(true)} onBlur={() => setShow(false)}>
+      {isValidElement(children)
+        ? cloneElement(children as ReactElement<Record<string, unknown>>,
+          { 'aria-describedby': show ? id : undefined })
+        : children}
+      {show && <span className="ds-tooltip" role="tooltip" id={id}>{label}</span>}
+    </span>
   );
 }

@@ -1,7 +1,9 @@
-// Slice C console router: deep-linkable /admin/* (indigo) and /root/*
-// (amber) sections, grouped permission-gated nav with pending badges,
-// executive dashboard. Section components live in AdminContent/AdminPeople/
-// AdminMoney/AdminComms/AdminOps; shared kit in AdminShared.
+// Console router: deep-linkable /admin/* and /root/* sections (one indigo
+// accent; root marked by an amber dot only). Section navigation lives in
+// the app shell sidebar (grouped, permission-filtered) — there is no
+// in-page tab wall. Executive dashboard below; section components live in
+// AdminContent/AdminPeople/AdminMoney/AdminComms/AdminOps; shared kit in
+// AdminShared.
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
@@ -10,17 +12,16 @@ import { can, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { formatNumber } from '../i18n/messages';
-import { LineChart, Sparkline } from '../components/charts';
-import { Icon } from '../components/icons';
+import { LineChart } from '../components/charts';
 import type { IconName } from '../components/icons';
 import {
   Badge, Button, ConfirmDialog, EmptyState, PageHeader, SegmentedControl, Skeleton,
   StatusBadge, ToastStack, useToasts,
 } from '../components/ui';
-import type { Tone } from '../components/ui';
 import {
-  ConsoleProvider, DateCell, Denied, MoneyCell, NumCell, PersonCell, Unavailable,
+  ConsoleProvider, DateCell, Denied, MoneyCell, NumCell, Panel, PersonCell, StatPanel, Unavailable,
 } from './AdminShared';
+import type { StatItem } from './AdminShared';
 import type { ConsoleCtx } from './AdminShared';
 // Section modules are lazy per group (perf P0-1): opening /admin/users no
 // longer downloads money/comms/ops code. Dashboard stays eager (landing).
@@ -64,7 +65,6 @@ interface SectionDef {
   group: MessageKey;
   permissions: string[]; // any-of; empty = any staff; root bypasses
   rootOnly?: boolean;
-  badgeKey?: string; // dashboard stats key for pending badge
   render: () => ReactNode;
 }
 
@@ -81,7 +81,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'exams', labelKey: 'adm.sec.exams', icon: 'clipboard', group: 'adm.group.academic',
     permissions: ['manage_exams'], render: () => <ExamsSection /> },
   { id: 'reports', labelKey: 'adm.sec.reports', icon: 'flag', group: 'adm.group.academic',
-    permissions: ['manage_reports'], badgeKey: 'reports_open', render: () => <ReportsSection /> },
+    permissions: ['manage_reports'], render: () => <ReportsSection /> },
   { id: 'results', labelKey: 'adm.sec.results', icon: 'trophy', group: 'adm.group.academic',
     permissions: ['view_results'], render: () => <ResultsSection /> },
   { id: 'users', labelKey: 'adm.sec.users', icon: 'users', group: 'adm.group.people',
@@ -95,10 +95,9 @@ const SECTIONS: SectionDef[] = [
   { id: 'payment-accounts', labelKey: 'adm.sec.paymentAccounts', icon: 'building', group: 'adm.group.money',
     permissions: ['manage_payment_accounts'], render: () => <PaymentAccountsSection /> },
   { id: 'orders', labelKey: 'adm.sec.orders', icon: 'receipt', group: 'adm.group.money',
-    permissions: ['view_orders'], badgeKey: 'orders_pending', render: () => <OrdersSection /> },
+    permissions: ['view_orders'], render: () => <OrdersSection /> },
   { id: 'payments', labelKey: 'adm.sec.payments', icon: 'wallet', group: 'adm.group.money',
-    permissions: ['view_orders', 'approve_payments', 'reject_payments'],
-    badgeKey: 'payments_pending', render: () => <PaymentsSection /> },
+    permissions: ['view_orders', 'approve_payments', 'reject_payments'], render: () => <PaymentsSection /> },
   { id: 'subscriptions', labelKey: 'adm.sec.subscriptions', icon: 'receipt', group: 'adm.group.money',
     permissions: ['manage_subscriptions'], render: () => <SubscriptionsSection /> },
   { id: 'vouchers', labelKey: 'adm.sec.vouchers', icon: 'ticket', group: 'adm.group.money',
@@ -110,7 +109,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'contact', labelKey: 'adm.sec.contact', icon: 'message', group: 'adm.group.comms',
     permissions: ['manage_content'], render: () => <ContactSection /> },
   { id: 'support', labelKey: 'adm.sec.support', icon: 'headset', group: 'adm.group.comms',
-    permissions: ['manage_support'], badgeKey: 'support_open', render: () => <SupportSection /> },
+    permissions: ['manage_support'], render: () => <SupportSection /> },
   { id: 'security', labelKey: 'adm.sec.security', icon: 'shieldAlert', group: 'adm.group.governance',
     permissions: ['manage_security'], render: () => <SecuritySection /> },
   { id: 'policies', labelKey: 'adm.sec.policies', icon: 'file', group: 'adm.group.governance',
@@ -194,100 +193,109 @@ function DashboardSection() {
   const attempts = (analytics?.attempts ?? {}) as Rec;
   const seriesOf = (rec: Rec) => (Array.isArray(rec.series) ? rec.series as Rec[] : [])
     .map((p) => ({ label: str(p.day).slice(5), value: Number(p.value) || 0 }));
-  const cards: { icon: IconName; labelKey: MessageKey; value: ReactNode; hint?: ReactNode; tone?: Tone; to?: string }[] = [
-    { icon: 'users', labelKey: 'admin.stats.users', value: <NumCell value={stats.users_total} />,
-      hint: `${t('adm.dash.signups7d')}: ${formatNumber(locale, Number(stats.users_new_7d) || 0)}`, to: 'users' },
-    { icon: 'wallet', labelKey: 'adm.dash.revenue', value: <MoneyCell value={stats.revenue_approved} />,
-      tone: 'success', to: 'payments' },
-    { icon: 'fileCheck', labelKey: 'admin.stats.questions', value: <NumCell value={stats.questions_active} />, to: 'questions' },
-    { icon: 'clipboard', labelKey: 'admin.stats.attempts', value: <NumCell value={stats.attempts_total} />,
-      hint: `${t('adm.dash.attemptsToday')}: ${formatNumber(locale, Number(stats.attempts_today) || 0)}`, to: 'results' },
-    { icon: 'card', labelKey: 'adm.dash.activeSubs', value: <NumCell value={stats.subscriptions_active} />, to: 'subscriptions' },
-    { icon: 'receipt', labelKey: 'adm.dash.pendingOrders', value: <NumCell value={stats.orders_pending} />,
-      tone: Number(stats.orders_pending) ? 'warning' : 'neutral', to: 'orders' },
-    { icon: 'wallet', labelKey: 'admin.stats.pendingPayments', value: <NumCell value={stats.payments_pending} />,
-      tone: Number(stats.payments_pending) ? 'warning' : 'neutral', to: 'payments' },
-    { icon: 'headset', labelKey: 'admin.stats.supportOpen', value: <NumCell value={stats.support_open} />,
-      tone: Number(stats.support_open) ? 'warning' : 'neutral', to: 'support' },
-    { icon: 'flag', labelKey: 'adm.dash.openReports', value: <NumCell value={stats.reports_open} />,
-      tone: Number(stats.reports_open) ? 'danger' : 'neutral', to: 'reports' },
-    { icon: 'calendar', labelKey: 'admin.exams', value: <NumCell value={stats.exams_active} />, to: 'exams' },
+  const go = (to: string) => () => navigate(`${base}/${to}`);
+  const primary: StatItem[] = [
+    { labelKey: 'admin.stats.users', value: <NumCell value={stats.users_total} />,
+      hint: `${t('adm.dash.signups7d')}: ${formatNumber(locale, Number(stats.users_new_7d) || 0)}`,
+      onClick: go('users') },
+    { labelKey: 'adm.dash.revenue', value: <MoneyCell value={stats.revenue_approved} />,
+      onClick: go('payments') },
+    { labelKey: 'admin.stats.attempts', value: <NumCell value={stats.attempts_total} />,
+      hint: `${t('adm.dash.attemptsToday')}: ${formatNumber(locale, Number(stats.attempts_today) || 0)}`,
+      onClick: go('results') },
+    { labelKey: 'adm.dash.activeSubs', value: <NumCell value={stats.subscriptions_active} />,
+      onClick: go('subscriptions') },
   ];
+  const queue: { labelKey: MessageKey; count: unknown; to: string; danger?: boolean }[] = [
+    { labelKey: 'adm.dash.pendingOrders', count: stats.orders_pending, to: 'orders' },
+    { labelKey: 'admin.stats.pendingPayments', count: stats.payments_pending, to: 'payments' },
+    { labelKey: 'admin.stats.supportOpen', count: stats.support_open, to: 'support' },
+    { labelKey: 'adm.dash.openReports', count: stats.reports_open, to: 'reports', danger: true },
+  ];
+  const catalog: { labelKey: MessageKey; count: unknown; to: string }[] = [
+    { labelKey: 'admin.stats.questions', count: stats.questions_active, to: 'questions' },
+    { labelKey: 'admin.exams', count: stats.exams_active, to: 'exams' },
+  ];
+  const countRow = (labelKey: MessageKey, count: unknown, to: string, danger = false) => (
+    <a key={labelKey} className="ds-list-row" href={`${base}/${to}`}
+      onClick={(e) => { e.preventDefault(); navigate(`${base}/${to}`); }}>
+      <span className="u-grow">{t(labelKey)}</span>
+      {Number(count) > 0
+        ? <Badge tone={danger ? 'danger' : 'warning'}>{formatNumber(locale, Number(count))}</Badge>
+        : <span className="ds-num u-text-2">{formatNumber(locale, Number(count) || 0)}</span>}
+    </a>
+  );
   const recentBlock = (titleKey: MessageKey, rows: Rec[] | undefined, render: (r: Rec) => ReactNode, to: string) => (
-    <section className="card">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <h3 style={{ margin: 0, flex: 1 }}>{t(titleKey)}</h3>
-        <Button variant="ghost" size="sm" icon="arrowRight" onClick={() => navigate(`${base}/${to}`)}>
-          {t('common.view')}
-        </Button>
-      </div>
-      {!rows?.length ? <p className="muted">{t('common.empty.title')}</p> : (
-        <div className="row-list" style={{ marginTop: 10 }}>
+    <Panel titleKey={titleKey} actions={(
+      <Button variant="ghost" size="sm" icon="arrowRight" onClick={go(to)}>{t('common.view')}</Button>
+    )}>
+      {!rows?.length ? <p className="u-text-2 u-small">{t('common.empty.title')}</p> : (
+        <div className="ds-list">
           {rows.map((r, i) => (
-            <div key={str(r.id ?? i)} style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ flex: 1, minWidth: 160 }}>{render(r)}</span>
+            <div key={str(r.id ?? i)} className="ds-list-row">
+              <span className="u-grow">{render(r)}</span>
               <StatusBadge value={r.status} />
               <DateCell value={r.created_at ?? r.last_message_at} />
             </div>
           ))}
         </div>
       )}
-    </section>
+    </Panel>
   );
   return (
-    <div>
-      <div className="grid cols-4">
-        {cards.map((c) => (
-          <button key={c.labelKey} type="button" className="card stat-card hover-lift press-subtle"
-            style={{ textAlign: 'start', cursor: 'pointer', font: 'inherit', color: 'inherit' }}
-            onClick={() => c.to && navigate(`${base}/${c.to}`)}>
-            <span className={`icon-tile tone-${c.tone ?? 'accent'}`} aria-hidden="true">
-              <Icon name={c.icon} size={22} />
-            </span>
-            <span>
-              <span className="stat-value" style={{ display: 'block' }}>{c.value}</span>
-              <span className="stat-label" style={{ display: 'block' }}>{t(c.labelKey)}</span>
-              {c.hint && <span className="muted stat-hint" style={{ display: 'block' }}>{c.hint}</span>}
-            </span>
-          </button>
-        ))}
-      </div>
+    <div className="u-stack-6">
+      <StatPanel items={primary} />
 
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '20px 0 12px', flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0, flex: 1 }}>{t('adm.sec.analytics')}</h2>
-        <SegmentedControl value={days} onChange={setDays} ariaLabel={t('adm.dash.range')}
-          options={[
-            { value: '7', label: t('adm.dash.days7') },
-            { value: '30', label: t('adm.dash.days30') },
-            { value: '90', label: t('adm.dash.days90') },
-          ]} />
-        <Button variant="secondary" size="sm" icon="trending"
-          onClick={() => navigate(`${base}/analytics`)}>{t('common.view')}</Button>
-      </div>
-      {analytics ? (
-        <div className="grid cols-3" style={{ alignItems: 'start' }}>
-          {([
-            ['adm.dash.revenueChart', revenue],
-            ['adm.dash.signupsChart', signups],
-            ['adm.dash.attemptsChart', attempts],
-          ] as [MessageKey, Rec][]).map(([labelKey, rec]) => (
-            <section key={labelKey} className="card">
-              <h3 style={{ marginTop: 0 }}>{t(labelKey)}</h3>
-              {seriesOf(rec).length ? (
-                <>
+      <Panel titleKey="adm.dash.queue">
+        <div className="grid cols-2">
+          <div className="ds-list">
+            {queue.map((q) => countRow(q.labelKey, q.count, q.to, q.danger))}
+          </div>
+          <div>
+            <p className="u-meta u-mb-4">{t('adm.dash.catalog')}</p>
+            <div className="ds-list">
+              {catalog.map((c) => countRow(c.labelKey, c.count, c.to))}
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <div>
+        <div className="u-row-between u-mb-4">
+          <h2 className="ds-panel-title">{t('adm.sec.analytics')}</h2>
+          <span className="u-row">
+            <SegmentedControl value={days} onChange={setDays} ariaLabel={t('adm.dash.range')}
+              options={[
+                { value: '7', label: t('adm.dash.days7') },
+                { value: '30', label: t('adm.dash.days30') },
+                { value: '90', label: t('adm.dash.days90') },
+              ]} />
+            <Button variant="secondary" size="sm" icon="trending" onClick={go('analytics')}>
+              {t('common.view')}
+            </Button>
+          </span>
+        </div>
+        {analytics ? (
+          <div className="grid cols-3">
+            {([
+              ['adm.dash.revenueChart', revenue],
+              ['adm.dash.signupsChart', signups],
+              ['adm.dash.attemptsChart', attempts],
+            ] as [MessageKey, Rec][]).map(([labelKey, rec]) => (
+              <Panel key={labelKey} titleKey={labelKey}>
+                {seriesOf(rec).length ? (
                   <LineChart points={seriesOf(rec)} ariaLabel={t(labelKey)} height={130}
                     format={(v) => formatNumber(locale, Math.round(v))} />
-                  <Sparkline values={seriesOf(rec).map((p) => p.value)} ariaLabel={t(labelKey)} />
-                </>
-              ) : <p className="muted">{t('common.empty.title')}</p>}
-            </section>
-          ))}
-        </div>
-      ) : analyticsFailed
-        ? <div className="alert warning" role="status">{t('adm.unavailable.body')}</div>
-        : <Skeleton rows={2} variant="cards" />}
+                ) : <p className="u-text-2 u-small">{t('common.empty.title')}</p>}
+              </Panel>
+            ))}
+          </div>
+        ) : analyticsFailed
+          ? <div className="alert warn" role="status">{t('adm.unavailable.body')}</div>
+          : <Skeleton rows={2} variant="cards" />}
+      </div>
 
-      <div className="grid cols-2" style={{ marginTop: 16, alignItems: 'start' }}>
+      <div className="grid cols-2">
         {recentBlock('adm.dash.recentOrders', recent.orders, (r) => (
           <span><span className="mono">{str(r.public_code ?? r.id)}</span>{' '}
             <PersonCell rec={r.user} fallback={r.user_id} /> · <MoneyCell value={r.total_amount} /></span>
@@ -316,7 +324,6 @@ export function AdminConsolePage() {
   const base = isRootConsole ? '/root' : '/admin';
   const sectionId = sectionFromPath(pathname);
   const [toasts, pushToast] = useToasts();
-  const [stats, setStats] = useState<Rec>({});
   const confirmRef = useRef<((ok: boolean) => void) | null>(null);
   const [confirmState, setConfirmState] = useState<{
     messageKey: MessageKey; titleKey?: MessageKey; confirmKey?: MessageKey;
@@ -329,15 +336,6 @@ export function AdminConsolePage() {
     (...keys: string[]) => can(me?.permissions, role, ...keys),
     [me?.permissions, role],
   );
-
-  useEffect(() => {
-    if (!me || !canFn('view_analytics')) return;
-    let live = true;
-    api<Rec>('/admin/dashboard')
-      .then((d) => { if (live) setStats(unwrapRecord(d, 'stats', 'data')); })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, [me, canFn]);
 
   const ctx = useMemo<ConsoleCtx>(() => ({
     variant: isRootConsole ? 'root' : 'admin',
@@ -370,87 +368,46 @@ export function AdminConsolePage() {
   const isStaff = isRoot || role === 'admin' || (me.permissions?.length ?? 0) > 0;
   if (!isStaff) return <Denied />;
 
-  const visible = SECTIONS.filter((s) => {
-    if (s.rootOnly) return isRoot;
-    if (!s.permissions.length) return true;
-    return canFn(...s.permissions);
-  });
-  const active = SECTIONS.find((s) => s.id === sectionId);
-  const groups = [...new Set(visible.map((s) => s.group))];
+  const active = SECTIONS.find((sec) => sec.id === sectionId);
 
   return (
     <ConsoleProvider value={ctx}>
       <div data-console={isRootConsole ? 'root' : 'admin'}>
         <PageHeader
-          titleKey={isRootConsole ? 'adm.console.root' : 'adm.console.admin'}
+          titleKey={active?.labelKey ?? (isRootConsole ? 'adm.console.root' : 'adm.console.admin')}
           bodyKey={isRootConsole ? 'adm.console.rootBody' : 'adm.console.adminBody'}
-          eyebrowKey={active?.labelKey}
+          eyebrowKey={isRootConsole ? 'adm.console.root' : 'adm.console.admin'}
           actions={(
-            <span className="row-actions">
-              <Badge tone={isRootConsole ? 'warning' : 'accent'} icon={isRootConsole ? 'crown' : 'shield'}>
+            <span className="u-row">
+              {isRootConsole && <span className="root-dot" aria-hidden="true" />}
+              <Badge tone={isRootConsole ? 'neutral' : 'accent'} icon={isRootConsole ? 'crown' : 'shield'}>
                 {isRootConsole ? t('status.root') : t('status.admin')}
               </Badge>
               {isRoot && !isRootConsole && (
-                <Button variant="root" size="sm" icon="crown" onClick={() => navigate('/root')}>
+                <Button variant="secondary" size="sm" icon="crown" onClick={() => navigate('/root')}>
                   {t('adm.console.root')}
                 </Button>
               )}
               {isRootConsole && (
-                <Button variant="admin" size="sm" icon="dashboard" onClick={() => navigate('/admin')}>
+                <Button variant="secondary" size="sm" icon="dashboard" onClick={() => navigate('/admin')}>
                   {t('adm.console.admin')}
                 </Button>
               )}
             </span>
           )} />
 
-        <nav aria-label={t(isRootConsole ? 'adm.console.root' : 'adm.console.admin')}
-          style={{ display: 'grid', gap: 14, marginBottom: 20 }}>
-          {groups.map((group) => (
-            <div key={group}>
-              <p className="eyebrow" style={{ margin: '0 0 6px' }}>{t(group)}</p>
-              <div className="tabs" style={{ margin: 0 }} role="group" aria-label={t(group)}>
-                {visible.filter((s) => s.group === group).map((s) => {
-                  const badge = s.badgeKey ? Number(stats[s.badgeKey]) || 0 : 0;
-                  const isActive = s.id === sectionId;
-                  return (
-                    <button key={s.id} type="button" aria-current={isActive ? 'page' : undefined}
-                      className={`btn small ${isActive ? (isRootConsole ? 'root' : 'admin') : 'secondary'}`}
-                      onClick={() => navigate(s.id === 'dashboard' ? base : `${base}/${s.id}`)}>
-                      <Icon name={s.icon} size={16} />
-                      {t(s.labelKey)}
-                      {badge > 0 && (
-                        <span className="nav-badge" aria-label={t('adm.pending', { count: badge })}>
-                          {formatNumber('en', badge)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div>
-          {!active ? (
-            <EmptyState icon="search" titleKey="common.empty.title" bodyKey="adm.denied.body"
-              action={(
-                <Button icon="dashboard" onClick={() => navigate(base)}>{t('adm.sec.dashboard')}</Button>
-              )} />
-          ) : active.rootOnly && !isRoot ? <Denied rootOnly />
-            : active.permissions.length && !canFn(...active.permissions) ? <Denied />
-            : (
-              <section aria-label={t(active.labelKey)}>
-                <h2 style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 0 }}>
-                  <span className="icon-tile tone-accent" aria-hidden="true">
-                    <Icon name={active.icon} size={20} />
-                  </span>
-                  {t(active.labelKey)}
-                </h2>
-                <Suspense fallback={<Skeleton rows={4} />}>{active.render()}</Suspense>
-              </section>
-            )}
-        </div>
+        {!active ? (
+          <EmptyState icon="search" titleKey="common.empty.title" bodyKey="adm.denied.body"
+            action={(
+              <Button icon="dashboard" onClick={() => navigate(base)}>{t('adm.sec.dashboard')}</Button>
+            )} />
+        ) : active.rootOnly && !isRoot ? <Denied rootOnly />
+          : active.permissions.length && !canFn(...active.permissions) ? <Denied />
+          : (
+            <section aria-label={t(active.labelKey)}>
+              <Suspense fallback={<Skeleton rows={4} />}>{active.render()}</Suspense>
+            </section>
+          )}
 
         {confirmState && (
           <ConfirmDialog open messageKey={confirmState.messageKey}

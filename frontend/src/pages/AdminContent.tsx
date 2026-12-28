@@ -8,11 +8,11 @@ import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, EmptyState, Field, MathText, Modal, SegmentedControl, Skeleton, StatusBadge, Switch,
+  Badge, Button, EmptyState, Field, MathText, Modal, Skeleton, StatusBadge, Switch, TabPanel, Tabs,
 } from '../components/ui';
 import {
-  BoolBadge, CascadePicker, DateCell, DetailModal, FormModal, NumCell, Picker, TableSection,
-  Unavailable, clearOptionCache, emptyCascade, isUnavailable, statusOptions, useAction,
+  BoolBadge, CascadePicker, DateCell, DetailModal, FormModal, NumCell, Picker, ScrollRegion,
+  Subline, TableSection, Unavailable, clearOptionCache, emptyCascade, isUnavailable, statusOptions, useAction,
   useConsole, useCrud, useOptions,
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
@@ -86,17 +86,15 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
   };
   return (
     <div>
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end', marginBottom: 12 }}>
+      <div className="ds-toolbar">
         {parent && (
-          <div style={{ minWidth: 220 }}>
-            <Picker labelKey="adm.parent" rows={parentRows} value={parentFilter}
-              allKey="common.all" onChange={setParentFilter} />
-          </div>
+          <Picker labelKey="adm.parent" rows={parentRows} value={parentFilter}
+            allKey="common.all" onChange={setParentFilter} />
         )}
-        <span style={{ flex: 1 }} />
-        <Button variant={variant} icon="plus" onClick={() => { setParentValue(parentFilter); setCreating(true); }}>{t('admin.newItem')}</Button>
+        <span className="spacer" />
+        <Button variant={variant} size="sm" icon="plus" onClick={() => { setParentValue(parentFilter); setCreating(true); }}>{t('admin.newItem')}</Button>
       </div>
-      <p className="muted">{t('adm.tax.reorderHint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.tax.reorderHint')}</p>
       <TableSection
         endpoint={`/admin/${kind}`} searchParam="search" emptyIcon="layers"
         onData={(items, raw) => {
@@ -166,14 +164,16 @@ export function TaxonomySection() {
   if (!kinds.length) return <EmptyState icon="lock" titleKey="adm.denied.title" bodyKey="adm.denied.body" />;
   return (
     <div>
-      <p className="muted">{t('adm.tax.countsHint')}</p>
-      <SegmentedControl value={kind} onChange={setKind} ariaLabel={t('adm.sec.taxonomy')}
+      <p className="u-text-2 u-small u-mb-4">{t('adm.tax.countsHint')}</p>
+      <Tabs idPrefix="adm-taxonomy" value={kind} onChange={setKind} ariaLabel={t('adm.sec.taxonomy')}
         options={kinds.map((k) => ({
           value: k,
           label: t(k === 'tracks' ? 'admin.tracks' : k === 'levels' ? 'admin.levels'
             : k === 'subjects' ? 'admin.subjects' : 'admin.chapters'),
         }))} />
-      <div style={{ marginTop: 16 }}><TaxonomyKind key={kind} kind={kind} /></div>
+      <TabPanel idPrefix="adm-taxonomy" value={kind} className="u-mt-4">
+        <TaxonomyKind key={kind} kind={kind} />
+      </TabPanel>
     </div>
   );
 }
@@ -236,7 +236,7 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
       titleKey={initial?.id ? 'admin.editItem' : 'admin.newItem'}>
       <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
-        <div className="grid cols-2" style={{ gap: 12 }}>
+        <div className="grid cols-2">
           <Field labelKey="admin.questionBodyBn">
             <textarea value={form.body_bn ?? ''} onChange={(e) => set('body_bn', e.target.value)} rows={3} />
           </Field>
@@ -244,20 +244,20 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
             <textarea value={form.body_en ?? ''} onChange={(e) => set('body_en', e.target.value)} rows={3} />
           </Field>
         </div>
-        <h3>{t('admin.options')}</h3>
+        <h3 className="ds-panel-title u-mb-4">{t('admin.options')}</h3>
         {options.map((o, i) => (
-          <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
-            <label className="field" style={{ flex: '1 1 200px', marginBottom: 8 }}>
-              <span>{t('admin.optionBn', { n: i + 1 })}</span>
-              <input value={o.body_bn} onChange={(e) => setOptions((cur) =>
+          <div key={i} className="u-row u-mb-4">
+            <label className="u-stack-2 u-grow">
+              <span className="u-meta">{t('admin.optionBn', { n: i + 1 })}</span>
+              <input className="input" value={o.body_bn} onChange={(e) => setOptions((cur) =>
                 cur.map((x, j) => (j === i ? { ...x, body_bn: e.target.value } : x)))} />
             </label>
-            <label className="field" style={{ flex: '1 1 200px', marginBottom: 8 }}>
-              <span>{t('admin.optionEn', { n: i + 1 })}</span>
-              <input value={o.body_en} onChange={(e) => setOptions((cur) =>
+            <label className="u-stack-2 u-grow">
+              <span className="u-meta">{t('admin.optionEn', { n: i + 1 })}</span>
+              <input className="input" value={o.body_en} onChange={(e) => setOptions((cur) =>
                 cur.map((x, j) => (j === i ? { ...x, body_en: e.target.value } : x)))} />
             </label>
-            <label className="perm-item" style={{ marginBottom: 8 }}>
+            <label className="perm-item">
               <input type="radio" name="correct-option" checked={o.is_correct}
                 onChange={() => setOptions((cur) => cur.map((x, j) => ({ ...x, is_correct: j === i })))} />
               {t('adm.q.correct')}
@@ -274,7 +274,7 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
             {t('adm.q.addOption')}
           </Button>
         )}
-        <div className="grid cols-3" style={{ gap: 12, marginTop: 12 }}>
+        <div className="grid cols-3 u-mt-3">
           <Field labelKey="admin.questionType">
             <select value={form.type} onChange={(e) => set('type', e.target.value)}>
               {['single_choice', 'multiple_choice', 'true_false'].map((v) => (
@@ -321,7 +321,7 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
             <input value={form.image_url} onChange={(e) => set('image_url', e.target.value)} />
           </Field>
         </div>
-        <div className="grid cols-2" style={{ gap: 12 }}>
+        <div className="grid cols-2">
           <Field labelKey="admin.explanationBn">
             <textarea value={form.explanation_bn ?? ''} rows={2}
               onChange={(e) => set('explanation_bn', e.target.value)} />
@@ -331,15 +331,15 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
               onChange={(e) => set('explanation_en', e.target.value)} />
           </Field>
         </div>
-        <div style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
+        <div className="u-row u-mt-2 u-mb-4">
           <Switch checked={preview} onChange={setPreview} label={t('adm.studentPreview')} />
           <span>{t('adm.studentPreview')}</span>
         </div>
         {preview && (
-          <div className="card" style={{ marginBottom: 12 }}>
+          <div className="ds-panel u-mb-4">
             <p className="question-text"><MathText text={previewBody} /></p>
-            {form.image_url ? <img src={form.image_url} alt={t('adm.preview')} style={{ maxWidth: '100%' }} /> : null}
-            <div className="row-list">
+            {form.image_url ? <img src={form.image_url} alt={t('adm.preview')} /> : null}
+            <div className="options-list">
               {options.map((o, i) => (
                 <div key={i} className="option" aria-disabled="true">
                   <MathText text={(locale === 'bn' ? o.body_bn || o.body_en : o.body_en || o.body_bn)} />
@@ -349,7 +349,7 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
             </div>
           </div>
         )}
-        <div className="exam-actions">
+        <div className="u-row u-mt-6">
           <Button variant={variant} type="submit" loading={busy} icon="check">{t('common.save')}</Button>
           <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
         </div>
@@ -392,7 +392,7 @@ function QuestionBank() {
         columns={[
           { key: 'body', labelKey: 'admin.question', render: (r) => (
             <span><MathText text={localized(r, 'body', locale).slice(0, 140)} />
-              <span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{subjectName(r.subject_id)}</span></span>) },
+              <Subline>{subjectName(r.subject_id)}</Subline></span>) },
           { key: 'difficulty', labelKey: 'adm.q.difficulty', render: (r) => <StatusBadge value={r.difficulty} /> },
           { key: 'access_scope', labelKey: 'admin.accessScope', render: (r) => <StatusBadge value={r.access_scope} /> },
           { key: 'status', labelKey: 'common.status' },
@@ -498,14 +498,14 @@ function JsonImport() {
     }, 'common.doneOk');
   };
   return (
-    <div className="card">
-      <p className="muted">{t('admin.importHint')} {t('adm.q.importTargetHint')}</p>
+    <div className="ds-panel">
+      <p className="u-text-2">{t('admin.importHint')} {t('adm.q.importTargetHint')}</p>
       <CascadePicker value={cascade} onChange={setCascade} />
       <Field labelKey="admin.importJson">
         <textarea value={text} rows={10} className="mono" onChange={(e) => setText(e.target.value)} />
       </Field>
       <div className="row-actions">
-        <label className="btn secondary small" style={{ cursor: 'pointer' }}>
+        <label className="btn secondary small">
           <Icon name="upload" size={16} />{t('adm.q.importFile')}
           <input type="file" accept=".json,application/json" hidden
             onChange={(e) => {
@@ -518,23 +518,23 @@ function JsonImport() {
         <Button variant={variant} icon="upload" loading={busy} disabled={!canCommit}
           onClick={() => void commit()}>{t('adm.q.importCommit')}</Button>
       </div>
-      <p className="muted">{t('adm.q.importCommitHint')}</p>
+      <p className="u-text-2">{t('adm.q.importCommitHint')}</p>
       {committed !== null && (
-        <div className="alert ok" role="status" style={{ marginTop: 12 }}>
+        <div className="alert ok u-mt-3" role="status">
           <strong>{t('adm.q.importValid', { count: committed })}</strong>
         </div>
       )}
       {preview && (
-        <div className={`alert ${preview.errors.length ? 'error' : 'ok'}`} role="status" style={{ marginTop: 12 }}>
+        <div className={`alert ${preview.errors.length ? 'error' : 'ok'} u-mt-3`} role="status">
           <div>
             <strong>{t('adm.q.importPreview', {
               total: preview.total, valid: preview.valid,
               invalid: preview.invalid, options: preview.options,
             })}</strong>
-            {preview.types && <p style={{ margin: '4px 0' }}>{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
-            {preview.first && <p style={{ margin: '4px 0' }}>{t('adm.q.importPreviewFirst', { body: preview.first })}</p>}
-            {!previewCurrent && <p style={{ margin: '4px 0' }}>{t('adm.q.importCommitHint')}</p>}
-            {preview.errors.slice(0, 20).map((e, i) => <p key={i} style={{ margin: '4px 0' }}>{e}</p>)}
+            {preview.types && <p className="u-mt-2">{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
+            {preview.first && <p className="u-mt-2">{t('adm.q.importPreviewFirst', { body: preview.first })}</p>}
+            {!previewCurrent && <p className="u-mt-2">{t('adm.q.importCommitHint')}</p>}
+            {preview.errors.slice(0, 20).map((e, i) => <p key={i} className="u-mt-2">{e}</p>)}
           </div>
         </div>
       )}
@@ -586,9 +586,9 @@ function ImportBatchDetail({ batch, onClose, onDone }: {
           <>
             <p><strong>{t('adm.q.draftQuestions', { count: drafts.length })}</strong>{' '}
               <StatusBadge value={batch.status} /></p>
-            <div className="row-list" style={{ maxHeight: 380, overflowY: 'auto' }}>
+            <ScrollRegion maxHeight={380}><div className="ds-list">
               {drafts.map((d, i) => (
-                <label key={i} className="card" style={{ display: 'flex', gap: 10, padding: 12 }}>
+                <label key={i} className="ds-list-row">
                   <input type="checkbox" checked={picked.has(i)} aria-label={t('adm.selectRow')}
                     onChange={(e) => setPicked((cur) => {
                       const next = new Set(cur);
@@ -597,15 +597,15 @@ function ImportBatchDetail({ batch, onClose, onDone }: {
                     })} />
                   <span>
                     <MathText text={localized(d, 'body', locale)} />
-                    <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>
+                    <Subline>
                       {(Array.isArray(d.options) ? d.options as Rec[] : [])
                         .map((o) => `${o.is_correct ? '✓ ' : ''}${localized(o, 'body', locale)}`).join(' · ')}
-                    </span>
+                    </Subline>
                   </span>
                 </label>
               ))}
-            </div>
-            <div className="exam-actions" style={{ marginTop: 12 }}>
+            </div></ScrollRegion>
+            <div className="u-row u-mt-3">
               <Button variant={variant} icon="check" loading={busy} disabled={!picked.size}
                 onClick={() => void approve(false)}>{t('adm.q.approveSelected')}</Button>
               <Button variant="secondary" icon="checkCircle" loading={busy}
@@ -650,8 +650,8 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
     } finally { setBusy(false); }
   };
   return (
-    <div className="card">
-      <p className="muted">{t('adm.q.aiHint')}</p>
+    <div className="ds-panel">
+      <p className="u-text-2">{t('adm.q.aiHint')}</p>
       {unavailable && <div className="alert warn" role="alert"><Icon name="alert" size={18} />{t('adm.q.aiUnavailable')}</div>}
       <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
       <Field labelKey="adm.q.aiText">
@@ -714,13 +714,13 @@ export function QuestionsSection() {
   ];
   return (
     <div>
-      <SegmentedControl value={tab} onChange={setTab} ariaLabel={t('adm.sec.questions')} options={options} />
-      <div style={{ marginTop: 16 }}>
+      <Tabs idPrefix="adm-questions" value={tab} onChange={setTab} ariaLabel={t('adm.sec.questions')} options={options} />
+      <TabPanel idPrefix="adm-questions" value={tab} className="u-mt-4">
         {tab === 'bank' && <QuestionBank />}
         {tab === 'json' && <JsonImport />}
         {tab === 'ai' && <AiImport onBatch={setBatch} />}
         {tab === 'history' && <ImportHistory />}
-      </div>
+      </TabPanel>
       {batch && <ImportBatchDetail batch={batch} onClose={() => setBatch(null)} onDone={() => setTab('history')} />}
     </div>
   );
@@ -860,7 +860,7 @@ export function ReportsSection() {
           { key: 'reason', labelKey: 'admin.reportReason' },
           { key: 'user', labelKey: 'admin.reportedBy', render: (r) => {
             const u = (r.user ?? {}) as Rec;
-            return <span>{str(u.name)}<span className="muted" style={{ display: 'block', fontSize: '.85em' }}>{str(u.email)}</span></span>;
+            return <span>{str(u.name)}<Subline>{str(u.email)}</Subline></span>;
           } },
           { key: 'status', labelKey: 'common.status' },
           { key: 'created_at', labelKey: 'common.createdAt', render: (r) => <DateCell value={r.created_at} /> },

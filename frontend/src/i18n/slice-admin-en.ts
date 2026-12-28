@@ -426,4 +426,7 @@ export const enAdmin: Record<keyof typeof bnAdmin, string> = {
   'adm.q.importCommitHint': 'Run the dry-run preview before committing; editing the text requires a fresh preview.',
   'adm.method.bkash': 'bKash', 'adm.method.nagad': 'Nagad', 'adm.method.rocket': 'Rocket',
   'adm.method.upay': 'Upay', 'adm.method.bank': 'Bank',
+  'adm.clearSelection': 'Clear selection',
+  'adm.dash.queue': 'Pending queue',
+  'adm.dash.catalog': 'Catalog',
 };

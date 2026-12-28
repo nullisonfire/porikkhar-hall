@@ -1,9 +1,9 @@
 // Student commerce routes: plans, orders, subscriptions, redeem voucher
-// (lazy chunk, perf P0-1).
-// Defensive by design: slice-D endpoints (/dashboard, /wrong-questions,
-// /security/overview, /policies/status, targeted /announcements) are used
-// when present and degrade to honest composed/pending states when not —
-// never fake data. All UI text via i18n keys (bn + en).
+// (lazy chunk, perf P0-1). Design slice E: hairline panels, divided lists,
+// tabular money, popular plan = accent border only (no gradient).
+// Defensive by design: slice-D endpoints are used when present and degrade
+// to honest composed/pending states when not — never fake data. All UI
+// text via i18n keys (bn + en). Payment/voucher handlers unchanged.
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
@@ -44,8 +44,8 @@ export function SubscriptionCard({ sub }: { sub: Rec }) {
     (Date.parse(str(sub.expires_at)) - Date.parse(str(sub.starts_at))) / 86400000));
   const usedPct = active ? Math.min(100, Math.max(0, 100 - (daysLeft / totalDays) * 100)) : 100;
   return (
-    <article className="card hover-lift">
-      <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 0 }}>
+    <article className="card u-stack-3">
+      <p className="u-row u-mt-0">
         <Badge tone={active ? 'success' : 'neutral'} icon="crown">
           {active ? t('subs.active') : t('subs.past')}
         </Badge>
@@ -54,7 +54,7 @@ export function SubscriptionCard({ sub }: { sub: Rec }) {
           ? <Badge tone="accent">{t('plans.scopeFull')}</Badge>
           : <Badge>{t('plans.scopeLevel')}</Badge>}
       </p>
-      <p className="muted">
+      <p className="muted u-mt-0">
         {t('subs.startsOn', { date: formatDate(locale, sub.starts_at) })}
         {' · '}{t('stu.expiresOn', { date: formatDate(locale, sub.expires_at) })}
       </p>
@@ -62,12 +62,12 @@ export function SubscriptionCard({ sub }: { sub: Rec }) {
         <>
           <ProgressBar value={usedPct} tone={daysLeft <= 7 ? 'warning' : 'accent'}
             ariaLabel={t('stu.daysLeft', { count: fmt(locale, daysLeft) })} />
-          <p style={{ fontWeight: 700 }}>
-            {t('stu.daysLeft', { count: fmt(locale, daysLeft) })}
+          <p className="u-mt-0">
+            <strong className="num">{t('stu.daysLeft', { count: fmt(locale, daysLeft) })}</strong>
           </p>
         </>
       )}
-      <div className="exam-actions">
+      <div className="exam-actions u-mt-0">
         <Button variant={active ? 'secondary' : 'primary'} size="sm" icon="refresh"
           onClick={() => navigate('/plans')}>
           {t('subs.renew')}
@@ -111,19 +111,21 @@ export function PlansPage() {
             {t('nav.redeem')}
           </Button>
         )} />
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'end', marginBottom: 16 }}>
+      <div className="ds-toolbar">
         <SegmentedControl ariaLabel={t('plans.title')} value={filter} onChange={setFilter}
           options={[
             { value: 'all', label: t('plans.filterAll') },
             { value: 'full', label: t('plans.filterFull'), icon: 'crown' },
             { value: 'level', label: t('plans.filterLevel'), icon: 'layers' },
           ]} />
+        <span className="spacer" />
         <Field labelKey="plans.voucherOptional">
           <input value={voucher} placeholder={t('voucher.codePlaceholder')} maxLength={64}
+            autoComplete="off" autoCapitalize="characters" className="mono"
             onChange={(e) => setVoucher(e.target.value)} />
         </Field>
       </div>
-      <p className="muted">{t('plans.voucherHint')}</p>
+      <p className="u-meta u-mb-4">{t('plans.voucherHint')}</p>
       <ListState loading={loading} error={error} empty={plans.length === 0}
         onRetry={reload} skeleton="cards">
         <div className="grid cols-3 stagger">
@@ -132,12 +134,13 @@ export function PlansPage() {
             const was = num(plan.compare_at_price ?? plan.promo_price ?? plan.original_price);
             const days = Math.max(1, num(plan.duration_days));
             const popular = plan.is_popular === true || plan.popular === true;
+            const full = plan.level_id === null || plan.level_id === undefined;
             return (
-              <article className="card price-card hover-lift" key={str(plan.id)}
-                style={popular ? { borderColor: 'var(--accent)' } : undefined}>
-                <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 0 }}>
+              <article className={`card price-card${popular ? ' popular' : ''}`} key={str(plan.id)}
+                aria-current={popular ? 'true' : undefined}>
+                <p className="u-row u-mt-0">
                   {popular && <Badge tone="accent" icon="star">{t('plans.popular')}</Badge>}
-                  {plan.level_id === null || plan.level_id === undefined
+                  {full
                     ? <Badge tone="success">{t('plans.scopeFull')}</Badge>
                     : <Badge>{t('plans.scopeLevel')}</Badge>}
                   {was > price && (
@@ -146,20 +149,36 @@ export function PlansPage() {
                     </Badge>
                   )}
                 </p>
-                <h2 style={{ marginTop: 0 }}>{localized(plan, 'name', locale)}</h2>
-                <p className="muted">{localized(plan, 'description', locale)}</p>
+                <h2 className="ds-section-title u-mt-0">{localized(plan, 'name', locale)}</h2>
+                {localized(plan, 'description', locale) && (
+                  <p className="muted u-mt-0">{localized(plan, 'description', locale)}</p>
+                )}
                 <p className="price-amount">{formatMoney(locale, price)}</p>
                 {was > price && (
-                  <p className="muted" style={{ textDecoration: 'line-through' }}>
-                    {t('plans.wasPrice', { amount: formatMoney(locale, was) })}
+                  <p className="muted u-mt-0">
+                    <s className="num">{t('plans.wasPrice', { amount: formatMoney(locale, was) })}</s>
                   </p>
                 )}
-                <p>{t('plans.perDays', { days: fmt(locale, days) })}</p>
-                <p className="muted">
-                  {t('plans.perDay', { amount: formatMoney(locale, price / days) })}
-                </p>
-                <Button icon="card" loading={buying === str(plan.id)}
-                  onClick={() => void buy(plan)} style={{ width: '100%' }}>
+                <ul className="ds-list u-mt-2">
+                  <li className="ds-list-row">
+                    <Icon name="check" size={16} />
+                    <span>{full ? t('plans.scopeFull') : t('plans.scopeLevel')}</span>
+                  </li>
+                  <li className="ds-list-row">
+                    <Icon name="calendar" size={16} />
+                    <span className="num">{t('plans.perDays', { days: fmt(locale, days) })}</span>
+                  </li>
+                  <li className="ds-list-row">
+                    <Icon name="card" size={16} />
+                    <span className="num">
+                      {t('plans.perDay', { amount: formatMoney(locale, price / days) })}
+                    </span>
+                  </li>
+                </ul>
+                <Button variant={popular ? 'primary' : 'secondary'} icon="card"
+                  loading={buying === str(plan.id)}
+                  disabled={!!buying && buying !== str(plan.id)}
+                  onClick={() => void buy(plan)} className="u-full u-mt-4">
                   {t('plans.buy')}
                 </Button>
               </article>
@@ -197,7 +216,7 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const rejected = str(order.status) === 'rejected';
   return (
-    <form className="card" onSubmit={async (e: FormEvent) => {
+    <form className="ds-panel" aria-busy={busy || undefined} onSubmit={async (e: FormEvent) => {
       e.preventDefault(); setBusy(true);
       try {
         await api(`/orders/${encodeURIComponent(str(order.public_code ?? order.id))}/payments`, {
@@ -215,74 +234,87 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
       } catch (err) { push(errText(t, err), 'danger'); } finally { setBusy(false); }
     }}>
       <ToastStack items={toasts} />
-      <h3 style={{ marginTop: 0 }}>{rejected ? t('orders.resubmit') : t('orders.payNow')}</h3>
+      <div className="ds-panel-head">
+        <h3 className="ds-panel-title u-mt-0">{rejected ? t('orders.resubmit') : t('orders.payNow')}</h3>
+        <span className="num">
+          {formatMoney(locale, order.total_amount ?? order.total ?? order.amount)}
+        </span>
+      </div>
       {rejected && (
         <div className="alert error" role="alert">
           <Icon name="alert" size={18} /><span>{t('orders.rejectedHint')}</span>
         </div>
       )}
-      <p className="muted">{t('orders.payHint')}</p>
+      <p className="muted u-mt-0">{t('orders.payHint')}</p>
       <h4>{t('orders.paymentAccounts')}</h4>
       {accounts.loading ? <Skeleton rows={2} />
         : accountList.length === 0
           ? <p className="muted">{t('orders.noPaymentAccounts')}</p>
           : (
-            <div className="grid cols-2">
-              {accountList.map((a) => (
-                <article className="card" key={str(a.id)}
-                  style={method === str(a.method) ? { borderColor: 'var(--accent)' } : undefined}>
-                  <h5 style={{ marginTop: 0 }}>
-                    {localized(a, 'name', locale) || methodLabel(t, str(a.method))}
-                  </h5>
-                  <p style={{ margin: '4px 0' }}>
-                    {t('orders.method')}: {methodLabel(t, str(a.method))}
-                  </p>
-                  <p style={{ margin: '4px 0', fontWeight: 700, overflowWrap: 'anywhere' }}>
-                    {t('orders.accountNumber')}: {str(a.account_number)}
-                  </p>
-                  {str(a.account_name) && (
-                    <p style={{ margin: '4px 0' }}>
-                      {t('orders.accountName')}: {str(a.account_name)}
-                    </p>
-                  )}
-                  {localized(a, 'instructions', locale) && (
-                    <p className="muted">{localized(a, 'instructions', locale)}</p>
-                  )}
-                  <div className="exam-actions">
-                    <Button variant="secondary" size="sm" icon="check"
-                      onClick={() => setMethod(str(a.method))}>
-                      {t('common.select')}
-                    </Button>
-                    <Button variant="ghost" size="sm" icon="copy" onClick={async () => {
-                      push(await copyText(str(a.account_number))
-                        ? t('stu.copied') : t('stu.copyFailed'));
-                    }}>{t('orders.copyNumber')}</Button>
-                  </div>
-                </article>
-              ))}
+            <div className="grid cols-2" role="radiogroup" aria-label={t('orders.method')}>
+              {accountList.map((a) => {
+                const selected = method === str(a.method);
+                return (
+                  <article className="option" key={str(a.id)} role="radio" aria-checked={selected}>
+                    <div className="u-grow u-stack-2">
+                      <p className="u-row u-mt-0">
+                        <strong>{localized(a, 'name', locale) || methodLabel(t, str(a.method))}</strong>
+                        <Badge tone={selected ? 'accent' : 'neutral'}>{methodLabel(t, str(a.method))}</Badge>
+                        {selected && <Icon name="check" size={16} className="u-ms-auto" />}
+                      </p>
+                      <p className="u-mt-0">
+                        <span className="u-meta">{t('orders.accountNumber')}</span>{' '}
+                        <strong className="mono num">{str(a.account_number)}</strong>
+                      </p>
+                      {str(a.account_name) && (
+                        <p className="u-mt-0 muted">
+                          {t('orders.accountName')}: {str(a.account_name)}
+                        </p>
+                      )}
+                      {localized(a, 'instructions', locale) && (
+                        <p className="muted u-mt-0">{localized(a, 'instructions', locale)}</p>
+                      )}
+                      <div className="exam-actions u-mt-2">
+                        <Button variant={selected ? 'primary' : 'secondary'} size="sm" icon="check"
+                          aria-pressed={selected}
+                          onClick={() => setMethod(str(a.method))}>
+                          {t('common.select')}
+                        </Button>
+                        <Button variant="ghost" size="sm" icon="copy" onClick={async () => {
+                          push(await copyText(str(a.account_number))
+                            ? t('stu.copied') : t('stu.copyFailed'));
+                        }}>{t('orders.copyNumber')}</Button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
-      <div className="grid cols-2" style={{ marginTop: 16 }}>
+      <hr className="ds-divider" />
+      <div className="grid cols-2">
         <Field labelKey="orders.method">
           <select value={method} onChange={(e) => setMethod(e.target.value)}>
             {methods.map((m) => <option key={m} value={m}>{methodLabel(t, m)}</option>)}
           </select>
         </Field>
         <Field labelKey="admin.transactionId">
-          <input value={txid} required minLength={3} maxLength={128}
+          <input value={txid} required minLength={3} maxLength={128} className="mono"
+            autoComplete="off" autoCapitalize="characters"
             onChange={(e) => setTxid(e.target.value)} />
         </Field>
         <Field labelKey="common.amount">
           <input type="number" min="0" step="0.01" value={amount} required
+            inputMode="decimal" className="num"
             onChange={(e) => setAmount(e.target.value)} />
         </Field>
         <Field labelKey="orders.senderName">
-          <input value={senderName} maxLength={120}
+          <input value={senderName} maxLength={120} autoComplete="name"
             onChange={(e) => setSenderName(e.target.value)} />
         </Field>
         <Field labelKey="orders.senderNumber">
-          <input value={senderNumber} maxLength={32} inputMode="tel"
-            onChange={(e) => setSenderNumber(e.target.value)} />
+          <input value={senderNumber} maxLength={32} inputMode="tel" autoComplete="tel"
+            className="num" onChange={(e) => setSenderNumber(e.target.value)} />
         </Field>
         <Field labelKey="orders.bankName">
           <input value={bankName} maxLength={120}
@@ -308,16 +340,16 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
             } finally { setReceiptBusy(false); }
           }} />
       </Field>
-      {receiptBusy && <p role="status">{t('stu.uploading')}</p>}
+      {receiptBusy && <p role="status" className="u-row"><span className="spinner" aria-hidden="true" />{t('stu.uploading')}</p>}
       {receipt && (
-        <p>
-          <Badge tone="success" icon="receipt">{receipt.name}</Badge>{' '}
+        <p className="u-row">
+          <Badge tone="success" icon="receipt">{receipt.name}</Badge>
           <Button variant="ghost" size="sm" onClick={() => setReceipt(null)}>
             {t('stu.removeFile')}
           </Button>
         </p>
       )}
-      <Button type="submit" loading={busy} icon="send">
+      <Button type="submit" size="lg" loading={busy} icon="send" className="u-full u-mt-4">
         {rejected ? t('orders.resubmit') : t('common.submit')}
       </Button>
     </form>
@@ -338,78 +370,103 @@ function OrderDetail({ code, onClose, onChanged }: {
   const status = str(order.status);
   const step = status === 'approved' ? 3 : payments.length || status === 'payment_submitted' ? 2 : 1;
   return (
-    <section aria-label={t('orders.detail')} style={{ display: 'grid', gap: 16, marginTop: 20 }}>
+    <section aria-label={t('orders.detail')} className="u-stack-4 u-mt-6">
       <ToastStack items={toasts} />
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0 }}>{t('orders.detail')} — {code}</h2>
+      <div className="u-row-between">
+        <h2 className="ds-section-title u-mt-0">{t('orders.detail')} — <span className="mono">{code}</span></h2>
         <Button variant="secondary" size="sm" onClick={onClose}>{t('common.close')}</Button>
       </div>
       <ListState loading={detail.loading} error={detail.error} empty={!detail.data}
         onRetry={detail.reload} skeleton="cards">
         <div className="grid cols-2">
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>{t('orders.summary')}</h3>
-            <p>{localized(plan, 'name', locale)}</p>
-            <p style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>{t('orders.subtotal')}</span>
-              <span>{formatMoney(locale, order.amount)}</span>
-            </p>
-            {num(order.discount_amount) > 0 && (
-              <p style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--success)' }}>
-                <span>{t('orders.discount')}</span>
-                <span>−{formatMoney(locale, order.discount_amount)}</span>
-              </p>
+          <section className="ds-panel">
+            <div className="ds-panel-head">
+              <h3 className="ds-panel-title u-mt-0">{t('orders.summary')}</h3>
+              <StatusBadge value={status} />
+            </div>
+            {localized(plan, 'name', locale) && (
+              <p className="u-mt-0"><strong>{localized(plan, 'name', locale)}</strong></p>
             )}
-            <p style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800 }}>
-              <span>{t('orders.total')}</span>
-              <span>{formatMoney(locale, order.total_amount ?? order.total ?? order.amount)}</span>
-            </p>
-            <p><StatusBadge value={status} /></p>
+            <div className="ds-list">
+              <p className="ds-list-row u-row-between u-mt-0">
+                <span className="muted">{t('orders.subtotal')}</span>
+                <span className="num">{formatMoney(locale, order.amount)}</span>
+              </p>
+              {num(order.discount_amount) > 0 && (
+                <p className="ds-list-row u-row-between u-mt-0">
+                  <span className="muted">{t('orders.discount')}</span>
+                  <Badge tone="success">
+                    <span className="num">−{formatMoney(locale, order.discount_amount)}</span>
+                  </Badge>
+                </p>
+              )}
+              <p className="ds-list-row u-row-between u-mt-0">
+                <strong>{t('orders.total')}</strong>
+                <strong className="num">
+                  {formatMoney(locale, order.total_amount ?? order.total ?? order.amount)}
+                </strong>
+              </p>
+            </div>
             <h4>{t('orders.timeline')}</h4>
-            <ol style={{ display: 'grid', gap: 8, paddingInlineStart: 20 }}>
+            <ol className="ds-list">
               {(['orders.stepCreated', 'orders.stepPaid', 'orders.stepDone'] as MessageKey[])
-                .map((key, i) => (
-                  <li key={key} style={step > i
-                    ? { color: 'var(--success)', fontWeight: 700 } : { color: 'var(--muted)' }}>
-                    {t(key)}
-                  </li>
-                ))}
+                .map((key, i) => {
+                  const done = step > i;
+                  const current = step === i + 1 && status !== 'approved';
+                  return (
+                    <li key={key} className="ds-list-row"
+                      aria-current={current ? 'step' : undefined}>
+                      <Icon name={done ? 'checkCircle' : 'circleDot'} size={18}
+                        className={done ? undefined : 'u-text-3'} />
+                      <span className={done ? undefined : 'u-text-3'}>{t(key)}</span>
+                    </li>
+                  );
+                })}
             </ol>
           </section>
-          <section className="card">
-            <h3 style={{ marginTop: 0 }}>{t('orders.paymentsHistory')}</h3>
+          <section className="ds-panel">
+            <div className="ds-panel-head">
+              <h3 className="ds-panel-title u-mt-0">{t('orders.paymentsHistory')}</h3>
+              {payments.length > 0 && <span className="u-meta num">{fmt(locale, payments.length)}</span>}
+            </div>
             {payments.length === 0
-              ? <p className="muted">{t('orders.noPayments')}</p>
-              : payments.map((p) => (
-                <article key={str(p.id)} style={{
-                  padding: '10px 0', borderTop: '1px solid var(--border-hairline)',
-                }}>
-                  <p style={{ margin: 0, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <strong>{methodLabel(t, str(p.method))}</strong>
-                    <StatusBadge value={p.status} />
-                    <span>{formatMoney(locale, p.amount)}</span>
-                  </p>
-                  <p className="muted" style={{ margin: '4px 0', overflowWrap: 'anywhere' }}>
-                    {t('admin.transactionId')}: {str(p.transaction_id)}
-                    {' · '}{formatDate(locale, p.created_at)}
-                    {str(p.sender_number) && ` · ${str(p.sender_number)}`}
-                    {str(p.bank_name) && ` · ${str(p.bank_name)}`}
-                  </p>
-                  {!!(p.attachment_id ?? p.receipt_attachment_id) && (
-                    <Badge tone="success" icon="receipt">{t('orders.receiptAttached')}</Badge>
-                  )}
-                  {str(p.admin_note ?? p.reject_reason) && (
-                    <p className="field-error">{str(p.admin_note ?? p.reject_reason)}</p>
-                  )}
-                </article>
-              ))}
+              ? <p className="muted u-mt-0">{t('orders.noPayments')}</p>
+              : (
+                <div className="ds-list">
+                  {payments.map((p) => (
+                    <article key={str(p.id)} className="ds-list-row">
+                      <div className="u-grow u-stack-2">
+                        <p className="u-row u-mt-0">
+                          <strong>{methodLabel(t, str(p.method))}</strong>
+                          <StatusBadge value={p.status} />
+                          <span className="num u-ms-auto">{formatMoney(locale, p.amount)}</span>
+                        </p>
+                        <p className="muted u-mt-0 u-small">
+                          {t('admin.transactionId')}: <span className="mono">{str(p.transaction_id)}</span>
+                          {' · '}{formatDate(locale, p.created_at)}
+                          {str(p.sender_number) && ` · ${str(p.sender_number)}`}
+                          {str(p.bank_name) && ` · ${str(p.bank_name)}`}
+                        </p>
+                        {!!(p.attachment_id ?? p.receipt_attachment_id) && (
+                          <p className="u-mt-0">
+                            <Badge tone="success" icon="receipt">{t('orders.receiptAttached')}</Badge>
+                          </p>
+                        )}
+                        {str(p.admin_note ?? p.reject_reason) && (
+                          <p className="field-error u-mt-0">{str(p.admin_note ?? p.reject_reason)}</p>
+                        )}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
           </section>
         </div>
         {status !== 'approved' && status !== 'cancelled' && (
           <OrderPayForm order={order} onDone={detail.reload} />
         )}
         {(status === 'pending' || status === 'rejected') && (
-          <div className="exam-actions">
+          <div className="exam-actions u-mt-0">
             <Button variant="danger" size="sm" icon="x" onClick={() => setCancelOpen(true)}>
               {t('orders.cancel')}
             </Button>
@@ -453,37 +510,45 @@ export function MyOrdersPage() {
           )} />
         <ListState loading={orders.loading} error={orders.error}
           empty={list.items.length === 0} onRetry={orders.reload} skeleton="cards">
-          <div className="grid cols-2 stagger">
-            {list.items.map((o) => {
-              const plan = (o.plan ?? {}) as Rec;
-              const code = str(o.public_code ?? o.id);
-              return (
-                <article className="card hover-lift" key={code}
-                  style={selected === code ? { borderColor: 'var(--accent)' } : undefined}>
-                  <p style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 0 }}>
-                    <Badge icon="receipt">{code}</Badge>
-                    <StatusBadge value={o.status} />
-                  </p>
-                  <h2 style={{ marginTop: 0 }}>{localized(plan, 'name', locale)}</h2>
-                  <p className="price-amount">
-                    {formatMoney(locale, o.total_amount ?? o.total ?? o.amount)}
-                  </p>
-                  {num(o.discount_amount) > 0 && (
-                    <p className="muted">
-                      {t('orders.discount')}: −{formatMoney(locale, o.discount_amount)}
-                    </p>
-                  )}
-                  <p className="muted">{formatDate(locale, o.created_at)}</p>
-                  <div className="exam-actions">
-                    <Button size="sm" icon={str(o.status) === 'approved' ? 'eye' : 'card'}
+          <section className="ds-panel">
+            <div className="ds-list">
+              {list.items.map((o) => {
+                const plan = (o.plan ?? {}) as Rec;
+                const code = str(o.public_code ?? o.id);
+                const isSelected = selected === code;
+                return (
+                  <article className="ds-list-row" key={code}
+                    aria-current={isSelected ? 'true' : undefined}>
+                    <div className="u-grow u-stack-2">
+                      <p className="u-row u-mt-0">
+                        <Badge icon="receipt"><span className="mono">{code}</span></Badge>
+                        <StatusBadge value={o.status} />
+                        {isSelected && <Badge tone="accent" icon="check">{t('orders.detail')}</Badge>}
+                      </p>
+                      <p className="u-mt-0">
+                        <strong>{localized(plan, 'name', locale)}</strong>
+                        <span className="muted"> · {formatDate(locale, o.created_at)}</span>
+                        {num(o.discount_amount) > 0 && (
+                          <span className="muted num">
+                            {' · '}{t('orders.discount')}: −{formatMoney(locale, o.discount_amount)}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <span className="num">
+                      <strong>{formatMoney(locale, o.total_amount ?? o.total ?? o.amount)}</strong>
+                    </span>
+                    <Button size="sm" variant={isSelected ? 'secondary' : 'primary'}
+                      icon={str(o.status) === 'approved' ? 'eye' : 'card'}
+                      aria-pressed={isSelected}
                       onClick={() => setSelected(code)}>
                       {str(o.status) === 'approved' ? t('orders.detail') : t('orders.payNow')}
                     </Button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
         {!orders.loading && !orders.error && list.items.length === 0 && (
@@ -521,10 +586,10 @@ export function SubscriptionsPage() {
           )} />
         <ListState loading={subs.loading} error={subs.error} empty={list.length === 0}
           onRetry={subs.reload} skeleton="cards">
-          <div style={{ display: 'grid', gap: 20 }}>
+          <div className="u-stack-6">
             {active.length > 0 && (
               <section>
-                <h2>{t('subs.active')}</h2>
+                <h2 className="ds-section-title u-mt-0">{t('subs.active')}</h2>
                 <div className="grid cols-2 stagger">
                   {active.map((s) => <SubscriptionCard key={str(s.id)} sub={s} />)}
                 </div>
@@ -532,30 +597,31 @@ export function SubscriptionsPage() {
             )}
             {past.length > 0 && (
               <section>
-                <h2>{t('subs.past')}</h2>
+                <h2 className="ds-section-title u-mt-0">{t('subs.past')}</h2>
                 <div className="grid cols-2">
                   {past.map((s) => <SubscriptionCard key={str(s.id)} sub={s} />)}
                 </div>
               </section>
             )}
             {orderList.length > 0 && (
-              <section className="card">
-                <h2 style={{ marginTop: 0 }}>{t('subs.orderHistory')}</h2>
-                {orderList.map((o) => (
-                  <p key={str(o.public_code ?? o.id)} style={{
-                    display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center',
-                    padding: '8px 0', borderTop: '1px solid var(--border-hairline)', margin: 0,
-                  }}>
-                    <Badge icon="receipt">{str(o.public_code ?? o.id)}</Badge>
-                    <StatusBadge value={o.status} />
-                    <span>{formatMoney(locale, o.total_amount ?? o.amount)}</span>
-                    <span className="muted">{formatDate(locale, o.created_at)}</span>
-                    <Button variant="ghost" size="sm"
-                      onClick={() => navigate(`/my-orders?order=${encodeURIComponent(str(o.public_code ?? o.id))}`)}>
-                      {t('orders.detail')}
-                    </Button>
-                  </p>
-                ))}
+              <section className="ds-panel">
+                <div className="ds-panel-head">
+                  <h2 className="ds-panel-title u-mt-0">{t('subs.orderHistory')}</h2>
+                </div>
+                <div className="ds-list">
+                  {orderList.map((o) => (
+                    <p key={str(o.public_code ?? o.id)} className="ds-list-row u-mt-0">
+                      <Badge icon="receipt"><span className="mono">{str(o.public_code ?? o.id)}</span></Badge>
+                      <StatusBadge value={o.status} />
+                      <span className="num">{formatMoney(locale, o.total_amount ?? o.amount)}</span>
+                      <span className="muted">{formatDate(locale, o.created_at)}</span>
+                      <Button variant="ghost" size="sm" className="u-ms-auto"
+                        onClick={() => navigate(`/my-orders?order=${encodeURIComponent(str(o.public_code ?? o.id))}`)}>
+                        {t('orders.detail')}
+                      </Button>
+                    </p>
+                  ))}
+                </div>
               </section>
             )}
           </div>
@@ -579,20 +645,20 @@ export function RedeemPage() {
   const [granted, setGranted] = useState<Rec | null>(null);
   return (
     <LoginGate>
-      <div className="page" style={{ maxWidth: 640, margin: '0 auto' }}>
+      <div className="page form-card">
         <ToastStack items={toasts} />
         <PageHeader titleKey="redeem.title" bodyKey="redeem.body" />
         {granted ? (
-          <section className="card result-reveal" style={{ textAlign: 'center' }}>
+          <section className="ds-panel ds-empty result-reveal" role="status">
             <span className="icon-tile tone-success big" aria-hidden="true">
-              <Icon name="trophy" size={30} />
+              <Icon name="trophy" size={26} />
             </span>
-            <h2>{t('redeem.successTitle')}</h2>
+            <h2 className="ds-section-title">{t('redeem.successTitle')}</h2>
             <p className="muted">{t('redeem.successBody')}</p>
             {str(granted.expires_at) && (
-              <p>{t('orders.validUntil', { date: formatDate(locale, granted.expires_at) })}</p>
+              <p className="num">{t('orders.validUntil', { date: formatDate(locale, granted.expires_at) })}</p>
             )}
-            <div className="exam-actions" style={{ justifyContent: 'center' }}>
+            <div className="exam-actions u-justify-center">
               <Button icon="dashboard" onClick={() => navigate('/dashboard')}>
                 {t('redeem.goDashboard')}
               </Button>
@@ -602,7 +668,7 @@ export function RedeemPage() {
             </div>
           </section>
         ) : (
-          <form className="card" onSubmit={async (e: FormEvent) => {
+          <form className="ds-panel" aria-busy={busy || undefined} onSubmit={async (e: FormEvent) => {
             e.preventDefault(); setBusy(true);
             try {
               const res = await api<Rec>('/vouchers/redeem',
@@ -611,15 +677,15 @@ export function RedeemPage() {
               push(t('voucher.redeemedOk'));
             } catch (err) { push(errText(t, err), 'danger'); } finally { setBusy(false); }
           }}>
-            <span className="icon-tile big" aria-hidden="true"><Icon name="ticket" size={28} /></span>
+            <div className="u-mb-4"><span className="icon-tile big" aria-hidden="true"><Icon name="ticket" size={26} /></span></div>
             <Field labelKey="admin.voucherCode">
               <input value={code} required maxLength={64} autoComplete="off"
+                autoCapitalize="characters" className="mono"
                 placeholder={t('voucher.codePlaceholder')}
-                style={{ textTransform: 'uppercase', letterSpacing: '.08em', fontWeight: 700 }}
                 onChange={(e) => setCode(e.target.value)} />
             </Field>
             <p className="muted">{t('redeem.discountHint')}</p>
-            <Button type="submit" loading={busy} icon="ticket" style={{ width: '100%' }}>
+            <Button type="submit" size="lg" loading={busy} icon="ticket" className="u-full">
               {t('voucher.redeem')}
             </Button>
           </form>

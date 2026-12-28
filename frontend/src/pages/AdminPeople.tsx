@@ -11,7 +11,7 @@ import {
   Avatar, Badge, Button, EmptyState, Field, Modal, Skeleton, StatusBadge,
 } from '../components/ui';
 import {
-  DateCell, DetailModal, FormModal, NumCell, PersonCell, TableSection,
+  DateCell, DetailModal, FormModal, NumCell, Panel, PersonCell, Subline, TableSection,
   Unavailable, prettyJson, statusOptions, useAction, useConsole, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
@@ -75,7 +75,7 @@ export function GrantSubscriptionModal({ open, userId, onClose, onDone }: {
         if (ok) onDone();
         return ok;
       }}>
-      <p className="muted">{t('adm.sub.grantHint')}</p>
+      <p className="u-text-2">{t('adm.sub.grantHint')}</p>
     </FormModal>
   );
 }
@@ -109,13 +109,13 @@ function UserInspector({ user, onClose }: { user: Rec; onClose: () => void }) {
       { method: 'POST', body: {} }), 'common.doneOk');
   };
   const miniList = (titleKey: MessageKey, rows: Rec[] | null, render: (r: Rec) => string) => rows && (
-    <div style={{ marginTop: 14 }}>
-      <h3>{t(titleKey)}</h3>
-      {rows.length === 0 ? <p className="muted">{t('common.empty.title')}</p> : (
-        <div className="row-list">
+    <div className="u-mt-4">
+      <h3 className="ds-panel-title u-mb-4">{t(titleKey)}</h3>
+      {rows.length === 0 ? <p className="u-text-2">{t('common.empty.title')}</p> : (
+        <div className="ds-list">
           {rows.map((r, i) => (
-            <div key={str(r.id ?? i)} className="card" style={{ padding: 10, display: 'flex', gap: 10, alignItems: 'center' }}>
-              <span style={{ flex: 1 }}>{render(r)}</span>
+            <div key={str(r.id ?? i)} className="ds-list-row">
+              <span className="u-grow">{render(r)}</span>
               <StatusBadge value={r.status} />
             </div>
           ))}
@@ -125,11 +125,11 @@ function UserInspector({ user, onClose }: { user: Rec; onClose: () => void }) {
   );
   return (
     <Modal open onClose={onClose} wide titleKey="adm.user.inspector">
-      <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div className="u-row">
         <Avatar name={str(user.name)} size={52} />
-        <div style={{ flex: 1, minWidth: 200 }}>
-          <strong style={{ fontSize: '1.15rem' }}>{str(user.name)}</strong>
-          <p className="muted" style={{ margin: '2px 0' }}>{str(user.email)}{user.phone ? ` · ${str(user.phone)}` : ''}</p>
+        <div className="u-grow">
+          <strong className="ds-panel-title">{str(user.name)}</strong>
+          <p className="u-text-2 u-small">{str(user.email)}{user.phone ? ` · ${str(user.phone)}` : ''}</p>
           <span className="row-actions">
             <StatusBadge value={user.role} /><StatusBadge value={user.status} />
             {user.ban_reason ? <Badge tone="danger">{str(user.ban_reason)}</Badge> : null}
@@ -222,20 +222,19 @@ export function UsersSection({ adminsOnly = false }: { adminsOnly?: boolean }) {
   return (
     <div>
       {adminsOnly && can('manage_admins') && (
-        <div className="card" style={{ marginBottom: 16 }}>
-          <h3 style={{ marginTop: 0 }}>{t('adm.user.assignByEmail')}</h3>
-          <p className="muted">{t('adm.user.assignHint')}</p>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end' }}>
-            <label className="field" style={{ flex: '1 1 260px', marginBottom: 0 }}>
-              <span>{t('common.email')}</span>
-              <input type="email" value={assignEmail} onChange={(e) => setAssignEmail(e.target.value)} />
+        <Panel titleKey="adm.user.assignByEmail" className="u-mb-4">
+          <p className="u-text-2 u-small u-mb-4">{t('adm.user.assignHint')}</p>
+          <div className="u-row">
+            <label className="u-stack-2 u-grow">
+              <span className="u-meta">{t('common.email')}</span>
+              <input className="input" type="email" value={assignEmail} onChange={(e) => setAssignEmail(e.target.value)} />
             </label>
             <Button variant={variant} icon="userCog" loading={assignBusy}
               disabled={!assignEmail.includes('@')} onClick={() => void assignByEmail()}>
               {t('adm.user.promote')}
             </Button>
           </div>
-        </div>
+        </Panel>
       )}
       <TableSection endpoint="/admin/users" searchParam="q" emptyIcon="users"
         exportType="users" reloadKey={reloadKey} dateRange
@@ -255,7 +254,7 @@ export function UsersSection({ adminsOnly = false }: { adminsOnly?: boolean }) {
         )}
         columns={[
           { key: 'name', labelKey: 'common.name', render: (r) => (
-            <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <span className="u-row">
               <Avatar name={str(r.name)} size={34} />
               <PersonCell rec={r} />
             </span>) },
@@ -286,8 +285,10 @@ export function UsersSection({ adminsOnly = false }: { adminsOnly?: boolean }) {
                 onClick={() => void setRole(row, 'student', reload)}>{t('adm.user.demote')}</Button>
             )}
             {isRoot && row.role === 'admin' && (
-              <Button variant="root" size="sm" icon="crown"
-                onClick={() => void setRole(row, 'root', reload)}>{t('adm.user.makeRoot')}</Button>
+              <Button variant="secondary" size="sm" icon="crown"
+                onClick={() => void setRole(row, 'root', reload)}>
+                <span className="root-dot" aria-hidden="true" />{t('adm.user.makeRoot')}
+              </Button>
             )}
           </>
         )} />
@@ -390,28 +391,29 @@ export function PermissionsSection() {
   if (!admins.length) return <EmptyState icon="key" />;
   return (
     <div>
-      <p className="muted">{t('adm.perm.matrixHint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.perm.matrixHint')}</p>
       {admins.map((admin) => {
         const isRootRow = admin.role === 'root';
         const mine = grants[str(admin.id)] ?? new Set<string>();
         return (
-          <section key={str(admin.id)} className="card" style={{ marginBottom: 16 }}>
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <section key={str(admin.id)} className="ds-panel u-mb-4">
+            <div className="u-row">
               <Avatar name={str(admin.name)} size={40} />
-              <div style={{ flex: 1, minWidth: 180 }}>
+              <div className="u-grow">
                 <strong>{str(admin.name)}</strong>
-                <p className="muted" style={{ margin: '2px 0' }}>{str(admin.email)}</p>
+                <Subline>{str(admin.email)}</Subline>
               </div>
               <StatusBadge value={admin.role} />
               {isRootRow
-                ? <Badge tone="warning" icon="crown">{t('adm.perm.rootFixed')}</Badge>
+                ? <span className="u-row"><span className="root-dot" aria-hidden="true" />
+                  <Badge tone="neutral" icon="crown">{t('adm.perm.rootFixed')}</Badge></span>
                 : <Badge tone="accent">{t('common.total', { count: formatNumber(locale, mine.size) })}</Badge>}
               {saving === str(admin.id) && <span className="spinner" aria-hidden="true" />}
             </div>
             {!isRootRow && (
               <>
-                <div className="row-actions" style={{ margin: '12px 0' }}>
-                  <span className="muted"><strong>{t('adm.perm.preset')}:</strong></span>
+                <div className="u-row u-mt-3">
+                  <span className="u-text-2"><strong>{t('adm.perm.preset')}:</strong></span>
                   {Object.entries(serverPresets).map(([key, preset]) => (
                     <Button key={key} variant="secondary" size="sm"
                       onClick={() => void applyServerPreset(admin, key)}>
@@ -426,9 +428,9 @@ export function PermissionsSection() {
                   ))}
                 </div>
                 {PERMISSION_GROUPS.map((group) => (
-                  <div key={group.labelKey} style={{ marginTop: 10 }}>
-                    <h4 style={{ margin: '0 0 6px' }}>{t(group.labelKey)}</h4>
-                    <div className="perm-grid">
+                  <div key={group.labelKey} className="u-mt-4">
+                    <h4 className="u-meta">{t(group.labelKey)}</h4>
+                    <div className="perm-grid u-mt-2">
                       {group.keys.map((key) => (
                         <label key={key} className="perm-item">
                           <input type="checkbox" checked={mine.has(key)}
@@ -604,13 +606,13 @@ export function ResultsSection() {
           ['common.status', <StatusBadge value={detail.status} />],
           ['adm.reason', str(detail.invalidation_reason)],
           ['adm.result.review', questions.length ? (
-            <div className="row-list">
+            <div className="ds-list">
               {questions.slice(0, 50).map((q, i) => (
-                <div key={str(q.id ?? i)} style={{ padding: '6px 0', borderBottom: '1px solid var(--border-hairline)' }}>
+                <div key={str(q.id ?? i)} className="ds-list-row">
+                  <span className="u-grow">
                   <strong>{formatNumber(locale, i + 1)}.</strong>{' '}
                   {localized(q, 'body', locale)}
-                  <span className="muted" style={{ display: 'block', fontSize: '.88em' }}>
-                    {prettyJson(q.awarded_marks ?? q.marks_awarded)}
+                  <Subline>{prettyJson(q.awarded_marks ?? q.marks_awarded)}</Subline>
                   </span>
                 </div>
               ))}
