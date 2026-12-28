@@ -122,7 +122,7 @@ export function PublicHeader({ unread }: { unread: number }) {
                 {unread > 0 && <span className="nav-badge" aria-hidden="true">{formatNumber(locale, unread)}</span>}
               </a>
               <a className="btn small header-dashboard-btn" href="/dashboard" onClick={go('/dashboard')}>
-                <Avatar name={me.user.name} size={22} />
+                <Avatar name={me.user.name} size={22} src={me.user.avatar_url} />
                 <span className="header-dashboard-label">{t('nav.dashboard')}</span>
               </a>
               <button type="button" className="btn ghost small header-logout-btn"

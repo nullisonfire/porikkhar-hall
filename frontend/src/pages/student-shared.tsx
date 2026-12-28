@@ -52,7 +52,15 @@ export function useSoftFetch(path: string | null) {
   return { data, failed, loading, reload };
 }
 
-export interface UploadedFile { id: number; name: string; type: string }
+export interface UploadedFile { id: number; name: string; type: string; url?: string | null }
+
+/** Map a direct-to-R2 PUT failure: fetch() throwing TypeError means the
+ *  browser blocked it (CORS/network — admin must check bucket CORS),
+ *  an HTTP status means R2 answered and rejected (signature/expiry). */
+export function uploadPutError(e: unknown): ApiError {
+  if (e instanceof TypeError) return new ApiError('upload_cors', 'stu.uploadCors', 0);
+  return new ApiError('upload_failed', 'stu.uploadFailed', 0);
+}
 
 /** R2 presign flow: presign -> direct PUT -> verify. Throws ApiError with
  *  code storage_not_configured (501) when R2 is not configured yet. */
@@ -67,15 +75,24 @@ export async function uploadFile(file: File, purpose: string): Promise<UploadedF
   const attachment = unwrapRecord(presign, 'attachment');
   const upload = unwrapRecord(presign, 'upload');
   const url = str(upload.url ?? presign.upload_url);
-  if (!url || !attachment.id) throw new ApiError('upload_failed', 'error.unknown', 0);
-  const headers = (upload.headers ?? {}) as Record<string, string>;
-  const put = await fetch(url, {
-    method: 'PUT', body: file,
-    headers: { 'Content-Type': file.type || 'application/octet-stream', ...headers },
-  });
-  if (!put.ok) throw new ApiError('upload_failed', 'error.network', put.status);
-  await api(`/uploads/${str(attachment.id)}/verify`, { method: 'POST', body: {} });
-  return { id: num(attachment.id), name: file.name, type: file.type };
+  if (!url || !attachment.id) throw new ApiError('upload_failed', 'stu.uploadFailed', 0);
+  const rawHeaders = (upload.headers ?? {}) as Record<string, string>;
+  // Content-Length is a forbidden header in browsers — fetch sets it from
+  // the body itself, and the signed value matches file.size by construction.
+  const headers = Object.fromEntries(
+    Object.entries(rawHeaders).filter(([k]) => k.toLowerCase() !== 'content-length'));
+  let put: Response;
+  try {
+    put = await fetch(url, {
+      method: 'PUT', body: file,
+      headers: { 'Content-Type': file.type || 'application/octet-stream', ...headers },
+    });
+  } catch (e) { throw uploadPutError(e); }
+  if (!put.ok) throw new ApiError('upload_http', 'stu.uploadHttp', put.status);
+  const verified = await api<Rec>(`/uploads/${str(attachment.id)}/verify`, { method: 'POST', body: {} });
+  const att = unwrapRecord(verified, 'attachment');
+  return { id: num(attachment.id), name: file.name, type: file.type,
+    url: typeof att.url === 'string' ? att.url : null };
 }
 
 export function LoginGate({ children }: { children: ReactNode }) {

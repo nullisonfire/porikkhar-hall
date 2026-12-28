@@ -28,7 +28,7 @@ trait PorikkharFixtures
         'TURNSTILE_SECRET', 'TURNSTILE_SECRET_KEY',
         'CHAT_RELAY_SECRET', 'CHAT_RELAY_URL', 'CHAT_TOKEN_SECRET', 'CHAT_INTERNAL_SECRET',
         'R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY',
-        'R2_BUCKET', 'R2_ENDPOINT', 'R2_REGION', 'R2_SKIP_VERIFY',
+        'R2_BUCKET', 'R2_ENDPOINT', 'R2_REGION', 'R2_SKIP_VERIFY', 'R2_PUBLIC_URL',
     ];
 
     /** @var array<string, string|false> */
@@ -65,6 +65,7 @@ trait PorikkharFixtures
             'services.r2.secret_access_key' => null,
             'services.r2.bucket' => null,
             'services.r2.endpoint' => null,
+            'services.r2.public_url' => null,
         ]);
     }
 

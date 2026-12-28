@@ -441,6 +441,8 @@ class UploadController extends Controller
             'status' => $attachment->status,
             'original_name' => $attachment->original_name,
             'linked_to' => $attachment->linked_to ?? null,
+            // Verified avatar only; private purposes never serialize a URL.
+            'url' => $attachment->displayUrl(),
             'created_at' => $attachment->created_at?->toIso8601String(),
         ];
     }

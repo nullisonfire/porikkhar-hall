@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use App\Services\R2Signer;
 
 class Attachment extends Model
 {
@@ -36,6 +37,29 @@ class Attachment extends Model
             ->update(['used_at' => now(), 'linked_to' => $linkedTo]);
 
         return $updated > 0;
+    }
+
+    /**
+     * Display URL — AVATAR PURPOSE ONLY. Avatars are public-by-design
+     * profile pictures: when R2_PUBLIC_URL is set (public bucket/custom
+     * domain) the stable public URL is returned; otherwise a 1-hour
+     * signed GET against the private bucket. Every other purpose
+     * (payment_receipt, support, ...) NEVER gets a URL here — those go
+     * through the permission-scoped download-url endpoint only.
+     * Unverified attachments have no URL.
+     */
+    public function displayUrl(): ?string
+    {
+        if ($this->purpose !== 'avatar' || $this->status !== 'verified' || empty($this->r2_key)) {
+            return null;
+        }
+        $public = trim((string) config('services.r2.public_url', ''));
+        if ($public !== '') {
+            $key = implode('/', array_map('rawurlencode', explode('/', ltrim((string) $this->r2_key, '/'))));
+            return rtrim($public, '/').'/'.$key;
+        }
+        $signer = R2Signer::fromEnv();
+        return $signer?->presignGet((string) $this->r2_key, 3600);
     }
 
     public function user(): BelongsTo

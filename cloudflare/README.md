@@ -265,7 +265,7 @@ uses, and no credentials:
 ```json
 [
   {
-    "AllowedOrigins": ["https://porikkharhall.com", "https://www.porikkharhall.com"],
+    "AllowedOrigins": ["https://mytube.sectester.xyz", "https://porikkharhall.com", "https://www.porikkharhall.com"],
     "AllowedMethods": ["PUT", "GET", "HEAD"],
     "AllowedHeaders": ["content-type"],
     "ExposeHeaders": ["etag"],
@@ -274,8 +274,39 @@ uses, and no credentials:
 ]
 ```
 
-Add a staging origin only while staging exists. Never `"*"` — a wildcard
-would let any site drive uploads with a leaked presigned URL.
+Add a staging origin only while staging exists (remove
+`https://mytube.sectester.xyz` at production cutover). Never `"*"` — a
+wildcard would let any site drive uploads with a leaked presigned URL.
+Set this in Cloudflare dashboard → R2 → bucket → Settings → CORS policy
+→ Edit → paste JSON. Without it the browser blocks the direct PUT
+(`Failed to fetch`) and uploads never reach R2 — the app now surfaces
+this as a distinct "check R2 CORS" message. Note: opening a presigned
+**PUT** URL in a browser (GET) correctly returns
+`SignatureDoesNotMatch` — it is signed for PUT with exact
+Content-Type/Content-Length, not for viewing.
+
+### 2.2a Avatar display + `R2_PUBLIC_URL`
+
+Avatars are public-by-design profile pictures. `GET /auth/me` returns
+`user.avatar_url` for a **verified** avatar attachment:
+
+- `R2_PUBLIC_URL` set → stable URL `R2_PUBLIC_URL + '/' + object key`.
+  Set it only to a public bucket / custom domain (R2 → bucket →
+  Settings → Public access → connect custom domain, e.g.
+  `https://cdn.porikkharhall.com`). **Warning:** a public domain on the
+  same bucket makes *every* object fetchable by anyone who learns its
+  key (payment receipts, support files, backups included — keys are
+  unguessable UUIDs, but that is obscurity, not authorization).
+  Preferred: leave `R2_PUBLIC_URL` empty (below), or use a separate
+  public bucket for avatars only.
+- `R2_PUBLIC_URL` empty → 1-hour signed GET against the private bucket,
+  refreshed on every `/auth/me`. Works with a fully private bucket;
+  this is the recommended default.
+
+No other purpose (payment_receipt, support, question_image, branding)
+ever receives a public/display URL — those use only the
+permission-scoped `GET /uploads/{id}/download-url`. After editing
+`.env`, run `php artisan config:cache` (no frontend rebuild).
 
 ### 2.3 Lifecycle rules
 

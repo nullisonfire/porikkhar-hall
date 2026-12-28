@@ -176,6 +176,11 @@ class User extends Authenticatable
         return $this->hasMany(SupportMessage::class, 'sender_id');
     }
 
+    public function avatarAttachment(): \Illuminate\Database\Eloquent\Relations\BelongsTo
+    {
+        return $this->belongsTo(Attachment::class, 'avatar_attachment_id');
+    }
+
     public function attachments(): HasMany
     {
         return $this->hasMany(Attachment::class);

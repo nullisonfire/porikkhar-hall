@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Models\Attachment;
 use App\Models\Permission;
 use App\Models\User;
 use Throwable;
@@ -25,6 +26,7 @@ class UserSerializer
             'phone' => $user->phone ?? null,
             'email_verified_at' => $user->email_verified_at?->toIso8601String(),
             'avatar_attachment_id' => $user->avatar_attachment_id !== null ? (int) $user->avatar_attachment_id : null,
+            'avatar_url' => self::avatarUrl($user),
             'email_preferences' => $user->email_preferences ?? new \stdClass,
         ];
 
@@ -33,6 +35,18 @@ class UserSerializer
         }
 
         return $data;
+    }
+
+    private static function avatarUrl(User $user): ?string
+    {
+        if (empty($user->avatar_attachment_id)) return null;
+        $att = $user->relationLoaded('avatarAttachment')
+            ? $user->avatarAttachment
+            : Attachment::query()->whereKey($user->avatar_attachment_id)
+                ->where('user_id', $user->id)->where('purpose', 'avatar')
+                ->where('status', 'verified')->first();
+        if ($att === null || (int) $att->user_id !== (int) $user->id) return null;
+        return $att->displayUrl();
     }
 
     /** @return list<string> */

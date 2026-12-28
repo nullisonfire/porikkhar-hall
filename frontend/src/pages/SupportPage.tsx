@@ -293,7 +293,7 @@ export function SupportPage() {
           await sendMessage('', up.id);
         } catch (err) {
           push(err instanceof ApiError && err.code === 'storage_not_configured'
-            ? t('stu.storageOff') : t('stu.uploadFailed'), 'danger');
+            ? t('stu.storageOff') : errText(t, err), 'danger');
         } finally { setFileBusy(false); }
       };
       recorderRef.current = recorder;

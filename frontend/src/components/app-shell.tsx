@@ -323,7 +323,7 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
         )}
         {me && (
           <div className={`side-user${rail ? ' side-user-collapsed' : ''}`}>
-            {!rail && <Avatar name={me.user.name} />}
+            {!rail && <Avatar name={me.user.name} src={me.user.avatar_url} />}
             {!rail && (
               <div className="side-user-meta">
                 <strong>{me.user.name}</strong><span>{me.user.email}</span>

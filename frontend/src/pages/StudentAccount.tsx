@@ -286,10 +286,8 @@ export function ProfilePage() {
             } catch (err) { push(errText(t, err), 'danger'); } finally { setSaving(false); }
           }}>
             <div className="u-row u-mb-4">
-              {avatarPreview
-                ? <img src={avatarPreview} alt={t('profile.avatar')} width={64} height={64}
-                    className="avatar u-object-cover" />
-                : <Avatar name={str(user.name)} size={64} />}
+              <Avatar name={str(user.name)} size={64}
+                src={avatarPreview || str(user.avatar_url) || null} />
               <div className="u-grow u-break-anywhere">
                 <p className="ds-panel-title">{str(user.name)}</p>
                 <p className="muted u-small u-break-anywhere">{str(user.email)}</p>
@@ -315,13 +313,19 @@ export function ProfilePage() {
                   setAvatarBusy(true);
                   try {
                     const up = await uploadFile(file, 'avatar');
-                    await api('/profile', {
+                    const res = await api<Rec>('/profile', {
                       method: 'PATCH', body: { avatar_attachment_id: up.id },
-                    }).catch(() => undefined);
-                    push(t('profile.avatarPending'), 'warning');
+                    });
+                    const saved = unwrapRecord(res, 'user');
+                    const savedUrl = str(saved.avatar_url) || up.url || '';
+                    // Cache-bust so the new photo shows immediately.
+                    setAvatarPreview(savedUrl
+                      ? savedUrl + (savedUrl.includes('?') ? '&' : '?') + 'v=' + up.id : '');
+                    await refreshMe();
+                    push(t('profile.avatarPending'));
                   } catch (err) {
                     push(err instanceof ApiError && err.code === 'storage_not_configured'
-                      ? t('stu.storageOff') : t('stu.uploadFailed'), 'danger');
+                      ? t('stu.storageOff') : errText(t, err), 'danger');
                   } finally { setAvatarBusy(false); }
                 }} />
             </Field>

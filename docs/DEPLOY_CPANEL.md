@@ -56,7 +56,7 @@ overwrite `.env`. After any `.env` edit: `php artisan config:cache`
 | `LOG_CHANNEL` / `LOG_LEVEL` | `daily` (rotation, `LOG_DAILY_DAYS` files, default 14) / `warning`. `debug` fills the shared-hosting quota and leaks detail. |
 | `MAIL_*` | cPanel mailbox or free SMTP; `MAIL_FROM_ADDRESS` on the site domain (SPF/DKIM in cPanel → Email Deliverability). |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | OAuth client; redirect URI must be `https://<domain>/api/auth/google/callback` and registered in Google Cloud Console. |
-| `R2_*` | Private R2 bucket (uploads + backups). Bucket CORS: site origin only, PUT/GET. Never make the bucket public. |
+| `R2_*` | Private R2 bucket (uploads + backups). Bucket CORS: site origins only (staging `https://mytube.sectester.xyz` + production), PUT/GET/HEAD, `content-type`, expose `etag` — exact JSON in cloudflare/README.md §2.2. Keep bucket private; avatars display via signed URL unless `R2_PUBLIC_URL` set (§2.2a). After `.env` edits: `php artisan config:cache`. |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | Production boot **fails without the secret** unless `TURNSTILE_OPT_OUT=1` is set deliberately (not recommended). Add every hostname (staging + production) in the Turnstile widget config. |
 | `TRUSTED_PROXIES` | Cloudflare IP ranges **only if** the origin is locked to Cloudflare (see Origin lock). Never `*` — clients could spoof `X-Forwarded-For` and bypass rate limits. Empty = trust none. |
 | `CHAT_RELAY_URL` | Deployed Worker URL (e.g. `https://porikkhar-hall-chat.<account>.workers.dev`). Unset = support chat falls back to polling only. |

@@ -48,8 +48,17 @@ export function StatusIndicator({ tone = 'neutral', children }: { tone?: Tone; c
   return <span className={`status-ind tone-${tone}`}><span className="dot" aria-hidden="true" />{children}</span>;
 }
 
-export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
+export function Avatar({ name, size = 36, src }: { name: string; size?: number; src?: string | null }) {
   const initials = name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
+  const [broken, setBroken] = useState(false);
+  useEffect(() => { setBroken(false); }, [src]);
+  if (src && !broken) {
+    return (
+      <img className="avatar u-object-cover" src={src} alt="" aria-hidden="true"
+        width={size} height={size} loading="lazy" referrerPolicy="no-referrer"
+        style={{ width: size, height: size }} onError={() => setBroken(true)} />
+    );
+  }
   return (
     <span className="avatar" style={{ width: size, height: size, fontSize: size * 0.38 }}
       aria-hidden="true">{initials}</span>

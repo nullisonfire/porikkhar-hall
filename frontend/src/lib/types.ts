@@ -2,7 +2,7 @@
 // pre-submission exam payload has NO correct-answer or explanation field —
 // the type system makes leaking answers a compile error (audit T1).
 
-export interface User { id: number | string; name: string; email: string; role: string; locale?: string }
+export interface User { id: number | string; name: string; email: string; role: string; locale?: string; avatar_url?: string | null; avatar_attachment_id?: number | null }
 export interface Me { user: User; permissions: string[] }
 
 export interface Level { id: number | string; track_id?: number; name_bn: string; name_en: string; is_free?: boolean }

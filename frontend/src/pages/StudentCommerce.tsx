@@ -336,7 +336,7 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
               setReceipt(up); push(t('orders.receiptAttached'));
             } catch (err) {
               push(err instanceof ApiError && err.code === 'storage_not_configured'
-                ? t('stu.storageOff') : t('stu.uploadFailed'), 'danger');
+                ? t('stu.storageOff') : errText(t, err), 'danger');
             } finally { setReceiptBusy(false); }
           }} />
       </Field>
