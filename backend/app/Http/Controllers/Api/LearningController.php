@@ -9,6 +9,7 @@ use App\Models\Announcement;
 use App\Models\ExamAttempt;
 use App\Models\Question;
 use App\Models\Subscription;
+use App\Models\User;
 use App\Services\ExamService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -21,7 +22,10 @@ use Illuminate\Validation\Rule;
  * mastery, entitled question-bank browse (never answers), exam-setup
  * eligible count. Entitlement mirrors ExamService question selection:
  * free questions for everyone; subscription questions only when an
- * active subscription covers the question's level.
+ * active subscription covers the question's level. Staff (admin/root)
+ * are entitled to every scope so they can preview/test the platform
+ * they operate without buying a plan first — without this, root saw
+ * eligible_count 0 for its own published subscription questions.
  */
 class LearningController extends Controller
 {
@@ -29,18 +33,41 @@ class LearningController extends Controller
 
     public function __construct(private readonly ExamService $exams) {}
 
+    /** Staff preview entitlement: admin/root see every access scope. */
+    public static function isStaff(int $userId): bool
+    {
+        return User::query()->whereKey($userId)
+            ->whereIn('role', ['admin', 'root'])->exists();
+    }
+
+    /**
+     * Live questions under active taxonomy ancestry (subject, level,
+     * track, chapter) — the exact ancestry gate ExamService applies,
+     * so eligible-count and the exam pool can never disagree.
+     */
+    public static function liveQuestions(): Builder
+    {
+        return Question::query()
+            ->whereIn('questions.status', Question::LIVE_STATUSES)
+            ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+            ->join('levels', 'levels.id', '=', 'subjects.level_id')
+            ->leftJoin('tracks', 'tracks.id', '=', 'levels.track_id')
+            ->leftJoin('chapters', 'chapters.id', '=', 'questions.chapter_id')
+            ->where('subjects.is_active', true)
+            ->where('levels.is_active', true)
+            ->where(fn ($q) => $q->whereNull('tracks.id')->orWhere('tracks.is_active', true))
+            ->where(fn ($q) => $q->whereNull('questions.chapter_id')->orWhere('chapters.is_active', true))
+            ->select('questions.*');
+    }
+
     /** Entitled, active questions query for a user. */
     public static function entitledQuestions(int $userId): Builder
     {
         $levels = Subscription::query()->where('user_id', $userId)->active()->pluck('level_id');
-        $hasAll = $levels->contains(null);
+        $hasAll = $levels->contains(null) || self::isStaff($userId);
         $covered = $levels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
 
-        return Question::query()
-            ->whereIn('questions.status', Question::LIVE_STATUSES)
-            ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
-            ->where('subjects.is_active', true)
-            ->select('questions.*')
+        return self::liveQuestions()
             ->where(function ($q) use ($hasAll, $covered): void {
                 $q->where('questions.access_scope', 'free');
                 if ($hasAll) {
@@ -383,28 +410,54 @@ class LearningController extends Controller
             'only_favourites' => ['nullable', 'boolean'],
         ]);
         $uid = (int) $request->user()->id;
-        $query = self::entitledQuestions($uid)
-            ->when($request->filled('level_id'), fn ($q) => $q->where('subjects.level_id', (int) $request->query('level_id')))
-            ->when($request->filled('subject_id'), fn ($q) => $q->where('questions.subject_id', (int) $request->query('subject_id')))
-            ->when($request->filled('chapter_id'), fn ($q) => $q->where('questions.chapter_id', (int) $request->query('chapter_id')))
-            ->when($request->filled('chapter_ids'), fn ($q) => $q->whereIn('questions.chapter_id', array_map('intval', (array) $request->query('chapter_ids'))))
-            ->when($request->filled('difficulty'), fn ($q) => $q->where('questions.difficulty', $request->query('difficulty')));
+        $applyFilters = function (Builder $query) use ($request, $uid): Builder {
+            $query
+                ->when($request->filled('level_id'), fn ($q) => $q->where('subjects.level_id', (int) $request->query('level_id')))
+                ->when($request->filled('subject_id'), fn ($q) => $q->where('questions.subject_id', (int) $request->query('subject_id')))
+                ->when($request->filled('chapter_id'), fn ($q) => $q->where('questions.chapter_id', (int) $request->query('chapter_id')))
+                ->when($request->filled('chapter_ids'), fn ($q) => $q->whereIn('questions.chapter_id', array_map('intval', (array) $request->query('chapter_ids'))))
+                ->when($request->filled('difficulty'), fn ($q) => $q->where('questions.difficulty', $request->query('difficulty')));
 
-        if ($request->boolean('only_wrong')) {
-            $query->whereIn('questions.id', $this->wrongQuestionIdCollection($uid));
-        }
-        if ($request->boolean('only_favourites')) {
-            $query->whereIn('questions.id', DB::table('favourites')->where('user_id', $uid)->select('question_id'));
-        }
-        if ($request->boolean('exclude_mastered')) {
-            $mastered = DB::table('attempt_questions')
-                ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
-                ->where('exam_attempts.user_id', $uid)->where('exam_attempts.status', 'graded')
-                ->where('attempt_questions.is_correct', true)
-                ->distinct()->pluck('attempt_questions.question_id');
-            $query->whereNotIn('questions.id', $mastered);
+            if ($request->boolean('only_wrong')) {
+                $query->whereIn('questions.id', $this->wrongQuestionIdCollection($uid));
+            }
+            if ($request->boolean('only_favourites')) {
+                $query->whereIn('questions.id', DB::table('favourites')->where('user_id', $uid)->select('question_id'));
+            }
+            if ($request->boolean('exclude_mastered')) {
+                $mastered = DB::table('attempt_questions')
+                    ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+                    ->where('exam_attempts.user_id', $uid)->where('exam_attempts.status', 'graded')
+                    ->where('attempt_questions.is_correct', true)
+                    ->distinct()->pluck('attempt_questions.question_id');
+                $query->whereNotIn('questions.id', $mastered);
+            }
+
+            return $query;
+        };
+
+        $eligible = $applyFilters(self::entitledQuestions($uid))->count();
+
+        // Locked = live questions matching the same filters that this
+        // user cannot take yet (subscription scope, no covering plan).
+        // Reported separately so setup never shows a silent zero when
+        // content exists behind a plan. Staff are never locked.
+        $locked = 0;
+        if (! self::isStaff($uid)) {
+            $levels = Subscription::query()->where('user_id', $uid)->active()->pluck('level_id');
+            if (! $levels->contains(null)) {
+                $covered = $levels->filter(fn ($id) => $id !== null)
+                    ->map(fn ($id) => (int) $id)->all();
+                $locked = $applyFilters(self::liveQuestions())
+                    ->where('questions.access_scope', 'subscription')
+                    ->when($covered !== [], fn ($q) => $q->whereNotIn('subjects.level_id', $covered))
+                    ->count();
+            }
         }
 
-        return response()->json(['eligible_count' => $query->count()]);
+        return response()->json([
+            'eligible_count' => $eligible,
+            'locked_count' => $locked,
+        ]);
     }
 }

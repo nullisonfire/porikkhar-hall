@@ -16,6 +16,7 @@ export const enExam: Record<keyof typeof bnExam, string> = {
   "setup.eligibleUnknown": "Eligible count is unavailable right now — the server will confirm at start.",
   "setup.eligibleNone": "No questions match this selection. Change chapters or filters.",
   "setup.eligibleLess": "Only {count} of {wanted} requested are available — the exam will use those.",
+  "setup.eligibleLocked": "{count} more questions are locked behind a subscription plan.",
   "setup.negativeTitle": "Negative marking",
   "setup.negativeBody": "Some questions deduct marks for wrong answers; the deduction is shown on each question. Skipping never deducts.",
   "setup.filtersTitle": "Selection rules",

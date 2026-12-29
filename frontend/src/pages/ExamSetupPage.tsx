@@ -52,6 +52,7 @@ export function ExamSetupPage() {
   const [busy, setBusy] = useState(false);
   const [activeAttemptId, setActiveAttemptId] = useState('');
   const [eligible, setEligible] = useState<number | null>(null);
+  const [locked, setLocked] = useState(0);
   const [eligibleState, setEligibleState] = useState<'idle' | 'checking' | 'unknown'>('idle');
   const eligibleSeq = useRef(0);
 
@@ -92,6 +93,7 @@ export function ExamSetupPage() {
         .then((d) => {
           if (eligibleSeq.current !== seq) return;
           const n = d.eligible_count ?? d.count ?? unwrapRecord(d, 'data').eligible_count;
+          setLocked(num(d.locked_count ?? unwrapRecord(d, 'data').locked_count));
           if (n === undefined || n === null) { setEligible(null); setEligibleState('unknown'); }
           else { setEligible(num(n)); setEligibleState('idle'); }
         })
@@ -390,8 +392,13 @@ export function ExamSetupPage() {
                     {t('setup.eligibleCount', { count: fmt(locale, eligible) })}
                   </span>
                 )}
-                {eligible !== null && eligible === 0 && (
+                {eligible !== null && eligible === 0 && locked === 0 && (
                   <p className="field-error" role="alert">{t('setup.eligibleNone')}</p>
+                )}
+                {eligible !== null && locked > 0 && (
+                  <p className="u-small u-text-2">
+                    {t('setup.eligibleLocked', { count: fmt(locale, locked) })}
+                  </p>
                 )}
                 {eligible !== null && eligible > 0 && eligible < count && (
                   <p className="u-small u-text-2">

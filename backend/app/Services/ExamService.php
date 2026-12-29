@@ -785,7 +785,9 @@ class ExamService
             ->where('starts_at', '<=', now())
             ->where('expires_at', '>', now())
             ->pluck('level_id');
-        $hasAllAccess = $subscriptionLevels->contains(null);
+        // Staff (admin/root) preview every scope without a plan;
+        // mirrors LearningController::entitledQuestions.
+        $hasAllAccess = $subscriptionLevels->contains(null) || $user->isAdmin();
         $coveredLevels = $subscriptionLevels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
 
         $query = Question::query()

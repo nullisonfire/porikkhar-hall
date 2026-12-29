@@ -283,7 +283,7 @@ class AdminQuestionController extends Controller
         }
 
         $validated = $plan['validated'];
-        $ids = DB::transaction(function () use ($validated) {
+        [$ids, $reactivated] = DB::transaction(function () use ($validated) {
             $ids = [];
             foreach ($validated as $data) {
                 $question = $this->createQuestion($data);
@@ -291,7 +291,7 @@ class AdminQuestionController extends Controller
                 $ids[] = (int) $question->getKey();
             }
 
-            return $ids;
+            return [$ids, $this->reactivateLiveAncestry($validated)];
         });
 
         $batch = \App\Models\ImportBatch::create([
@@ -307,7 +307,7 @@ class AdminQuestionController extends Controller
             ],
         ]);
         AuditLogger::log($request, 'questions.imported', Question::class, null,
-            ['count' => count($ids), 'defaults' => $plan['defaults']]);
+            ['count' => count($ids), 'defaults' => $plan['defaults'], 'reactivated' => $reactivated]);
 
         return response()->json([
             'imported' => count($ids),
@@ -319,6 +319,7 @@ class AdminQuestionController extends Controller
             'invalid' => $plan['invalid'],
             'defaults' => $plan['defaults'],
             'resolved' => $plan['resolved'],
+            'reactivated' => $reactivated,
         ], 201);
     }
 
@@ -884,6 +885,60 @@ class AdminQuestionController extends Controller
     }
 
     /** @param array<string, mixed> $data */
+    /**
+     * Publishing into deactivated taxonomy must not silently produce
+     * questions the exam pool excludes: taxonomy rows are deactivated
+     * (not deleted) when an in-use delete is attempted, so a later
+     * published import into them reactivates the ancestry chain and
+     * reports what it revived. Draft imports change nothing.
+     *
+     * @param  array<int, array<string, mixed>>  $validated
+     * @return array{tracks: int, levels: int, subjects: int, chapters: int}
+     */
+    private function reactivateLiveAncestry(array $validated): array
+    {
+        $subjectIds = [];
+        $chapterIds = [];
+        foreach ($validated as $data) {
+            if (! in_array($data['status'] ?? 'draft', Question::LIVE_STATUSES, true)) {
+                continue;
+            }
+            if (! empty($data['subject_id'])) {
+                $subjectIds[] = (int) $data['subject_id'];
+            }
+            if (! empty($data['chapter_id'])) {
+                $chapterIds[] = (int) $data['chapter_id'];
+            }
+        }
+        $subjectIds = array_values(array_unique($subjectIds));
+        $chapterIds = array_values(array_unique($chapterIds));
+        if ($subjectIds === [] && $chapterIds === []) {
+            return ['tracks' => 0, 'levels' => 0, 'subjects' => 0, 'chapters' => 0];
+        }
+        if ($chapterIds !== []) {
+            $subjectIds = array_values(array_unique(array_merge(
+                $subjectIds,
+                DB::table('chapters')->whereIn('id', $chapterIds)->pluck('subject_id')
+                    ->map(fn ($id) => (int) $id)->all(),
+            )));
+        }
+        $levelIds = DB::table('subjects')->whereIn('id', $subjectIds)->pluck('level_id')
+            ->map(fn ($id) => (int) $id)->unique()->values()->all();
+        $trackIds = DB::table('levels')->whereIn('id', $levelIds)->pluck('track_id')
+            ->filter()->map(fn ($id) => (int) $id)->unique()->values()->all();
+
+        $revive = fn (string $table, array $ids): int => $ids === [] ? 0
+            : DB::table($table)->whereIn('id', $ids)->where('is_active', false)
+                ->update(['is_active' => true, 'updated_at' => now()]);
+
+        return [
+            'tracks' => $revive('tracks', $trackIds),
+            'levels' => $revive('levels', $levelIds),
+            'subjects' => $revive('subjects', $subjectIds),
+            'chapters' => $revive('chapters', $chapterIds),
+        ];
+    }
+
     private function createQuestion(array $data): Question
     {
         $question = new Question;

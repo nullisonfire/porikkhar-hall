@@ -397,22 +397,31 @@ export const prettyJson = (v: unknown): string => {
 };
 
 // --- Taxonomy pickers ---------------------------------------------------------
-const optionCache = new Map<string, Promise<Rec[]>>();
-/** Admin list first (includes inactive), public catalog as fallback. */
+const OPTION_CACHE_TTL_MS = 15_000;
+const optionCache = new Map<string, { at: number; rows: Promise<Rec[]> }>();
+/** Admin list first (includes inactive), public catalog as fallback.
+ *  All pages are fetched (a >100-row taxonomy must not hide the
+ *  selected chapter) and the cache expires, so taxonomy created or
+ *  imported moments ago appears without a full page reload. */
 export function fetchOptions(resource: 'tracks' | 'levels' | 'subjects' | 'chapters' | 'plans'): Promise<Rec[]> {
   const cached = optionCache.get(resource);
-  if (cached) return cached;
+  if (cached && Date.now() - cached.at < OPTION_CACHE_TTL_MS) return cached.rows;
   const p = (async (): Promise<Rec[]> => {
     for (const base of [`/admin/${resource}`, `/catalog/${resource}`]) {
       try {
-        const data = await api<unknown>(`${base}?per_page=100`);
-        const items = unwrapList(data).items;
-        if (items.length || base.startsWith('/catalog')) return items;
+        const all: Rec[] = [];
+        for (let page = 1; page <= 20; page++) {
+          const data = await api<unknown>(`${base}?per_page=100&page=${page}`);
+          const { items, pages } = unwrapList(data);
+          all.push(...items);
+          if (page >= pages || items.length === 0) break;
+        }
+        if (all.length || base.startsWith('/catalog')) return all;
       } catch { /* try next */ }
     }
     return [];
   })();
-  optionCache.set(resource, p);
+  optionCache.set(resource, { at: Date.now(), rows: p });
   return p;
 }
 export const clearOptionCache = () => optionCache.clear();
@@ -427,6 +436,15 @@ export function useOptions(resource: 'tracks' | 'levels' | 'subjects' | 'chapter
   return rows;
 }
 
+/** Rows for a picker select. A selected value missing from the loaded
+ *  rows (stale cache, filtered parent, >100-row taxonomy) still gets
+ *  its own option — otherwise the select silently falls back to the
+ *  "Select / বাছাই করুন" placeholder and looks unspecified. */
+export function pickerRows(rows: Rec[], value: string): Rec[] {
+  if (!value || rows.some((r) => str(r.id) === value)) return rows;
+  return [{ id: value, name_en: `#${value}`, name_bn: `#${value}` }, ...rows];
+}
+
 export function Picker({ labelKey, rows, value, onChange, required, allKey }: {
   labelKey: MessageKey; rows: Rec[]; value: string;
   onChange: (v: string) => void; required?: boolean; allKey?: MessageKey;
@@ -436,7 +454,7 @@ export function Picker({ labelKey, rows, value, onChange, required, allKey }: {
     <Field labelKey={labelKey}>
       <select value={value} required={required} onChange={(e) => onChange(e.target.value)}>
         <option value="">{t(allKey ?? 'common.select')}</option>
-        {rows.map((r) => (
+        {pickerRows(rows, value).map((r) => (
           <option key={str(r.id)} value={str(r.id)}>{localized(r, 'name', locale) || str(r.id)}</option>
         ))}
       </select>
