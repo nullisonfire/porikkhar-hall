@@ -19,11 +19,12 @@ import {
   useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
+import { BulkImportButton } from '../components/bulk-import';
 
 // --- Plans ----------------------------------------------------------------------
 export function PlansSection() {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
+  const { variant, can } = useConsole();
   const crud = useCrud('plans');
   const levels = useOptions('levels');
   const [editing, setEditing] = useState<Rec | null>(null);
@@ -58,7 +59,15 @@ export function PlansSection() {
     <div>
       <p className="u-text-2 u-small u-mb-4">{t('adm.plan.scopeHint')}</p>
       <TableSection endpoint="/admin/plans" searchParam={null} emptyIcon="card" reloadKey={reloadKey}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_plans') && (
+              <BulkImportButton kind="plans" titleKey="adm.sec.plans"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'name', labelKey: 'common.name', render: (r) => <strong>{localized(r, 'name', locale)}</strong> },
           { key: 'price', labelKey: 'common.price', render: (r) => (
@@ -96,7 +105,7 @@ export function PlansSection() {
 const METHODS = ['bkash', 'nagad', 'rocket', 'upay', 'bank'];
 export function PaymentAccountsSection() {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
+  const { variant, can } = useConsole();
   const crud = useCrud('payment-accounts');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
@@ -125,7 +134,15 @@ export function PaymentAccountsSection() {
   return (
     <div>
       <TableSection endpoint="/admin/payment-accounts" searchParam={null} emptyIcon="building" reloadKey={reloadKey}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_payment_accounts') && (
+              <BulkImportButton kind="payment-accounts" titleKey="adm.sec.paymentAccounts"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'method', labelKey: 'adm.acct.method', render: (r) => <Badge tone="accent">{str(r.method)}</Badge> },
           { key: 'name', labelKey: 'common.name', render: (r) => <strong>{localized(r, 'name', locale)}</strong> },
@@ -577,7 +594,7 @@ function VoucherStepUpModal({ onClose, onConfirm }: {
 
 export function VouchersSection() {
   const { t, locale } = useApp();
-  const { variant, toast, isRoot } = useConsole();
+  const { variant, can, toast, isRoot } = useConsole();
   const crud = useCrud('vouchers');
   const { deleteMany } = useDeleteWithToast();
   const plans = useOptions('plans');
@@ -706,6 +723,10 @@ export function VouchersSection() {
       <TableSection endpoint="/admin/vouchers" searchParam={null} emptyIcon="ticket" reloadKey={reloadKey}
         toolbar={(
           <>
+            {can('manage_vouchers') && (
+              <BulkImportButton kind="vouchers" titleKey="adm.sec.vouchers"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
             <Button variant="secondary" size="sm" icon="layers" onClick={() => setBatching(true)}>
               {t('adm.voucher.batch')}
             </Button>

@@ -14,6 +14,9 @@ export class ApiError extends Error {
     public status: number,
     public correlationId?: string,
     public fields?: Record<string, string[]>,
+    /** Raw parsed body for endpoints whose error status still carries a
+     *  structured result (bulk-import commit 422 summary). */
+    public data?: unknown,
   ) { super(code); this.name = 'ApiError'; }
 }
 
@@ -55,6 +58,7 @@ const CODE_KEYS: Record<string, MessageKey> = {
   target_not_admin: 'error.targetNotAdmin',
   subscription_horizon_cap: 'error.subscriptionHorizonCap',
   zero_total_already_claimed: 'error.zeroTotalAlreadyClaimed',
+  ai_not_configured: 'adm.import.aiNotConfigured',
 };
 
 function keyFor(status: number, code: string): MessageKey {
@@ -108,7 +112,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
         }
         lastError = new ApiError(code, keyFor(res.status, code), res.status,
           err?.request_id ?? err?.correlation_id ?? correlationId,
-          err?.errors ?? err?.fields);
+          err?.errors ?? err?.fields, data);
         if (idempotent && res.status >= 500 && attempt < maxRetries) continue;
         throw lastError;
       }

@@ -127,7 +127,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     // Declared after /questions/{id} is safe: {id} is numeric-only, so
     // "import" can never be captured as an id.
     Route::post('/questions/import', [AdminQuestionController::class, 'import'])
-        ->middleware(['permission:import_questions','throttle:ai-import'])
+        ->middleware(['permission:import_questions', 'throttle:ai-import'])
         ->name('questions.import');
 });
 
@@ -480,15 +480,17 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         Route::post('/platform/reset', [OpsController::class, 'platformReset'])->name('platform.reset');
         Route::get('/analytics/deep', [OpsController::class, 'analyticsDeep'])
             ->middleware('permission:view_analytics')->name('analytics.deep');
-        // AI import + import history (import_questions)
-        Route::middleware('permission:import_questions')->group(function () {
-            Route::post('/questions/ai-import', [AiImportController::class, 'aiImport'])
-                ->middleware('throttle:ai-import')->name('questions.ai-import');
-            Route::get('/imports', [AiImportController::class, 'importsIndex'])->name('imports.index');
-            Route::get('/imports/{id}', [AiImportController::class, 'importsShow'])->whereNumber('id')->name('imports.show');
-            Route::post('/imports/{id}/approve', [AiImportController::class, 'importsApprove'])->whereNumber('id')->name('imports.approve');
-            Route::post('/imports/{id}/reject', [AiImportController::class, 'importsReject'])->whereNumber('id')->name('imports.reject');
-        });
+        // AI import + import history. Legacy question AI import needs
+        // import_questions; generalized kinds and history enforce the
+        // per-kind permission inside AiImportController.
+        Route::post('/questions/ai-import', [AiImportController::class, 'aiImport'])
+            ->middleware(['permission:import_questions', 'throttle:ai-import'])->name('questions.ai-import');
+        Route::post('/ai-import/{kind}', [AiImportController::class, 'aiImportKind'])
+            ->where('kind', '[a-z-]+')->middleware('throttle:ai-import')->name('ai-import.kind');
+        Route::get('/imports', [AiImportController::class, 'importsIndex'])->name('imports.index');
+        Route::get('/imports/{id}', [AiImportController::class, 'importsShow'])->whereNumber('id')->name('imports.show');
+        Route::post('/imports/{id}/approve', [AiImportController::class, 'importsApprove'])->whereNumber('id')->name('imports.approve');
+        Route::post('/imports/{id}/reject', [AiImportController::class, 'importsReject'])->whereNumber('id')->name('imports.reject');
         // Users: create/bulk/force-logout/root admins/presets
         Route::middleware('permission:manage_students')->group(function () {
             Route::post('/users', [AdminOpsController::class, 'usersStore'])->name('users.store');
@@ -528,3 +530,18 @@ Route::middleware(['auth', 'active.account'])->group(function () {
 // Public policy by kind (after authenticated /policies/status above).
 Route::get('/policies/{kind}', [SiteController::class, 'policyShow'])
     ->where('kind', '[a-z-]+')->name('policies.show');
+
+// === 7. Bulk JSON imports =================================================
+// Per-kind permission enforced in the controller (taxonomy needs all
+// four taxonomy grants; templates are admin/root readable).
+use App\Http\Controllers\Api\AdminBulkImportController;
+
+Route::middleware(['auth', 'active.account'])->prefix('admin/bulk-import')->name('admin.bulk-import.')->group(function () {
+    Route::get('/templates', [AdminBulkImportController::class, 'templates'])->name('templates');
+    Route::get('/templates/{kind}', [AdminBulkImportController::class, 'template'])
+        ->where('kind', '[a-z-]+')->name('templates.show');
+    Route::post('/{kind}/preview', [AdminBulkImportController::class, 'preview'])
+        ->where('kind', '[a-z-]+')->middleware('throttle:ai-import')->name('preview');
+    Route::post('/{kind}', [AdminBulkImportController::class, 'import'])
+        ->where('kind', '[a-z-]+')->middleware('throttle:ai-import')->name('import');
+});

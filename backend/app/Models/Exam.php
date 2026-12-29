@@ -44,6 +44,13 @@ class Exam extends Model
         return $this->hasMany(ExamAttempt::class);
     }
 
+    /** Fixed question set (bulk-import question_ids); empty = pooled selection. */
+    public function questions(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Question::class, 'exam_questions')
+            ->withPivot('position')->withTimestamps()->orderBy('exam_questions.position');
+    }
+
     public function scopeActive(Builder $query): Builder
     {
         return $query->where('status', 'active');

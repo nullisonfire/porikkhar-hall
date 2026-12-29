@@ -1,0 +1,32 @@
+# Bulk JSON + AI Import
+
+Every importable admin section has an **Import** button with a **Sample JSON**
+template (Copy / Download / Use sample), paste-or-upload JSON, **Preview**
+(dry-run counts + per-index errors, zero writes) and **Import** (all-or-nothing
+transaction; any error aborts with zero writes). Caps: 200 items, 1000 taxonomy
+nodes, 2 MB. Each commit writes an import-history entry and audit log.
+
+Endpoints: `POST /api/admin/bulk-import/{kind}` (+`/preview`),
+`GET /api/admin/bulk-import/templates[/{kind}]`,
+`POST /api/admin/ai-import/{kind}` (proposal only, never auto-commits;
+approve via `POST /api/admin/imports/{id}/approve` or confirm in UI).
+
+Kinds: `taxonomy` (nested tracks>levels>subjects>chapters, idempotent upsert
+by slug/name within parent), `tracks`, `levels`, `subjects`, `chapters`
+(flat, parent by id or `*_slug`), `questions` (existing
+`/admin/questions/import`), `exams` (optional `question_ids`),
+`plans`, `payment-accounts`, `vouchers` (codes stored hashed only),
+`announcements`, `canned-replies`, `email-templates`, `policies`, `users`
+(no passwords in JSON — random password + reset/invite; admin role root-only).
+
+AI import (feature flag `ai_import` + `GEMINI_API_KEY`): paste text/syllabus,
+AI proposes JSON in the same format, you preview/edit, then confirm. Disabled
+with a clear message when unconfigured; JSON import always works. AI is not
+offered for users/vouchers/payment-accounts (sensitive data).
+
+Not importable by design: payments, orders, subscriptions, audit logs
+(financial/evidence records must come through their real flows).
+
+Step-up password: payment-accounts and vouchers always; plans with promo and
+users with admin items when applicable. Permissions match each section's
+manage permission (taxonomy needs all four manage_tracks/levels/subjects/chapters).

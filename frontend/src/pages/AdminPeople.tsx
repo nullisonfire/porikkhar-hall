@@ -15,6 +15,7 @@ import {
   Unavailable, prettyJson, statusOptions, useAction, useConsole, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
+import { BulkImportButton } from '../components/bulk-import';
 
 export const ALL_PERMISSIONS = [
   'manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters',
@@ -553,9 +554,15 @@ export function UsersSection({ adminsOnly = false }: { adminsOnly?: boolean }) {
           { param: 'status', labelKey: 'common.status', options: statusOptions(['active', 'suspended', 'banned']) },
         ]}
         toolbar={(
-          <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>
-            {t('adm.users.create')}
-          </Button>
+          <>
+            {can('manage_students') && (
+              <BulkImportButton kind="users" titleKey="adm.sec.users"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>
+              {t('adm.users.create')}
+            </Button>
+          </>
         )}
         columns={[
           { key: 'name', labelKey: 'common.name', render: (r) => (

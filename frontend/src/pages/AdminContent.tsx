@@ -18,6 +18,7 @@ import {
   unarchivePayload, usageEntries, useAction, useConsole, useCrud, useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
+import { BulkImportButton, SampleJsonButton } from '../components/bulk-import';
 
 // --- Taxonomy -----------------------------------------------------------------
 type TaxKind = 'tracks' | 'levels' | 'subjects' | 'chapters';
@@ -120,6 +121,7 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
   const [parentFilter, setParentFilter] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [parentValue, setParentValue] = useState('');
   const parentName = (id: unknown) => {
     const row = parentRows.find((r) => str(r.id) === str(id));
@@ -187,11 +189,17 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
             allKey="common.all" onChange={setParentFilter} />
         )}
         <span className="spacer" />
+        {can(`manage_${kind}`) && (
+          <BulkImportButton kind={kind}
+            titleKey={kind === 'tracks' ? 'admin.tracks' : kind === 'levels' ? 'admin.levels'
+              : kind === 'subjects' ? 'admin.subjects' : 'admin.chapters'}
+            onImported={() => { clearOptionCache(); setReloadKey((v) => v + 1); }} />
+        )}
         <Button variant={variant} size="sm" icon="plus" onClick={() => { setParentValue(parentFilter); setCreating(true); }}>{t('admin.newItem')}</Button>
       </div>
       <p className="u-text-2 u-small u-mb-4">{t('adm.tax.reorderHint')}</p>
       <TableSection
-        endpoint={`/admin/${kind}`} searchParam="search" emptyIcon="layers"
+        endpoint={`/admin/${kind}`} searchParam="search" emptyIcon="layers" reloadKey={reloadKey}
         onData={(items, raw) => {
           setRows(items);
           setTotal(Number((raw.meta as Rec | undefined)?.total) || items.length);
@@ -279,10 +287,17 @@ export function TaxonomySection() {
   const kinds = (['tracks', 'levels', 'subjects', 'chapters'] as TaxKind[])
     .filter((k) => can(`manage_${k}`));
   const [kind, setKind] = useState<TaxKind>(kinds[0] ?? 'tracks');
+  const [importTick, setImportTick] = useState(0);
   if (!kinds.length) return <EmptyState icon="lock" titleKey="adm.denied.title" bodyKey="adm.denied.body" />;
   return (
     <div>
-      <p className="u-text-2 u-small u-mb-4">{t('adm.tax.countsHint')}</p>
+      <div className="u-row-between u-mb-4">
+        <p className="u-text-2 u-small">{t('adm.tax.countsHint')}</p>
+        {can('manage_tracks') && can('manage_levels') && can('manage_subjects') && can('manage_chapters') && (
+          <BulkImportButton kind="taxonomy" titleKey="adm.sec.taxonomy"
+            onImported={() => { clearOptionCache(); setImportTick((v) => v + 1); }} />
+        )}
+      </div>
       <Tabs idPrefix="adm-taxonomy" value={kind} onChange={setKind} ariaLabel={t('adm.sec.taxonomy')}
         options={kinds.map((k) => ({
           value: k,
@@ -290,7 +305,7 @@ export function TaxonomySection() {
             : k === 'subjects' ? 'admin.subjects' : 'admin.chapters'),
         }))} />
       <TabPanel idPrefix="adm-taxonomy" value={kind} className="u-mt-4">
-        <TaxonomyKind key={kind} kind={kind} />
+        <TaxonomyKind key={`${kind}-${importTick}`} kind={kind} />
       </TabPanel>
     </div>
   );
@@ -659,6 +674,7 @@ function JsonImport() {
         <textarea value={text} rows={10} className="mono" onChange={(e) => setText(e.target.value)} />
       </Field>
       <div className="row-actions">
+        <SampleJsonButton kind="questions" onUse={setText} />
         <label className="btn secondary small">
           <Icon name="upload" size={16} />{t('adm.q.importFile')}
           <input type="file" accept=".json,application/json" hidden
@@ -814,10 +830,13 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       <Field labelKey="adm.q.aiCount">
         <input type="number" min="1" max="50" value={count} onChange={(e) => setCount(e.target.value)} />
       </Field>
-      <Button variant={variant} icon="sparkles" loading={busy}
-        disabled={!cascade.subject_id || !text.trim()} onClick={() => void extract()}>
-        {t('adm.q.aiExtract')}
-      </Button>
+      <div className="row-actions">
+        <Button variant={variant} icon="sparkles" loading={busy}
+          disabled={!cascade.subject_id || !text.trim()} onClick={() => void extract()}>
+          {t('adm.q.aiExtract')}
+        </Button>
+        <SampleJsonButton kind="questions" />
+      </div>
     </div>
   );
 }
@@ -883,7 +902,7 @@ export function QuestionsSection() {
 // --- Exams ----------------------------------------------------------------------
 export function ExamsSection() {
   const { t, locale } = useApp();
-  const { variant, confirm, toast } = useConsole();
+  const { variant, can, confirm, toast } = useConsole();
   const crud = useCrud('exams');
   const levels = useOptions('levels');
   const tracks = useOptions('tracks');
@@ -945,7 +964,15 @@ export function ExamsSection() {
             { value: 'scheduled', labelKey: 'status.scheduled' }, { value: 'model_test', labelKey: 'status.model_test' }] },
           { param: 'status', labelKey: 'common.status', options: statusOptions(['draft', 'active', 'archived']) },
         ]}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_exams') && (
+              <BulkImportButton kind="exams" titleKey="adm.sec.exams"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'title', labelKey: 'common.titleEn', render: (r) => <strong>{localized(r, 'title', locale)}</strong> },
           { key: 'mode', labelKey: 'admin.mode' },

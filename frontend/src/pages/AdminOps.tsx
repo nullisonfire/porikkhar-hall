@@ -20,6 +20,7 @@ import {
   useAction, useConsole, useCrud, useDeleteWithToast,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
+import { BulkImportButton } from '../components/bulk-import';
 
 // --- Security center ------------------------------------------------------------------
 function SecurityOverview() {
@@ -842,7 +843,7 @@ function AcceptancesModal({ policy, onClose }: { policy: Rec; onClose: () => voi
 
 export function PoliciesSection() {
   const { t, locale } = useApp();
-  const { variant, confirm } = useConsole();
+  const { variant, can, confirm } = useConsole();
   const crud = useCrud('policies');
   const { run } = useAction();
   const [creating, setCreating] = useState(false);
@@ -879,7 +880,15 @@ export function PoliciesSection() {
           { param: 'kind', labelKey: 'adm.policy.kind', options: statusOptions(['terms', 'privacy', 'refund']) },
           { param: 'status', labelKey: 'common.status', options: statusOptions(['draft', 'published', 'archived']) },
         ]}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_policies') && (
+              <BulkImportButton kind="policies" titleKey="adm.sec.policies"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'kind', labelKey: 'adm.policy.kind', render: (r) => <Badge tone="accent">{str(r.kind)}</Badge> },
           { key: 'title', labelKey: 'common.titleEn', render: (r) => <strong>{localized(r, 'title', locale)}</strong> },

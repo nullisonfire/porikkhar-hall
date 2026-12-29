@@ -16,11 +16,12 @@ import {
   useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
+import { BulkImportButton } from '../components/bulk-import';
 
 // --- Announcements ----------------------------------------------------------------
 export function AnnouncementsSection() {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
+  const { variant, can } = useConsole();
   const crud = useCrud('announcements');
   const { deleteMany } = useDeleteWithToast();
   const levels = useOptions('levels');
@@ -59,7 +60,15 @@ export function AnnouncementsSection() {
   return (
     <div>
       <TableSection endpoint="/admin/announcements" searchParam={null} emptyIcon="megaphone" reloadKey={reloadKey}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_announcements') && (
+              <BulkImportButton kind="announcements" titleKey="adm.sec.announcements"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'title', labelKey: 'common.titleEn', render: (r) => (
             <span><strong>{localized(r, 'title', locale)}</strong>
@@ -102,7 +111,7 @@ export function AnnouncementsSection() {
 // --- Email center ---------------------------------------------------------------------
 function EmailTemplates() {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
+  const { variant, can } = useConsole();
   const crud = useCrud('email/templates');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
@@ -125,7 +134,15 @@ function EmailTemplates() {
   return (
     <div>
       <TableSection endpoint="/admin/email/templates" searchParam={null} emptyIcon="mail" reloadKey={reloadKey}
-        toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
+        toolbar={(
+          <>
+            {can('manage_email') && (
+              <BulkImportButton kind="email-templates" titleKey="adm.email.templates"
+                onImported={() => setReloadKey((v) => v + 1)} />
+            )}
+            <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>
+          </>
+        )}
         columns={[
           { key: 'key', labelKey: 'adm.email.templateKey', render: (r) => <span className="mono">{str(r.key)}</span> },
           { key: 'name', labelKey: 'common.name', render: (r) => <strong>{localized(r, 'name', locale)}</strong> },
@@ -432,7 +449,7 @@ export function ContactSection() {
 // --- Support inbox --------------------------------------------------------------------------
 function CannedReplies({ onPick }: { onPick: (body: string) => void }) {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
+  const { variant, can } = useConsole();
   const crud = useCrud('support/canned-replies');
   const [rows, setRows] = useState<Rec[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -456,9 +473,15 @@ function CannedReplies({ onPick }: { onPick: (body: string) => void }) {
     <div>
       <div className="u-row-between u-mb-4">
         <strong className="ds-panel-title">{t('adm.support.canned')}</strong>
-        <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>
-          {t('admin.newItem')}
-        </Button>
+        <span className="row-actions">
+          {can('manage_support') && (
+            <BulkImportButton kind="canned-replies" titleKey="adm.support.canned"
+              onImported={load} />
+          )}
+          <Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>
+            {t('admin.newItem')}
+          </Button>
+        </span>
       </div>
       {rows.length === 0 ? <p className="u-text-2">{t('common.empty.title')}</p> : (
         <div className="ds-list">

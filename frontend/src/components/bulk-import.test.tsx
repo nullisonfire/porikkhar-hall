@@ -1,0 +1,301 @@
+// Universal bulk/AI import: pure payload+summary logic, mock-API flows
+// (template fetch/fallback, preview, commit, AI proposal, ai_not_configured),
+// sample copy/download, and SSR first-paint (bn/en, AI tab gating).
+// No jsdom/testing-library in the toolchain — same approach as
+// gates-exam.test.tsx: effects don't run, interactive paths are covered
+// through the exported async helpers the panel calls.
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { AppProvider } from '../context/AppContext';
+import { loadCatalogues } from '../i18n/messages';
+import { ApiError } from '../lib/api';
+import {
+  BULK_IMPORT_KINDS, BulkImportPanel, SampleJsonModal, aiImportSupported,
+  buildImportBody, bulkImportPath, copyText, downloadJson,
+  extractTemplate, fallbackTemplate, fetchSampleTemplate,
+  isAiNotConfigured, parseImportText, runAiProposal, runBulkImport,
+  summarizeImportResult,
+} from './bulk-import';
+import type { BulkImportKind } from './bulk-import';
+
+const store = new Map<string, string>();
+function stubBrowser(lang = 'bn') {
+  store.set('ph-lang', lang);
+  const g = globalThis as Record<string, unknown>;
+  g.localStorage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, v); },
+    removeItem: (k: string) => { store.delete(k); },
+  };
+  g.sessionStorage = g.localStorage;
+  g.window = {
+    location: { pathname: '/admin', search: '' },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {}, removeEventListener() {},
+    history: { pushState() {} }, scrollTo() {},
+    setTimeout, clearTimeout, setInterval, clearInterval,
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { onLine: true, hardwareConcurrency: 8 }, configurable: true,
+  });
+  g.document = { documentElement: { dataset: {}, lang }, title: '' };
+}
+const render = (node: ReactNode) =>
+  renderToStaticMarkup(<AppProvider>{node}</AppProvider>);
+
+beforeAll(async () => {
+  stubBrowser();
+  await loadCatalogues(['admin'], 'bn');
+  await loadCatalogues(['admin'], 'en');
+});
+
+describe('kinds + AI gating', () => {
+  it('covers every contract kind; AI excludes users/vouchers/payment-accounts', () => {
+    expect(BULK_IMPORT_KINDS).toEqual([
+      'taxonomy', 'tracks', 'levels', 'subjects', 'chapters', 'questions',
+      'exams', 'plans', 'payment-accounts', 'vouchers', 'announcements',
+      'canned-replies', 'email-templates', 'policies', 'users',
+    ]);
+    for (const kind of BULK_IMPORT_KINDS) {
+      const excluded = ['users', 'vouchers', 'payment-accounts'].includes(kind);
+      expect(aiImportSupported(kind)).toBe(!excluded);
+    }
+  });
+
+  it('every kind has a parseable built-in fallback template', () => {
+    for (const kind of BULK_IMPORT_KINDS) {
+      const text = JSON.stringify(fallbackTemplate(kind));
+      expect(parseImportText(text).ok).toBe(true);
+    }
+    const tax = fallbackTemplate('taxonomy') as {
+      tracks: { levels: { subjects: { chapters: unknown[] }[] }[] }[];
+    };
+    expect(tax.tracks[0].levels[0].subjects[0].chapters).toHaveLength(1);
+  });
+});
+
+describe('payload building', () => {
+  it('wraps bare arrays, passes objects through, questions keep their key', () => {
+    expect(buildImportBody('exams', [{ a: 1 }])).toEqual({ items: [{ a: 1 }] });
+    expect(buildImportBody('questions', [{ a: 1 }])).toEqual({ questions: [{ a: 1 }] });
+    expect(buildImportBody('taxonomy', { tracks: [] })).toEqual({ tracks: [] });
+    expect(buildImportBody('plans', { items: [] }, 'secret'))
+      .toEqual({ items: [], current_password: 'secret' });
+    expect(bulkImportPath('questions')).toBe('/admin/questions/import');
+    expect(bulkImportPath('questions', true)).toBe('/admin/bulk-import/questions/preview');
+    expect(bulkImportPath('vouchers')).toBe('/admin/bulk-import/vouchers');
+  });
+
+  it('rejects empty / invalid / scalar JSON before any request', async () => {
+    const apiFn = vi.fn(async () => ({}));
+    await expect(runBulkImport('exams', '  ', true, apiFn))
+      .rejects.toMatchObject({ code: 'import_empty' });
+    await expect(runBulkImport('exams', '{nope', false, apiFn))
+      .rejects.toMatchObject({ code: 'import_invalid_json' });
+    await expect(runBulkImport('exams', '42', false, apiFn))
+      .rejects.toMatchObject({ code: 'import_invalid_json' });
+    expect(apiFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('summary normalisation', () => {
+  it('reads counts + per-index errors from nested envelopes', () => {
+    const s = summarizeImportResult({
+      data: {
+        created: 3, updated: 1, skipped: 2,
+        errors: [
+          { index: 4, message: 'slug taken' },
+          { index: 5, errors: { name_en: ['required'] } },
+        ],
+      },
+    });
+    expect(s.counts.map((c) => [c.key, c.value])).toEqual([
+      ['created', 3], ['updated', 1], ['skipped', 2], ['errors', 2],
+    ]);
+    expect(s.errors).toEqual([
+      { index: 4, message: 'slug taken' },
+      { index: 5, message: 'name_en: required' },
+    ]);
+  });
+
+  it('reads preview counts and index-keyed error maps', () => {
+    const s = summarizeImportResult({
+      summary: { total: 5, valid: 4, invalid: 1 },
+      errors: { 'items.2': ['bad mode'] },
+    });
+    expect(s.counts.map((c) => c.key)).toEqual(['valid', 'invalid', 'total']);
+    expect(s.errors).toEqual([{ index: 2, message: 'bad mode' }]);
+  });
+});
+
+describe('mock-API flows', () => {
+  it('preview then commit hit the contract endpoints with the same body', async () => {
+    const calls: [string, unknown][] = [];
+    const apiFn = vi.fn(async (path: string, opts?: { body?: unknown }) => {
+      calls.push([path, opts?.body]);
+      return path.endsWith('/preview')
+        ? { total: 2, valid: 2, invalid: 0 }
+        : { created: 2, updated: 0, skipped: 0, errors: [] };
+    });
+    const text = '[{"title_en":"A"},{"title_en":"B"}]';
+    const preview = await runBulkImport('exams', text, true, apiFn);
+    const result = await runBulkImport('exams', text, false, apiFn);
+    expect(calls.map((c) => c[0])).toEqual([
+      '/admin/bulk-import/exams/preview', '/admin/bulk-import/exams',
+    ]);
+    expect(calls[0][1]).toEqual({ items: [{ title_en: 'A' }, { title_en: 'B' }] });
+    expect(preview.counts.find((c) => c.key === 'valid')?.value).toBe(2);
+    expect(result.counts.find((c) => c.key === 'created')?.value).toBe(2);
+  });
+
+  it('sample template: server wins, failure/empty falls back to built-in', async () => {
+    const server = await fetchSampleTemplate('plans', async () => ({
+      template: { items: [{ name_en: 'From server' }] },
+      notes_en: 'Upsert by slug.', notes_bn: 'slug দিয়ে আপসার্ট।',
+    }));
+    expect(server.source).toBe('server');
+    expect(server.text).toContain('From server');
+    expect(server.notesEn).toBe('Upsert by slug.');
+
+    const down = await fetchSampleTemplate('plans', async () => {
+      throw new ApiError('not_found', 'error.notFound', 404);
+    });
+    expect(down.source).toBe('fallback');
+    expect(JSON.parse(down.text)).toEqual(fallbackTemplate('plans'));
+
+    const empty = await fetchSampleTemplate('users', async () => ({}));
+    expect(empty.source).toBe('fallback');
+    expect(extractTemplate({ data: '{"items":[]}' })).toEqual({ items: [] });
+  });
+
+  it('AI proposal: object and JSON-string proposals become editable JSON', async () => {
+    const seen: [string, unknown][] = [];
+    const apiFn = vi.fn(async (path: string, opts?: { body?: unknown }) => {
+      seen.push([path, opts?.body]);
+      return { import_id: 7, proposal: { items: [{ title_en: 'Draft' }] } };
+    });
+    const p = await runAiProposal('exams', 'make an exam', apiFn);
+    expect(seen).toEqual([['/admin/ai-import/exams', { text: 'make an exam' }]]);
+    expect(p.importId).toBe(7);
+    expect(JSON.parse(p.proposalText)).toEqual({ items: [{ title_en: 'Draft' }] });
+
+    const strung = await runAiProposal('announcements', 'hi', async () => ({
+      import_id: 'abc', proposal: '[{"title_en":"X"}]',
+    }));
+    expect(JSON.parse(strung.proposalText)).toEqual([{ title_en: 'X' }]);
+
+    // Confirming the proposal commits through the bulk endpoint as-is
+    // (unknown top-level fields like import_id are rejected server-side).
+    const commit = vi.fn(async () => ({ created: 1 }));
+    await runBulkImport('exams', p.proposalText, false, commit);
+    expect(commit).toHaveBeenCalledWith('/admin/bulk-import/exams', {
+      method: 'POST',
+      body: { items: [{ title_en: 'Draft' }] },
+    });
+  });
+
+  it('commit 422 summary surfaces as rejected (zero writes), step-up password rides along', async () => {
+    const body = {
+      kind: 'vouchers', preview: false, created: 1, updated: 0, skipped: 0,
+      errors: [{ index: 0, field: 'code', message: 'Unknown field.' }],
+      ids: [], import_batch_id: null,
+    };
+    const apiFn = vi.fn(async () => {
+      throw new ApiError('validation_failed', 'error.validation', 422,
+        undefined, undefined, body);
+    });
+    const s = await runBulkImport('vouchers', '{"items":[{}]}', false, apiFn, 'pw');
+    expect(s.rejected).toBe(true);
+    expect(s.errors).toEqual([{ index: 0, message: 'code: Unknown field.' }]);
+    expect(apiFn).toHaveBeenCalledWith('/admin/bulk-import/vouchers', {
+      method: 'POST', body: { items: [{}], current_password: 'pw' },
+    });
+    // Envelope errors (index -1) render without an item number.
+    expect(summarizeImportResult({
+      errors: [{ index: -1, field: 'items', message: 'Provide items.' }],
+    }).errors).toEqual([{ index: null, message: 'items: Provide items.' }]);
+  });
+
+  it('ai_not_configured is typed and recognised (JSON path unaffected)', async () => {
+    const err = new ApiError('ai_not_configured', 'adm.import.aiNotConfigured', 503);
+    await expect(runAiProposal('exams', 'x', async () => { throw err; }))
+      .rejects.toBe(err);
+    expect(isAiNotConfigured(err)).toBe(true);
+    expect(isAiNotConfigured(new ApiError('forbidden', 'error.forbidden', 403)))
+      .toBe(false);
+  });
+});
+
+describe('sample copy / download', () => {
+  it('copyText uses the injected writer and reports failure honestly', async () => {
+    const written: string[] = [];
+    await expect(copyText('{"a":1}', async (t) => { written.push(t); }))
+      .resolves.toBe(true);
+    expect(written).toEqual(['{"a":1}']);
+    await expect(copyText('x', async () => { throw new Error('denied'); }))
+      .resolves.toBe(false);
+  });
+
+  it('downloadJson saves a .json blob under the given filename', () => {
+    const clicks: { href: string; download: string }[] = [];
+    const g = globalThis as Record<string, unknown>;
+    const prevDocument = g.document;
+    const prevCreate = URL.createObjectURL;
+    const prevRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:sample');
+    URL.revokeObjectURL = vi.fn();
+    g.document = {
+      createElement: () => ({
+        href: '', download: '',
+        click(this: { href: string; download: string }) {
+          clicks.push({ href: this.href, download: this.download });
+        },
+      }),
+    };
+    try {
+      downloadJson('exams-sample.json', '{"items":[]}');
+    } finally {
+      g.document = prevDocument;
+      URL.createObjectURL = prevCreate;
+      URL.revokeObjectURL = prevRevoke;
+    }
+    expect(clicks).toEqual([{ href: 'blob:sample', download: 'exams-sample.json' }]);
+  });
+});
+
+describe('first paint (SSR, bn/en)', () => {
+  it('AI-supported kind shows JSON + AI tabs, sample, preview, import (bn)', () => {
+    stubBrowser('bn');
+    const html = render(<BulkImportPanel kind="exams" />);
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain('JSON আমদানি');
+    expect(html).toContain('AI আমদানি');
+    expect(html).toContain('নমুনা JSON');
+    expect(html).toContain('প্রিভিউ (ড্রাই-রান)');
+    expect(html).toContain('আমদানি সম্পন্ন করুন');
+    expect(html).toContain('accept=".json,application/json"');
+  });
+
+  it('sensitive kind has no AI tab and shows the caution note (en)', () => {
+    stubBrowser('en');
+    const html = render(<BulkImportPanel kind="users" />);
+    expect(html).not.toContain('role="tablist"');
+    expect(html).not.toContain('Generate AI proposal');
+    expect(html).toContain('Sensitive data');
+    expect(html).toContain('Sample JSON');
+    expect(html).toContain('Preview (dry-run)');
+    stubBrowser('bn');
+  });
+
+  it('sample modal renders formatted JSON region + copy/download actions', () => {
+    stubBrowser('en');
+    const html = render(
+      <SampleJsonModal kind={'plans' as BulkImportKind} open onClose={() => undefined} />);
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('Sample JSON');
+    expect(html).toContain('Copy');
+    expect(html).toContain('Download JSON');
+    stubBrowser('bn');
+  });
+});
