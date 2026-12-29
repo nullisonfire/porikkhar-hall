@@ -44,6 +44,13 @@ const CODE_KEYS: Record<string, MessageKey> = {
   too_many_requests: 'error.rateLimited',
   csrf_mismatch: 'error.server',
   step_up_required: 'error.stepUpRequired',
+  self_approval_forbidden: 'error.selfApprovalForbidden',
+  payment_already_reviewed: 'error.paymentAlreadyReviewed',
+  root_permissions_fixed: 'error.rootPermissionsFixed',
+  self_change_forbidden: 'error.selfChangeForbidden',
+  unknown_preset: 'error.unknownPreset',
+  unknown_permission: 'error.unknownPermission',
+  target_not_admin: 'error.targetNotAdmin',
   subscription_horizon_cap: 'error.subscriptionHorizonCap',
   zero_total_already_claimed: 'error.zeroTotalAlreadyClaimed',
 };

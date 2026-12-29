@@ -487,8 +487,12 @@ class OrderService
             /** @var Order $order */
             $order = Order::query()->lockForUpdate()->findOrFail($lockedPayment->order_id);
 
-            if ((int) $lockedPayment->user_id === (int) $admin->id
-                || (int) $order->user_id === (int) $admin->id) {
+            // Self-review is forbidden for non-root admins. Root may
+            // review their own payment only via the controller step-up
+            // password confirmation + audit flag (single-operator owner).
+            if (! $admin->isRoot()
+                && ((int) $lockedPayment->user_id === (int) $admin->id
+                || (int) $order->user_id === (int) $admin->id)) {
                 throw new ApiException(
                     'self_approval_forbidden',
                     403,
@@ -619,8 +623,12 @@ class OrderService
             /** @var Order $order */
             $order = Order::query()->lockForUpdate()->findOrFail($lockedPayment->order_id);
 
-            if ((int) $lockedPayment->user_id === (int) $admin->id
-                || (int) $order->user_id === (int) $admin->id) {
+            // Self-review is forbidden for non-root admins. Root may
+            // review their own payment only via the controller step-up
+            // password confirmation + audit flag (single-operator owner).
+            if (! $admin->isRoot()
+                && ((int) $lockedPayment->user_id === (int) $admin->id
+                || (int) $order->user_id === (int) $admin->id)) {
                 throw new ApiException(
                     'self_approval_forbidden',
                     403,

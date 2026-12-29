@@ -38,6 +38,7 @@ class AdminCommerceControlController extends Controller
             'plan_id' => ['nullable', 'integer', 'min:1'],
             'level_id' => ['nullable', 'integer', 'min:1'],
             'q' => ['nullable', 'string', 'max:120'],
+            'search' => ['nullable', 'string', 'max:120'],
             'expiring_days' => ['nullable', 'integer', 'min:1', 'max:365'],
         ]);
         $query = Subscription::query()->with(['user:id,name,email', 'plan:id,name_en,name_bn', 'level:id,name_en,name_bn'])
@@ -47,9 +48,9 @@ class AdminCommerceControlController extends Controller
             ->when($request->filled('level_id'), fn ($q) => $q->where('level_id', (int) $request->query('level_id')))
             ->when($request->filled('expiring_days'), fn ($q) => $q->where('status', 'active')
                 ->whereBetween('expires_at', [now(), now()->addDays((int) $request->query('expiring_days'))]))
-            ->when($request->filled('q'), fn ($q) => $q->whereHas('user', fn ($w) => $w
-                ->whereRaw("name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
-                ->orWhereRaw("email LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])));
+            ->when($request->filled('q') || $request->filled('search'), fn ($q) => $q->whereHas('user', fn ($w) => $w
+                ->whereRaw("name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('search') ?: $request->query('q'))])
+                ->orWhereRaw("email LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('search') ?: $request->query('q'))])));
         $query = $this->applyDateRange($query, $request);
         $p = $this->applySort($query, $request, ['created_at', 'expires_at', 'starts_at'])->paginate($this->perPage($request));
 
@@ -258,6 +259,7 @@ class AdminCommerceControlController extends Controller
             'exam_id' => ['nullable', 'integer', 'min:1'],
             'user_id' => ['nullable', 'integer', 'min:1'],
             'q' => ['nullable', 'string', 'max:120'],
+            'search' => ['nullable', 'string', 'max:120'],
             'score_min' => ['nullable', 'numeric'],
             'score_max' => ['nullable', 'numeric'],
         ]);
@@ -280,10 +282,10 @@ class AdminCommerceControlController extends Controller
             ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', (int) $request->query('user_id')))
             ->when($request->filled('score_min'), fn ($q) => $q->where('score', '>=', (float) $request->query('score_min')))
             ->when($request->filled('score_max'), fn ($q) => $q->where('score', '<=', (float) $request->query('score_max')))
-            ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w
-                ->whereHas('user', fn ($u) => $u->whereRaw("name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
-                    ->orWhereRaw("email LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))]))
-                ->orWhereHas('exam', fn ($e) => $e->whereRaw("title_en LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))]))));
+            ->when($request->filled('q') || $request->filled('search'), fn ($q) => $q->where(fn ($w) => $w
+                ->whereHas('user', fn ($u) => $u->whereRaw("name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('search') ?: $request->query('q'))])
+                    ->orWhereRaw("email LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('search') ?: $request->query('q'))]))
+                ->orWhereHas('exam', fn ($e) => $e->whereRaw("title_en LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('search') ?: $request->query('q'))]))));
 
         return $this->applyDateRange($query, $request, 'started_at');
     }

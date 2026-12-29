@@ -179,14 +179,21 @@ class CommerceController extends Controller
         $request->validate([
             'status' => ['nullable', Rule::in(['pending', 'payment_submitted', 'approved', 'rejected', 'cancelled'])],
             'search' => ['nullable', 'string', 'max:128'],
+            // `q` is an alias of `search` (the user inspector sends q=email);
+            // ignoring it previously returned EVERY user's orders.
+            'q' => ['nullable', 'string', 'max:128'],
+            'user_id' => ['nullable', 'integer', 'min:1'],
         ]);
+        $search = $request->filled('search') ? (string) $request->query('search')
+            : ($request->filled('q') ? (string) $request->query('q') : null);
 
         $perPage = max(1, min((int) $request->query('per_page', 20), 50));
 
         $paginator = Order::query()
+            ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', (int) $request->query('user_id')))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
-            ->when($request->filled('search'), function ($q) use ($request) {
-                $term = '%'.addcslashes((string) $request->query('search'), '%_\\').'%';
+            ->when($search !== null, function ($q) use ($search) {
+                $term = '%'.addcslashes($search, '%_\\').'%';
                 $q->where(fn ($w) => $w->where('public_code', 'like', $term)
                     ->orWhereHas('user', fn ($u) => $u->where('email', 'like', $term)->orWhere('name', 'like', $term)));
             })
@@ -207,9 +214,21 @@ class CommerceController extends Controller
     /** POST /admin/payments/{id}/approve (permission:approve_payments) */
     public function approvePayment(Request $request, int $id): JsonResponse
     {
+        $request->validate([
+            'current_password' => ['nullable', 'string', 'max:255'],
+        ]);
         $payment = Payment::query()->find($id);
         if ($payment === null) {
             throw new ApiException('payment_not_found', 404, 'Payment not found.', 'পেমেন্টটি পাওয়া যায়নি।');
+        }
+
+        // Self-review: forbidden for non-root admins (OrderService also
+        // enforces it). Root — typically the single operator testing
+        // their own checkout — MAY approve their own payment, but only
+        // with step-up password confirmation, flagged in the audit log.
+        $selfReview = $this->isSelfReview($request, $payment);
+        if ($selfReview && $request->user()->isRoot()) {
+            \App\Support\ConfirmPassword::assert($request);
         }
 
         // S-14 soft flag: approving a sender-mismatched payment needs
@@ -226,6 +245,7 @@ class CommerceController extends Controller
             'amount' => (float) $result['payment']->amount,
             'sender_mismatch' => (bool) ($payment->sender_mismatch ?? false),
             'sender_flag_reason' => $payment->sender_flag_reason ?? null,
+            'self_approved_by_root' => $selfReview && $request->user()->isRoot(),
         ]);
 
         return response()->json([
@@ -244,13 +264,20 @@ class CommerceController extends Controller
         if ($payment === null) {
             throw new ApiException('payment_not_found', 404, 'Payment not found.', 'পেমেন্টটি পাওয়া যায়নি।');
         }
-        if ((int) $payment->user_id === (int) $request->user()->id) {
+        // Same self-review rule as approve: non-root forbidden; root
+        // may reject their own payment only with step-up confirmation.
+        $selfReview = $this->isSelfReview($request, $payment);
+        if ($selfReview && ! $request->user()->isRoot()) {
             throw new ApiException('self_approval_forbidden', 403,
                 'You cannot review your own payment.', 'নিজের পেমেন্ট নিজে অনুমোদন করা যাবে না।');
         }
         $validated = $request->validate([
             'reason' => ['required', 'string', 'min:3', 'max:1000'],
+            'current_password' => ['nullable', 'string', 'max:255'],
         ]);
+        if ($selfReview) {
+            \App\Support\ConfirmPassword::assert($request);
+        }
 
         $result = $this->orders->rejectPayment($request->user(), $payment, $validated['reason'] ?? null);
 
@@ -258,6 +285,7 @@ class CommerceController extends Controller
             'order_id' => $result['order']->id,
             'public_code' => $result['order']->public_code,
             'reason' => $validated['reason'] ?? null,
+            'self_rejected_by_root' => $selfReview && $request->user()->isRoot(),
         ]);
 
         return response()->json([
@@ -529,6 +557,18 @@ class CommerceController extends Controller
             'user' => $r->user === null ? null : ['id' => (int) $r->user->id, 'name' => $r->user->name, 'email' => $r->user->email],
             'created_at' => $r->created_at?->toIso8601String(),
         ])->all()]);
+    }
+
+    /** True when the actor owns the payment or its order. */
+    private function isSelfReview(Request $request, Payment $payment): bool
+    {
+        $actorId = (int) $request->user()->id;
+        if ((int) $payment->user_id === $actorId) {
+            return true;
+        }
+        $orderUserId = Order::query()->whereKey($payment->order_id)->value('user_id');
+
+        return $orderUserId !== null && (int) $orderUserId === $actorId;
     }
 
     /** @return array<string, mixed> */

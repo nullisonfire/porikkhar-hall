@@ -3,6 +3,7 @@
 namespace Database\Seeders;
 
 use App\Models\Permission;
+use App\Models\User;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Str;
 
@@ -54,5 +55,20 @@ class PermissionSeeder extends Seeder
                 ]
             );
         }
+
+        // Root bypasses grants in hasPermission(), but keep every
+        // root's grant rows complete/visible too (all 31, incl.
+        // manage_results) so permission UIs never show root as
+        // partially granted. Idempotent: syncWithoutDetaching on
+        // re-run adds nothing. (Demoting root to admin resets grants
+        // to the default preset in AdminOpsController::usersUpdate,
+        // so these rows never become a silent full_admin.)
+        $permissionIds = Permission::query()
+            ->whereIn('key', array_keys($this->permissions))
+            ->pluck('id')
+            ->all();
+        User::query()->where('role', 'root')->each(
+            fn (User $root) => $root->permissions()->syncWithoutDetaching($permissionIds)
+        );
     }
 }

@@ -259,6 +259,7 @@ export const enExtra: Record<ExtraKey, string> = {
   'perm.import_questions': 'Import questions',
   'perm.manage_exams': 'Manage exams',
   'perm.view_results': 'View results',
+  'perm.manage_results': 'Manage results',
   'perm.manage_students': 'Manage students',
   'perm.manage_admins': 'Manage admins',
   'perm.manage_permissions': 'Manage permissions',

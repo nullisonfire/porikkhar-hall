@@ -259,6 +259,7 @@ export const bnExtra = {
   'perm.import_questions': 'প্রশ্ন আমদানি',
   'perm.manage_exams': 'পরীক্ষা ব্যবস্থাপনা',
   'perm.view_results': 'ফলাফল দেখা',
+  'perm.manage_results': 'ফলাফল ব্যবস্থাপনা',
   'perm.manage_students': 'শিক্ষার্থী ব্যবস্থাপনা',
   'perm.manage_admins': 'অ্যাডমিন ব্যবস্থাপনা',
   'perm.manage_permissions': 'অনুমতি ব্যবস্থাপনা',

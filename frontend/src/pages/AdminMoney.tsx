@@ -173,7 +173,13 @@ export function PaymentAccountsSection() {
 // --- Orders ---------------------------------------------------------------------------
 export function OrdersSection() {
   const { t, locale } = useApp();
+  const { can } = useConsole();
+  const { approve, stepUpModal } = usePaymentApproval();
   const [detail, setDetail] = useState<Rec | null>(null);
+  const submittedPayment = (row: Rec): Rec | null => {
+    const payments = Array.isArray(row.payments) ? row.payments as Rec[] : [];
+    return payments.find((pay) => pay.status === 'submitted') ?? null;
+  };
   return (
     <div>
       <TableSection endpoint="/admin/orders" searchParam="q" emptyIcon="receipt"
@@ -193,9 +199,19 @@ export function OrdersSection() {
           { key: 'status', labelKey: 'common.status' },
           { key: 'created_at', labelKey: 'common.createdAt', render: (r) => <DateCell value={r.created_at} /> },
         ]}
-        rowActions={(row) => (
-          <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
+        rowActions={(row, reload) => (
+          <>
+            <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
+            {row.status === 'payment_submitted' && can('approve_payments')
+              && submittedPayment(row) && (
+              <Button variant="primary" size="sm" icon="check"
+                onClick={() => void approve(submittedPayment(row) as Rec, reload)}>
+                {t('admin.approve')}
+              </Button>
+            )}
+          </>
         )} />
+      {stepUpModal}
       <DetailModal open={!!detail} titleKey="adm.sec.orders" onClose={() => setDetail(null)}
         rows={detail ? [
           ['admin.orderCode', str(detail.public_code ?? detail.id)],
@@ -286,15 +302,11 @@ function StepUpApproveModal({ row, onClose, onDone }: {
   );
 }
 
-export function PaymentsSection() {
+/** Approve one submitted payment; shared by Payments + Orders sections. */
+function usePaymentApproval() {
   const { t } = useApp();
-  const { can, confirm, toast } = useConsole();
-  const { run } = useAction();
-  const [detail, setDetail] = useState<Rec | null>(null);
-  const [rejecting, setRejecting] = useState<Rec | null>(null);
-  const [refunding, setRefunding] = useState<Rec | null>(null);
+  const { confirm, toast } = useConsole();
   const [stepUp, setStepUp] = useState<{ row: Rec; reload: () => void } | null>(null);
-  const [txCounts, setTxCounts] = useState<Record<string, number>>({});
   const approve = async (row: Rec, reload: () => void) => {
     // Sender-mismatched payments always go through the password prompt;
     // a fresh session may still pass without it, but the admin sees why.
@@ -306,17 +318,49 @@ export function PaymentsSection() {
       reload();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'step_up_required') setStepUp({ row, reload });
-      else toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+      else {
+        toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+        if (e instanceof ApiError && e.code === 'payment_already_reviewed') reload();
+      }
     }
   };
+  const stepUpModal = stepUp ? (
+    <StepUpApproveModal row={stepUp.row} onClose={() => setStepUp(null)}
+      onDone={() => { const { reload } = stepUp; setStepUp(null); reload(); }} />
+  ) : null;
+  return { approve, stepUpModal };
+}
+
+export function PaymentsSection() {
+  const { t, locale } = useApp();
+  const { can } = useConsole();
+  const { run } = useAction();
+  const { approve, stepUpModal } = usePaymentApproval();
+  const [detail, setDetail] = useState<Rec | null>(null);
+  const [rejecting, setRejecting] = useState<Rec | null>(null);
+  const [refunding, setRefunding] = useState<Rec | null>(null);
+  const [txCounts, setTxCounts] = useState<Record<string, number>>({});
+  const [pending, setPending] = useState<number | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadPending = () => {
+    api<unknown>('/admin/payments?status=submitted&per_page=1')
+      .then((d) => setPending(unwrapList(d).total)).catch(() => setPending(null));
+  };
+  useEffect(loadPending, [reloadKey]);
+  const refresh = () => setReloadKey((v) => v + 1);
   const receiptUrl = (row: Rec): string => {
     const att = (row.attachment ?? {}) as Rec;
     return str(row.receipt_url ?? att.url ?? att.download_url);
   };
   return (
     <div>
+      {pending !== null && pending > 0 && (
+        <p className="u-mb-4"><Badge tone="warning" icon="clock">
+          {t('adm.payment.pendingCount', { count: formatNumber(locale, pending) })}
+        </Badge></p>
+      )}
       <TableSection endpoint="/admin/payments" searchParam="q" emptyIcon="wallet"
-        exportType="payments" dateRange
+        exportType="payments" dateRange reloadKey={reloadKey}
         filters={[{ param: 'status', labelKey: 'common.status',
           options: statusOptions(['submitted', 'approved', 'rejected', 'refunded']) }]}
         onData={(items) => {
@@ -347,7 +391,8 @@ export function PaymentsSection() {
           <>
             <Button variant="secondary" size="sm" icon="eye" onClick={() => setDetail(row)}>{t('common.view')}</Button>
             {row.status === 'submitted' && can('approve_payments') && (
-              <Button variant="primary" size="sm" icon="check" onClick={() => void approve(row, reload)}>
+              <Button variant="primary" size="sm" icon="check"
+                onClick={() => void approve(row, () => { reload(); refresh(); })}>
                 {t('admin.approve')}
               </Button>
             )}
@@ -387,10 +432,7 @@ export function PaymentsSection() {
           ['common.status', <StatusBadge value={detail.status} />],
           ['common.createdAt', <DateCell value={detail.created_at} />],
         ] : []} />
-      {stepUp && (
-        <StepUpApproveModal row={stepUp.row} onClose={() => setStepUp(null)}
-          onDone={() => { const { reload } = stepUp; setStepUp(null); reload(); }} />
-      )}
+      {stepUpModal}
       <FormModal open={!!rejecting} titleKey="admin.reject" submitKey="admin.reject"
         fields={[
           { name: 'reason', labelKey: 'admin.rejectReason', kind: 'textarea', required: true },
@@ -400,7 +442,7 @@ export function PaymentsSection() {
         onSubmit={async (payload) => {
           const ok = await run(() => api(`/admin/payments/${str(rejecting?.id)}/reject`,
             { method: 'POST', body: payload }), 'common.doneOk');
-          if (ok) setRejecting(null);
+          if (ok) { setRejecting(null); refresh(); }
           return ok;
         }} />
       <FormModal open={!!refunding} titleKey="adm.payment.refund" submitKey="adm.payment.refund"
@@ -409,7 +451,7 @@ export function PaymentsSection() {
         onSubmit={async (payload) => {
           const ok = await run(() => api(`/admin/payments/${str(refunding?.id)}/refund`,
             { method: 'POST', body: payload }), 'common.doneOk');
-          if (ok) setRefunding(null);
+          if (ok) { setRefunding(null); refresh(); }
           return ok;
         }}>
         <p className="u-text-2">{t('adm.payment.refundHint')}</p>

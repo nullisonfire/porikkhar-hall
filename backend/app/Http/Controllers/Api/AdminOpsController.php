@@ -27,6 +27,25 @@ use Illuminate\Validation\Rule;
  *  vouchers, announcements, reports, support inbox, settings, audit, stats.
  *  Every route is permission-gated in routes/api.php; mutations audit-logged. */
 class AdminOpsController extends Controller {
+    /** Sensitive keys: only root may grant or remove them (S-03). */
+    private const SENSITIVE_PERMISSIONS = ['manage_permissions','manage_admins','manage_settings',
+        'manage_payment_accounts','approve_payments','manage_security','manage_backups','manage_email',
+        'manage_maintenance','manage_subscriptions','manage_content','manage_policies','manage_plans',
+        'manage_vouchers','manage_results'];
+    /** All 31 seeded permission keys (PermissionSeeder is canonical). */
+    private const ALL_PERMISSION_KEYS = ['manage_tracks','manage_levels','manage_subjects','manage_chapters',
+        'manage_questions','import_questions','manage_exams','view_results','manage_results','manage_students',
+        'manage_admins','manage_permissions','manage_plans','view_orders','approve_payments','reject_payments',
+        'manage_vouchers','manage_announcements','manage_support','view_analytics','manage_settings',
+        'manage_policies','view_audit_logs','manage_backups','manage_email','manage_reports',
+        'manage_subscriptions','manage_payment_accounts','manage_maintenance','manage_security','manage_content'];
+    /** Default grant when an admin is created/promoted with no preset or
+     *  permissions chosen, so an admin never lands in the zero-permission
+     *  trap (admin button visible, every section denied). Non-sensitive
+     *  keys only; applied by the system, not chosen by the actor, so a
+     *  manage_admins-only promoter can still promote (explicit preset /
+     *  permissions choices remain bound by the held + sensitive rules). */
+    private const DEFAULT_ADMIN_PRESET = 'support_agent';
     public function __construct(private readonly ChatBroadcaster $chat) {}
     private function ok(string $en,string $bn,array $extra=[],int $status=200): JsonResponse {
         return response()->json(array_merge(['status'=>'ok','message_en'=>$en,'message_bn'=>$bn],$extra),$status);
@@ -85,6 +104,15 @@ class AdminOpsController extends Controller {
                 ->get(['id','plan_id','level_id','status','starts_at','expires_at','source'])->all(),
             'orders'=>DB::table('orders')->where('user_id',$id)->orderByDesc('id')->limit(10)
                 ->get(['id','public_code','plan_id','total_amount','status','created_at'])->all(),
+            // Purchases summary, strictly scoped to this user (the
+            // inspector previously showed every user's purchases via
+            // an unscoped /admin/orders?q= call).
+            'purchases'=>[
+                'orders_count'=>DB::table('orders')->where('user_id',$id)->count(),
+                'payments_count'=>DB::table('payments')->where('user_id',$id)->count(),
+                'approved_total'=>(float)DB::table('payments')->where('user_id',$id)
+                    ->where('status','approved')->sum('amount'),
+            ],
             'attempts_total'=>DB::table('exam_attempts')->where('user_id',$id)->count(),
             'attempts_graded'=>DB::table('exam_attempts')->where('user_id',$id)->where('status','graded')->count(),
             'sessions_active'=>DB::table('sessions')->where('user_id',$id)->count(),
@@ -95,22 +123,46 @@ class AdminOpsController extends Controller {
         $v=$request->validate(['name'=>['required','string','min:2','max:120'],
             'email'=>['required','email:rfc','max:190'],'phone'=>['nullable','string','max:32'],
             'role'=>['sometimes',Rule::in(['student','admin'])],
-            'locale'=>['sometimes',Rule::in(['bn','en'])]]);
-        if (($v['role']??'student')==='admin' && !$request->user()->hasPermission('manage_admins'))
+            'locale'=>['sometimes',Rule::in(['bn','en'])],
+            // Atomic grant-admin: optional preset and/or exact
+            // permissions; neither => default support_agent preset.
+            'preset'=>['sometimes','nullable','string','max:64'],
+            'permissions'=>['sometimes','nullable','array','max:100'],
+            'permissions.*'=>['string','max:64'],
+            'current_password'=>['sometimes','nullable','string','max:255']]);
+        $isAdmin = ($v['role']??'student')==='admin';
+        if ($isAdmin && !$request->user()->hasPermission('manage_admins'))
             throw new ApiException('forbidden',403,'You do not have permission to do this.','এটি করার অনুমতি আপনার নেই।');
+        if (!$isAdmin && (($v['preset']??null)!==null || !empty($v['permissions'])))
+            throw new ApiException('permissions_require_admin',422,'Permissions can only be granted to admins.','শুধু অ্যাডমিনকে অনুমতি দেওয়া যায়।');
+        // Resolve (and actor-check) grants BEFORE creating anything,
+        // so a forbidden grant never leaves a zero-permission admin.
+        $grant = $isAdmin
+            ? $this->resolveGrantPermissions($request->user(),$v['preset']??null,$v['permissions']??null,[],true)
+            : null;
+        if ($isAdmin) ConfirmPassword::assert($request);
         if (User::query()->where('email',strtolower($v['email']))->exists())
             throw new ApiException('registration_unavailable',422,'This account could not be created.','এই অ্যাকাউন্ট তৈরি করা যায়নি।');
-        $u=User::create(['name'=>$v['name'],'email'=>strtolower($v['email']),'phone'=>$v['phone']??null,
-            'role'=>$v['role']??'student','status'=>'active','locale'=>$v['locale']??'bn',
-            'password'=>\Illuminate\Support\Facades\Hash::make(Str::random(48))]);
-        // Invited user sets their own password via the reset flow.
         $token=Str::random(64);
-        DB::table('password_reset_tokens')->insert(['email'=>$u->email,'token'=>hash('sha256',$token),'created_at'=>now()]);
+        $u=DB::transaction(function () use ($request,$v,$grant,$token): User {
+            $u=User::create(['name'=>$v['name'],'email'=>strtolower($v['email']),'phone'=>$v['phone']??null,
+                'role'=>$v['role']??'student','status'=>'active','locale'=>$v['locale']??'bn',
+                'password'=>\Illuminate\Support\Facades\Hash::make(Str::random(48))]);
+            if ($grant !== null) $this->syncGrantPermissions($u,$grant['permissions']);
+            // Invited user sets their own password via the reset flow.
+            DB::table('password_reset_tokens')->insert(['email'=>$u->email,'token'=>hash('sha256',$token),'created_at'=>now()]);
+            AuditLogger::logStrict($request,'user.created',User::class,$u->id,[
+                'role'=>$u->role,
+                'preset'=>$grant['preset']??null,
+                'permissions'=>$grant['permissions']??[],
+                'default_preset_applied'=>$grant['is_default']??false,
+            ]);
+            return $u;
+        });
         $frontend=rtrim((string)(config('services.frontend.url')?:''),'/');
         app(\App\Services\EmailService::class)->queueRaw($u->email,'Your Porikkhar Hall account',
             "An account was created for you. Set your password: ".($frontend!==''?$frontend.'/reset-password#token='.urlencode($token).'&email='.urlencode($u->email):$token)."\n",'invite',null,(int)$u->id);
-        AuditLogger::log($request,'user.created',User::class,$u->id,['role'=>$u->role]);
-        return $this->ok('User created. An invite email was sent.','ব্যবহারকারী তৈরি হয়েছে। আমন্ত্রণ ইমেইল পাঠানো হয়েছে।',['user'=>UserSerializer::make($u)],201);
+        return $this->ok('User created. An invite email was sent.','ব্যবহারকারী তৈরি হয়েছে। আমন্ত্রণ ইমেইল পাঠানো হয়েছে।',['user'=>UserSerializer::make($u->refresh())],201);
     }
     public function usersBulkStatus(Request $request): JsonResponse {
         $v=$request->validate(['user_ids'=>['required','array','min:1','max:200'],'user_ids.*'=>['integer','min:1'],
@@ -160,12 +212,83 @@ class AdminOpsController extends Controller {
     }
     private static function presets(): array {
         return [
-            'support_agent'=>['name_en'=>'Support agent','name_bn'=>'সাপোর্ট এজেন্ট','permissions'=>['manage_support','manage_students']],
+            // Also the default preset for a newly granted admin.
+            'support_agent'=>['name_en'=>'Support agent','name_bn'=>'সাপোর্ট এজেন্ট','permissions'=>['manage_support','manage_students','view_analytics']],
             'content_editor'=>['name_en'=>'Content editor','name_bn'=>'কনটেন্ট সম্পাদক','permissions'=>['manage_questions','manage_subjects','manage_chapters','manage_content','import_questions']],
             'exam_manager'=>['name_en'=>'Exam manager','name_bn'=>'পরীক্ষা ব্যবস্থাপক','permissions'=>['manage_exams','manage_questions','view_results','manage_results','view_analytics']],
             'finance'=>['name_en'=>'Finance','name_bn'=>'অর্থ','permissions'=>['view_orders','approve_payments','reject_payments','manage_subscriptions','manage_vouchers']],
             'ops'=>['name_en'=>'Operations','name_bn'=>'অপারেশনস','permissions'=>['manage_settings','manage_maintenance','manage_backups','manage_email','manage_security','view_analytics']],
+            'read_only'=>['name_en'=>'Read only','name_bn'=>'শুধু দেখা','permissions'=>['view_analytics','view_orders','view_results','view_audit_logs']],
+            // Every seeded key incl. sensitive ones: applying it is
+            // root-only via the setUserPermissions sensitive rule.
+            'full_admin'=>['name_en'=>'Full admin','name_bn'=>'পূর্ণ অ্যাডমিন','permissions'=>self::ALL_PERMISSION_KEYS],
         ];
+    }
+    /**
+     * Resolve the grant set for an atomic grant-admin (usersStore /
+     * usersUpdate). Contract: a non-empty `permissions` array is the
+     * EXACT final set (preset then only records the chosen base);
+     * otherwise the named preset's set; otherwise — when $applyDefault
+     * — the default support_agent preset so the admin is never left
+     * with zero permissions. Returns null when nothing was supplied
+     * and no default applies (existing grants stay untouched).
+     * Explicit choices mirror setUserPermissions actor rules: root
+     * any; non-root only keys they hold, sensitive keys root-only,
+     * in both the add and remove directions. The system-applied
+     * default preset is exempt from the held rule (non-sensitive
+     * keys only; see DEFAULT_ADMIN_PRESET).
+     * @param list<string> $before current grant keys of the target
+     * @return array{preset:?string,permissions:list<string>,is_default:bool}|null
+     */
+    private function resolveGrantPermissions(User $actor, ?string $preset, ?array $permissions, array $before, bool $applyDefault): ?array {
+        $supplied = $preset !== null || ($permissions !== null && $permissions !== []);
+        if (!$supplied && !$applyDefault) return null;
+        $isDefault = !$supplied;
+        if ($isDefault) $preset = self::DEFAULT_ADMIN_PRESET;
+        $presets = self::presets();
+        if ($preset !== null && !isset($presets[$preset]))
+            throw new ApiException('unknown_preset',422,'Unknown preset.','অজানা প্রিসেট।');
+        $requested = ($permissions !== null && $permissions !== [])
+            ? array_values(array_unique($permissions))
+            : $presets[$preset]['permissions'];
+        $this->ensurePermissionRows($requested);
+        if (!$actor->isRoot() && !$isDefault) {
+            $held = $actor->permissions()->pluck('permissions.key')->all();
+            $added = array_diff($requested,$before);
+            $removed = array_diff($before,$requested);
+            if (array_diff($added,$held) !== [] || array_diff($removed,$held) !== []
+                || array_intersect($added,self::SENSITIVE_PERMISSIONS) !== []
+                || array_intersect($removed,self::SENSITIVE_PERMISSIONS) !== [])
+                throw new ApiException('forbidden',403,'You can only grant or remove permissions you hold, and sensitive permissions are root-only.','আপনি শুধু নিজের অনুমতিই দিতে বা সরাতে পারবেন, আর সংবেদনশীল অনুমতি শুধু রুট দিতে পারে।');
+        }
+        return ['preset'=>$preset,'permissions'=>$requested,'is_default'=>$isDefault];
+    }
+    /**
+     * Canonical keys are valid even if PermissionSeeder has not run
+     * yet (fresh install / partial seed): materialize their rows so a
+     * grant — above all the default preset — never fails or lands
+     * empty. Non-canonical keys stay unknown_permission. The seeder
+     * later fills in the proper Bangla names via updateOrCreate.
+     * @param list<string> $keys
+     */
+    private function ensurePermissionRows(array $keys): void {
+        if (array_diff($keys,self::ALL_PERMISSION_KEYS) !== [])
+            throw new ApiException('unknown_permission',422,'One or more permission keys are unknown.','এক বা একাধিক অনুমতির কী অজানা।');
+        $existing = Permission::query()->whereIn('key',$keys)->pluck('key')->all();
+        foreach (array_diff($keys,$existing) as $key) {
+            try {
+                Permission::query()->firstOrCreate(['key'=>$key],
+                    ['name_en'=>Str::headline(str_replace('_',' ',$key)),'name_bn'=>$key]);
+            } catch (\Illuminate\Database\QueryException) {
+                // Concurrent insert won; the row exists now.
+            }
+        }
+    }
+    /** Sync a resolved grant set onto the target (inside caller's transaction). */
+    private function syncGrantPermissions(User $target, array $keys): void {
+        $ids = Permission::query()->whereIn('key',$keys)->pluck('id')->all();
+        $target->permissions()->sync($ids);
+        $target->unsetRelation('permissions');
     }
     public function usersUpdate(Request $request,int $id): JsonResponse {
         $v = $request->validate([
@@ -177,17 +300,28 @@ class AdminOpsController extends Controller {
             'admin_notes'=>['sometimes','nullable','string','max:5000'],
             'ban_reason'=>['sometimes','nullable','string','max:1000'],
             'restricted_until'=>['sometimes','nullable','date'],
+            // Atomic grant-admin: optional preset and/or exact
+            // permissions when the target becomes/is admin. Neither
+            // supplied + zero current grants => default support_agent
+            // preset, never a zero-permission admin.
+            'preset'=>['sometimes','nullable','string','max:64'],
+            'permissions'=>['sometimes','nullable','array','max:100'],
+            'permissions.*'=>['string','max:64'],
             'current_password'=>['sometimes','nullable','string','max:255'],
         ]);
-        unset($v['current_password']);
+        $preset = $v['preset'] ?? null;
+        $permissions = $v['permissions'] ?? null;
+        unset($v['current_password'],$v['preset'],$v['permissions']);
         $actor=$request->user();
-        return DB::transaction(function () use ($request,$v,$id,$actor): JsonResponse {
+        return DB::transaction(function () use ($request,$v,$id,$actor,$preset,$permissions): JsonResponse {
             // Lock root rows + target: final-root check cannot race (S-21).
             User::query()->where('role','root')->lockForUpdate()->get();
             $target=User::query()->lockForUpdate()->find($id) ?? $this->notFound('User not found.','ব্যবহারকারী পাওয়া যায়নি।');
             $roleChange = isset($v['role']) && $v['role']!==$target->role;
             $statusChange = isset($v['status']) && $v['status']!==$target->status;
-            if ((int)$target->id===(int)$actor->id && ($roleChange||$statusChange)) {
+            $finalRole = $v['role'] ?? $target->role;
+            $grantSupplied = $preset !== null || ($permissions !== null && $permissions !== []);
+            if ((int)$target->id===(int)$actor->id && ($roleChange||$statusChange||$grantSupplied)) {
                 throw new ApiException('self_change_forbidden',422,'You cannot change your own role or status.','নিজের ভূমিকা বা অবস্থা বদলানো যাবে না।');
             }
             if (($roleChange||$statusChange) && !$actor->hasPermission('manage_admins')) {
@@ -204,15 +338,50 @@ class AdminOpsController extends Controller {
                 && User::query()->where('role','root')->where('status','active')->count()<=1) {
                 throw new ApiException('final_root_protected',422,'The last active root account cannot be demoted or restricted.','সর্বশেষ সক্রিয় রুট অ্যাকাউন্ট নামানো বা সীমাবদ্ধ করা যাবে না।');
             }
-            if ($roleChange || $statusChange) ConfirmPassword::assert($request);
+            if ($grantSupplied && $finalRole!=='admin') {
+                throw new ApiException('permissions_require_admin',422,'Permissions can only be granted to admins.','শুধু অ্যাডমিনকে অনুমতি দেওয়া যায়।');
+            }
+            // Grant changes need manage_admins even without a role
+            // change (route also allows manage_students profile edits).
+            if ($grantSupplied && !$actor->hasPermission('manage_admins')) {
+                throw new ApiException('forbidden',403,'You do not have permission to do this.','এটি করার অনুমতি আপনার নেই।');
+            }
+            $beforePermissions = $target->permissions()->pluck('permissions.key')->all();
+            $grant = null;
+            if ($finalRole==='admin') {
+                // Default applies when becoming admin, when admin is
+                // explicitly re-asserted, or root is demoted to admin
+                // (root grant rows hold all 31 via the seeder; a demoted
+                // root must not silently keep full_admin) — in each
+                // case only if no explicit choice was supplied and the
+                // target would otherwise have zero grants, except the
+                // root demotion which always resets to the default.
+                $applyDefault = !$grantSupplied && (
+                    ($target->isRoot() && $roleChange)
+                    || ((isset($v['role']) && $v['role']==='admin') && $beforePermissions===[])
+                );
+                $grant = $this->resolveGrantPermissions($actor,$preset,$permissions,$beforePermissions,$applyDefault);
+            }
+            if ($roleChange || $statusChange || $grant !== null) ConfirmPassword::assert($request);
             $before=['name'=>$target->name,'phone'=>$target->phone,'locale'=>$target->locale,
                 'role'=>$target->role,'status'=>$target->status];
             $target->forceFill($v)->save();
             if ($roleChange && $v['role']==='student') {
                 // Demotion strips grants + sessions atomically (S-04).
                 $target->permissions()->sync([]);
+                $target->unsetRelation('permissions');
+            } elseif ($grant !== null) {
+                $this->syncGrantPermissions($target,$grant['permissions']);
+            } elseif ($roleChange && $v['role']==='root') {
+                // Keep root grant rows complete/visible immediately,
+                // mirroring PermissionSeeder.
+                $target->permissions()->syncWithoutDetaching(Permission::query()->pluck('id')->all());
+                $target->unsetRelation('permissions');
             }
-            if ($roleChange || ($statusChange && $v['status']!=='active')) {
+            $grantsChanged = $grant !== null && (
+                array_diff($grant['permissions'],$beforePermissions) !== []
+                || array_diff($beforePermissions,$grant['permissions']) !== []);
+            if ($roleChange || ($statusChange && $v['status']!=='active') || $grantsChanged) {
                 DB::table('sessions')->where('user_id',$target->id)->delete();
                 $target->forceFill(['remember_token'=>Str::random(60)])->save();
             }
@@ -221,6 +390,10 @@ class AdminOpsController extends Controller {
                 'after'=>['name'=>$target->name,'phone'=>$target->phone,'locale'=>$target->locale,
                     'role'=>$target->role,'status'=>$target->status],
                 'ban_reason'=>$v['ban_reason']??null,
+                'preset'=>$grant['preset']??null,
+                'permissions'=>$grant['permissions']??null,
+                'permissions_before'=>$grant!==null?array_values($beforePermissions):null,
+                'default_preset_applied'=>$grant['is_default']??false,
             ]);
             return $this->ok('User updated.','ব্যবহারকারী হালনাগাদ হয়েছে।',['user'=>UserSerializer::make($target->refresh())]);
         });
@@ -247,14 +420,9 @@ class AdminOpsController extends Controller {
         if ($u->role!=='admin')
             throw new ApiException('target_not_admin',422,'Permissions can only be granted to admins. Promote the user first.','শুধু অ্যাডমিনকে অনুমতি দেওয়া যায়। আগে ব্যবহারকারীকে অ্যাডমিন করুন।');
         $requested=array_values(array_unique($v['permissions']));
-        $sensitive=['manage_permissions','manage_admins','manage_settings','manage_payment_accounts',
-            'approve_payments','manage_security','manage_backups','manage_email','manage_maintenance',
-            'manage_subscriptions','manage_content','manage_policies','manage_plans','manage_vouchers',
-            'manage_results'];
+        $sensitive=self::SENSITIVE_PERMISSIONS;
+        $this->ensurePermissionRows($requested);
         $ids=Permission::query()->whereIn('key',$requested)->pluck('id')->all();
-        if (count($ids)!==count($requested)) {
-            throw new ApiException('unknown_permission',422,'One or more permission keys are unknown.','এক বা একাধিক অনুমতির কী অজানা।');
-        }
         $before=$u->permissions()->pluck('permissions.key')->all();
         if (!$actor->isRoot()) {
             $held=$actor->permissions()->pluck('permissions.key')->all();
@@ -460,13 +628,18 @@ class AdminOpsController extends Controller {
 
     // ---- Payments list (approve/reject already in CommerceController) ----
     public function paymentsIndex(Request $request): JsonResponse {
-        $request->validate(['status'=>['nullable',Rule::in(['submitted','approved','rejected'])]]);
+        $request->validate(['status'=>['nullable',Rule::in(['submitted','approved','rejected'])],
+            'q'=>['nullable','string','max:128'],'search'=>['nullable','string','max:128'],
+            'user_id'=>['nullable','integer','min:1']]);
+        $search=$request->filled('search')?(string)$request->query('search')
+            :($request->filled('q')?(string)$request->query('q'):null);
         $p=Payment::query()->with(['user:id,name,email','order:id,public_code,total_amount,status'])
+            ->when($request->filled('user_id'),fn($q)=>$q->where('user_id',(int)$request->query('user_id')))
             ->when($request->filled('status'),fn($q)=>$q->where('status',$request->query('status')))
-            ->when($request->filled('q'),function($q)use($request){
-                $term='%'.addcslashes((string)$request->query('q'),'%_\\').'%';
+            ->when($search!==null,function($q)use($search){
+                $term='%'.addcslashes($search,'%_\\').'%';
                 $q->where(fn($w)=>$w->where('transaction_id','like',$term)
-                    ->orWhereHas('user',fn($u)=>$u->where('email','like',$term)));
+                    ->orWhereHas('user',fn($u)=>$u->where('email','like',$term)->orWhere('name','like',$term)));
             })
             ->when($request->filled('from'),fn($q)=>$q->whereDate('created_at','>=',$request->query('from')))
             ->when($request->filled('to'),fn($q)=>$q->whereDate('created_at','<=',$request->query('to')))
