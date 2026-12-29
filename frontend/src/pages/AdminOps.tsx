@@ -12,7 +12,7 @@ import { formatNumber } from '../i18n/messages';
 import { BarChart, LineChart } from '../components/charts';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, EmptyState, Field, Modal, SearchInput, SegmentedControl, Skeleton, StatusBadge, Switch, TabPanel, Tabs,
+  Badge, Button, Checkbox, EmptyState, Field, Modal, SearchInput, SegmentedControl, Skeleton, StatusBadge, Switch, TabPanel, Tabs,
 } from '../components/ui';
 import {
   BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, Panel, PersonCell, PreWrap,
@@ -1107,46 +1107,146 @@ export function AnalyticsSection() {
 }
 
 // --- Danger zone --------------------------------------------------------------------------------------------------------
+// Backend contract (OpsController::platformReset, root only):
+// POST /admin/platform/reset {confirmation:"RESET", scopes:[...],
+// current_password?} — scoped deletion only; users, catalog, questions,
+// plans, settings, policies and audit logs are never touched. A stale
+// session answers 403 step_up_required; retry with current_password.
+export const RESET_SCOPES = [
+  'attempts', 'orders_payments', 'subscriptions', 'support',
+  'contact_messages', 'notifications', 'security_events',
+  'client_errors', 'cache',
+] as const;
+export type ResetScope = typeof RESET_SCOPES[number];
+
+export function buildResetPayload(
+  typed: string, scopes: readonly string[], password?: string,
+): { confirmation: string; scopes: string[]; current_password?: string } {
+  const allowed = new Set<string>(RESET_SCOPES);
+  return {
+    confirmation: typed,
+    scopes: [...new Set(scopes.filter((x) => allowed.has(x)))],
+    ...(password ? { current_password: password } : {}),
+  };
+}
+
 export function DangerSection() {
-  const { t } = useApp();
+  const { t, locale } = useApp();
   const { isRoot, toast, confirm } = useConsole();
   const [typed, setTyped] = useState('');
-  const [reseed, setReseed] = useState(false);
+  const [scopes, setScopes] = useState<Set<ResetScope>>(new Set(RESET_SCOPES));
   const [busy, setBusy] = useState(false);
+  const [stepUp, setStepUp] = useState(false);
+  const [password, setPassword] = useState('');
+  const [passwordFailed, setPasswordFailed] = useState(false);
+  const [deleted, setDeleted] = useState<Record<string, number> | null>(null);
   if (!isRoot) {
     return <EmptyState icon="lock" titleKey="adm.danger.title" bodyKey="adm.danger.rootOnly" />;
   }
-  const reset = async () => {
-    if (!(await confirm('adm.danger.body'))) return;
+  const toggle = (scope: ResetScope, on: boolean) => {
+    setScopes((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(scope); else next.delete(scope);
+      return next;
+    });
+  };
+  const run = async (withPassword?: string): Promise<boolean> => {
     setBusy(true);
     try {
-      await api('/admin/platform/reset', {
-        method: 'POST', body: { confirm_text: typed, reseed },
+      const res = await api<{ deleted?: Record<string, number> }>('/admin/platform/reset', {
+        method: 'POST',
+        body: buildResetPayload(typed, [...scopes], withPassword),
       });
+      setDeleted(res.deleted ?? {});
       toast(t('common.doneOk'));
       setTyped('');
+      setStepUp(false);
+      return true;
     } catch (e) {
-      if (isUnavailable(e)) toast(t('adm.danger.unavailable'), 'warning');
+      if (e instanceof ApiError && e.code === 'step_up_required') {
+        if (withPassword) setPasswordFailed(true);
+        setStepUp(true);
+      } else if (isUnavailable(e)) toast(t('adm.danger.unavailable'), 'warning');
       else toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
-    } finally { setBusy(false); }
+      return false;
+    } finally { setBusy(false); setPassword(''); }
+  };
+  const reset = async () => {
+    if (typed !== 'RESET' || scopes.size === 0 || busy) return;
+    if (!(await confirm('adm.danger.body'))) return;
+    setDeleted(null);
+    await run();
   };
   return (
     <section className="ds-panel ds-panel-danger prose">
       <div className="alert error" role="alert">
         <Icon name="alert" size={20} />
-        <div><strong>{t('adm.danger.title')}</strong><p className="u-mt-2">{t('adm.danger.body')}</p></div>
+        <div>
+          <strong>{t('adm.danger.title')}</strong>
+          <p className="u-mt-2">{t('adm.danger.body')}</p>
+          <p className="u-mt-2">{t('adm.danger.preserved')}</p>
+        </div>
       </div>
+      <fieldset className="u-mt-4">
+        <legend>
+          {t('adm.danger.scopes')} · {t('adm.danger.selected', { count: formatNumber(locale, scopes.size) })}
+        </legend>
+        <Checkbox checked={scopes.size === RESET_SCOPES.length}
+          onChange={(e) => setScopes(e.target.checked ? new Set(RESET_SCOPES) : new Set())}>
+          {t('adm.selectAll')}
+        </Checkbox>
+        {RESET_SCOPES.map((scope) => (
+          <Checkbox key={scope} checked={scopes.has(scope)}
+            onChange={(e) => toggle(scope, e.target.checked)}>
+            {t(`adm.danger.scope.${scope}` as MessageKey)}
+          </Checkbox>
+        ))}
+      </fieldset>
       <Field labelKey="adm.danger.typeConfirm">
         <input value={typed} autoComplete="off" onChange={(e) => setTyped(e.target.value)} />
       </Field>
-      <div className="u-row u-mt-3 u-mb-4">
-        <Switch checked={reseed} onChange={setReseed} label={t('adm.danger.reseed')} />
-        <span>{t('adm.danger.reseed')}</span>
-      </div>
-      <Button variant="danger" icon="trash" loading={busy} disabled={typed !== 'RESET'}
+      <Button variant="danger" icon="trash" loading={busy}
+        disabled={typed !== 'RESET' || scopes.size === 0}
         onClick={() => void reset()}>
         {t('adm.danger.reset')}
       </Button>
+      {deleted && (
+        <div className="u-mt-4" role="status">
+          <strong>{t('adm.danger.resultTitle')}</strong>
+          <ul>
+            {RESET_SCOPES.filter((scope) => scope in deleted).map((scope) => (
+              <li key={scope}>
+                {t(`adm.danger.scope.${scope}` as MessageKey)}: {formatNumber(locale, deleted[scope] ?? 0)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {stepUp && (
+        <Modal open onClose={() => { setStepUp(false); setPasswordFailed(false); }}
+          titleKey="adm.stepUp.title">
+          <p className="u-text-2">{t('adm.stepUp.body')}</p>
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            if (password && !busy) { setPasswordFailed(false); void run(password); }
+          }}>
+            <Field labelKey="auth.password"
+              error={passwordFailed ? t('adm.stepUp.failed') : undefined}>
+              <input type="password" required autoComplete="current-password"
+                value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <div className="u-row u-mt-4">
+              <Button variant="danger" type="submit" loading={busy} icon="trash">
+                {t('adm.danger.reset')}
+              </Button>
+              <Button variant="secondary"
+                onClick={() => { setStepUp(false); setPasswordFailed(false); }}>
+                {t('common.cancel')}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </section>
   );
 }
