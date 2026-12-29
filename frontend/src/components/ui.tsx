@@ -6,6 +6,7 @@ import type {
   ButtonHTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode,
   SelectHTMLAttributes, TextareaHTMLAttributes,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import { api, ApiError } from '../lib/api';
 import { statusKey, str } from '../lib/adapters';
@@ -228,13 +229,20 @@ function useOverlay(open: boolean, onClose: () => void) {
   return ref;
 }
 
+// Overlays portal to <body>: ancestors with backdrop-filter/transform
+// (sticky public header, topbar) otherwise become the containing block
+// for position:fixed and trap drawers/dialogs inside the header row.
+function overlayPortal(node: ReactNode) {
+  return typeof document === 'undefined' || !document.body ? node : createPortal(node, document.body);
+}
+
 export function Modal({ open, onClose, titleKey, children, wide }: {
   open: boolean; onClose: () => void; titleKey: MessageKey; children: ReactNode; wide?: boolean;
 }) {
   const { t } = useApp();
   const ref = useOverlay(open, onClose);
   if (!open) return null;
-  return (
+  return overlayPortal(
     <div className="dialog-backdrop modal-backdrop sheet-backdrop" role="presentation" onClick={onClose}>
       <div ref={ref} className={`dialog card modal modal-sheet${wide ? ' wide' : ''}`} role="dialog"
         aria-modal="true" aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
@@ -257,7 +265,7 @@ export function BottomSheet({ open, onClose, titleKey, children }: {
   const { t } = useApp();
   const ref = useOverlay(open, onClose);
   if (!open) return null;
-  return (
+  return overlayPortal(
     <div className="dialog-backdrop sheet-backdrop" role="presentation" onClick={onClose}>
       <div ref={ref} className="sheet card modal-sheet" role="dialog" aria-modal="true"
         aria-label={t(titleKey)} onClick={(e) => e.stopPropagation()}>
@@ -280,7 +288,7 @@ export function SlideDrawer({ open, onClose, labelKey, children, className }: {
   const { t } = useApp();
   const ref = useOverlay(open, onClose);
   if (!open) return null;
-  return (
+  return overlayPortal(
     <div className="drawer-backdrop" role="presentation" onClick={onClose}>
       <div ref={ref} className={`drawer${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true"
         aria-label={t(labelKey)} onClick={(e) => e.stopPropagation()}>

@@ -144,8 +144,9 @@ export function PublicHeader({ unread }: { unread: number }) {
           <Icon name="menu" size={24} />
         </button>
       </div>
-      <SlideDrawer open={menu} onClose={() => setMenu(false)} labelKey="nav.menu">
-        <Brand />
+      <SlideDrawer open={menu} onClose={() => setMenu(false)} labelKey="nav.menu"
+        className="public-drawer">
+        <div className="drawer-head"><Brand /></div>
         <nav className="drawer-nav" aria-label={t('nav.menu')}>
           {drawerLinks.map((l) => (
             <a key={l.href} href={l.href} aria-current={pathname === l.href ? 'page' : undefined}
@@ -162,7 +163,7 @@ export function PublicHeader({ unread }: { unread: number }) {
             </>
           )}
         </nav>
-        <div className="u-row u-mt-4"><LangThemeToggles /></div>
+        <div className="drawer-foot"><LangThemeToggles /></div>
       </SlideDrawer>
     </header>
   );
