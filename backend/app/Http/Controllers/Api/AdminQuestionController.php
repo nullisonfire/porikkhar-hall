@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Question;
 use App\Models\QuestionOption;
 use App\Support\AuditLogger;
+use App\Support\ConfirmPassword;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -120,26 +122,130 @@ class AdminQuestionController extends Controller
         return response()->json(['data' => $this->serialize($question->refresh()->load('options'))]);
     }
 
+    /**
+     * DELETE /admin/questions/{id}
+     *
+     * Default: an attempted question is archived (restore later via
+     * PUT {status: published|active}); an unattempted one hard-deletes
+     * (options/favourites/reports cascade). Force (`force=true` in body
+     * or query, with current_password): root only, step-up confirmed —
+     * but an attempted question blocks even force, because
+     * attempt_questions rows are students' results history
+     * (restrictOnDelete FK) and deleting the question would destroy
+     * score/leaderboard integrity.
+     */
     public function destroy(Request $request, int $id): JsonResponse
     {
         $question = Question::query()->findOrFail($id);
-        if (DB::table('attempt_questions')->where('question_id', $id)->exists()) {
-            $question->forceFill(['status' => 'archived'])->save();
-            AuditLogger::log($request, 'questions.archived', Question::class, $id, []);
+        $usage = $this->usage($id);
 
-            return response()->json(['status' => 'ok', 'archived' => true, 'deleted' => false,
-                'message_en' => 'Question was attempted, so it was archived instead of deleted.',
-                'message_bn' => 'প্রশ্নটি ব্যবহৃত হওয়ায় মুছে না ফেলে আর্কাইভ করা হয়েছে।']);
+        if ($request->boolean('force')) {
+            return $this->forceDestroy($request, $question, $usage);
         }
 
-        DB::transaction(function () use ($question) {
-            QuestionOption::query()->where('question_id', $question->getKey())->delete();
-            $question->delete();
+        if ($usage['attempts'] > 0) {
+            $question->forceFill(['status' => 'archived'])->save();
+            AuditLogger::log($request, 'questions.archived', Question::class, $id,
+                ['usage' => $usage, 'counts' => $usage]);
+
+            return response()->json([
+                'status' => 'ok', 'archived' => true, 'deleted' => false, 'forced' => false,
+                'usage' => $usage, 'counts' => $usage,
+                'data' => array_merge($this->serialize($question->refresh()->load('options')),
+                    ['usage' => $usage, 'counts' => $usage]),
+                'message_en' => 'Question was attempted, so it was archived instead of deleted.',
+                'message_bn' => 'প্রশ্নটি ব্যবহৃত হওয়ায় মুছে না ফেলে আর্কাইভ করা হয়েছে।',
+            ]);
+        }
+
+        $snapshot = $question->attributesToArray();
+        DB::transaction(fn () => $this->hardDelete($question));
+        AuditLogger::log($request, 'questions.deleted', Question::class, $id,
+            ['usage' => $usage, 'counts' => $usage]);
+
+        return response()->json([
+            'status' => 'ok', 'archived' => false, 'deleted' => true, 'forced' => false,
+            'usage' => $usage, 'counts' => $usage,
+            'data' => array_merge($snapshot, ['usage' => $usage, 'counts' => $usage]),
+            'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।',
+        ]);
+    }
+
+    /** @param array{attempts: int, favourites: int, reports: int} $usage */
+    private function forceDestroy(Request $request, Question $question, array $usage): JsonResponse
+    {
+        $id = (int) $question->getKey();
+
+        if (! ($request->user()?->isRoot() ?? false)) {
+            throw new ApiException(
+                'force_delete_forbidden', 403,
+                'Only the root account can force-delete.',
+                'শুধুমাত্র রুট অ্যাকাউন্ট জোরপূর্বক মুছতে পারে।',
+                ['usage' => $usage, 'counts' => $usage],
+            );
+        }
+        ConfirmPassword::assert($request);
+
+        if ($usage['attempts'] > 0) {
+            throw $this->forceBlocked($usage);
+        }
+
+        $snapshot = $question->attributesToArray();
+        DB::transaction(function () use ($request, $question, $id, $usage): void {
+            // Re-check inside the transaction: an attempt may have landed
+            // between the usage count above and now.
+            if (DB::table('attempt_questions')->where('question_id', $id)->exists()) {
+                throw $this->forceBlocked($this->usage($id));
+            }
+            $this->hardDelete($question);
+            AuditLogger::logStrict($request, 'questions.force_deleted', Question::class, $id,
+                ['usage' => $usage, 'counts' => $usage]);
         });
 
-        AuditLogger::log($request, 'questions.deleted', Question::class, $id);
+        return response()->json([
+            'status' => 'ok', 'archived' => false, 'deleted' => true, 'forced' => true,
+            'usage' => $usage, 'counts' => $usage,
+            'data' => array_merge($snapshot, ['usage' => $usage, 'counts' => $usage]),
+            'message_en' => 'Question force-deleted.',
+            'message_bn' => 'প্রশ্নটি জোরপূর্বক মুছে ফেলা হয়েছে।',
+        ]);
+    }
 
-        return response()->json(['status' => 'ok', 'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।']);
+    /** @param array{attempts: int, favourites: int, reports: int} $usage */
+    private function forceBlocked(array $usage): ApiException
+    {
+        return new ApiException(
+            'force_delete_blocked_attempted', 409,
+            'Cannot force-delete: students have already attempted this question. Archive it instead.',
+            'জোরপূর্বক মোছা যাবে না: শিক্ষার্থীরা ইতিমধ্যে এই প্রশ্নে পরীক্ষা দিয়েছে। পরিবর্তে আর্কাইভ করুন।',
+            ['usage' => $usage, 'counts' => $usage],
+        );
+    }
+
+    /** @return array{attempts: int, favourites: int, reports: int} */
+    private function usage(int $id): array
+    {
+        return [
+            'attempts' => DB::table('attempt_questions')->where('question_id', $id)->count(),
+            'favourites' => DB::table('favourites')->where('question_id', $id)->count(),
+            'reports' => DB::table('question_reports')->where('question_id', $id)->count(),
+        ];
+    }
+
+    /**
+     * Hard delete with its cascade children (options/favourites/reports
+     * are cascadeOnDelete FKs; deleting explicitly keeps this correct
+     * even where FK enforcement is off). Caller guarantees no
+     * attempt_questions rows (restrictOnDelete) and wraps in a
+     * transaction.
+     */
+    private function hardDelete(Question $question): void
+    {
+        $id = $question->getKey();
+        QuestionOption::query()->where('question_id', $id)->delete();
+        DB::table('favourites')->where('question_id', $id)->delete();
+        DB::table('question_reports')->where('question_id', $id)->delete();
+        $question->delete();
     }
 
     /**

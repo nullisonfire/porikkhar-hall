@@ -86,16 +86,23 @@ class AdminExamController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $exam = $this->find($id);
-        if ($exam->attempts()->exists()) {
+        $usage = ['attempts' => $exam->attempts()->count()];
+        if ($usage['attempts'] > 0) {
             $exam->forceFill(['status' => 'archived'])->save();
-            AuditLogger::log($request, 'exam.archived', Exam::class, $exam->id, []);
+            AuditLogger::log($request, 'exam.archived', Exam::class, $exam->id,
+                ['usage' => $usage, 'counts' => $usage]);
 
-            return response()->json(['status' => 'ok', 'archived' => true, 'message_en' => 'Exam archived.', 'message_bn' => 'পরীক্ষা আর্কাইভ করা হয়েছে।']);
+            return response()->json(['status' => 'ok', 'archived' => true, 'deleted' => false,
+                'usage' => $usage, 'counts' => $usage,
+                'message_en' => 'Exam archived.', 'message_bn' => 'পরীক্ষা আর্কাইভ করা হয়েছে।']);
         }
         $exam->delete();
-        AuditLogger::log($request, 'exam.deleted', Exam::class, $id, []);
+        AuditLogger::log($request, 'exam.deleted', Exam::class, $id,
+            ['usage' => $usage, 'counts' => $usage]);
 
-        return response()->json(['status' => 'ok', 'deleted' => true, 'message_en' => 'Exam deleted.', 'message_bn' => 'পরীক্ষা মুছে ফেলা হয়েছে।']);
+        return response()->json(['status' => 'ok', 'archived' => false, 'deleted' => true,
+            'usage' => $usage, 'counts' => $usage,
+            'message_en' => 'Exam deleted.', 'message_bn' => 'পরীক্ষা মুছে ফেলা হয়েছে।']);
     }
 
     /**

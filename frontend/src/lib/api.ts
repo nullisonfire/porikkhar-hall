@@ -44,6 +44,8 @@ const CODE_KEYS: Record<string, MessageKey> = {
   too_many_requests: 'error.rateLimited',
   csrf_mismatch: 'error.server',
   step_up_required: 'error.stepUpRequired',
+  force_delete_blocked_attempted: 'adm.delete.forceBlockedAttempted',
+  force_delete_forbidden: 'adm.delete.forceForbidden',
   self_approval_forbidden: 'error.selfApprovalForbidden',
   payment_already_reviewed: 'error.paymentAlreadyReviewed',
   root_permissions_fixed: 'error.rootPermissionsFixed',

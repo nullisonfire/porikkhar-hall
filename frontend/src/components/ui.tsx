@@ -454,10 +454,11 @@ export function ToastStack({ items }: { items: ToastItem[] }) {
   );
 }
 
-export function ConfirmDialog({ open, messageKey, onConfirm, onCancel, titleKey, confirmKey, danger = true }: {
+export function ConfirmDialog({ open, messageKey, onConfirm, onCancel, titleKey, confirmKey, danger = true, params }: {
   open: boolean; messageKey: MessageKey;
   onConfirm: () => void; onCancel: () => void;
   titleKey?: MessageKey; confirmKey?: MessageKey; danger?: boolean;
+  params?: Record<string, string | number>;
 }) {
   const { t } = useApp();
   const ref = useOverlay(open, onCancel);
@@ -470,7 +471,7 @@ export function ConfirmDialog({ open, messageKey, onConfirm, onCancel, titleKey,
           <Icon name={danger ? 'alert' : 'info'} size={26} />
         </span>
         {titleKey && <h2>{t(titleKey)}</h2>}
-        <p>{t(messageKey)}</p>
+        <p>{t(messageKey, params)}</p>
         <div className="exam-actions modal-actions">
           <Button variant={danger ? 'danger' : 'primary'} onClick={onConfirm} autoFocus>
             {t(confirmKey ?? 'common.confirm')}

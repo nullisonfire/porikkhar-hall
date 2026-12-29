@@ -15,7 +15,8 @@ import {
 } from '../components/ui';
 import {
   BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, ScrollRegion,
-  Subline, TableSection, Unavailable, isUnavailable, statusOptions, useAction, useConsole, useCrud, useOptions,
+  Subline, TableSection, Unavailable, isUnavailable, statusOptions, useAction, useConsole, useCrud,
+  useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -578,6 +579,7 @@ export function VouchersSection() {
   const { t, locale } = useApp();
   const { variant, toast, isRoot } = useConsole();
   const crud = useCrud('vouchers');
+  const { deleteMany } = useDeleteWithToast();
   const plans = useOptions('plans');
   const levels = useOptions('levels');
   const [creating, setCreating] = useState(false);
@@ -737,9 +739,8 @@ export function VouchersSection() {
           { labelKey: 'adm.bulkDeactivate', icon: 'ban', run: async (rows) => {
             for (const r of rows) await api(`/admin/vouchers/${str(r.id)}`, { method: 'PUT', body: { is_active: false } });
           } },
-          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
-            for (const r of rows) await api(`/admin/vouchers/${str(r.id)}`, { method: 'DELETE' });
-          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true,
+            run: (rows) => deleteMany(rows.map((r) => `/admin/vouchers/${str(r.id)}`)) },
         ]}
         rowActions={(row, reload) => (
           <>

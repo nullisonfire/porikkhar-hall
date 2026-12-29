@@ -5,6 +5,7 @@ import { useApp } from '../context/AppContext';
 import { api, ApiError } from '../lib/api';
 import { localized, str, unwrapRecord, num } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
+import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from '../components/icons';
 import {
@@ -12,8 +13,9 @@ import {
 } from '../components/ui';
 import {
   BoolBadge, CascadePicker, DateCell, DetailModal, FormModal, NumCell, Picker, ScrollRegion,
-  Subline, TableSection, Unavailable, clearOptionCache, emptyCascade, isUnavailable, statusOptions, useAction,
-  useConsole, useCrud, useOptions,
+  Subline, TableSection, Unavailable, canForceDelete, clearOptionCache, deleteErrorMessage,
+  emptyCascade, formatUsage, hasUsage, hasUsageData, isArchivedRow, isUnavailable, statusOptions,
+  unarchivePayload, usageEntries, useAction, useConsole, useCrud, useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
 
@@ -26,10 +28,90 @@ const TAX_PARENT: Record<TaxKind, { field: string; resource: TaxKind } | null> =
   chapters: { field: 'subject_id', resource: 'subjects' },
 };
 
+const rowActive = (r: Rec): boolean =>
+  r.is_active !== false && r.is_active !== 0 && r.is_active !== '0';
+
+/** Root-only permanent delete: usage counts + warning + password step-up.
+ *  Sends DELETE {force:true, current_password}; step_up_required keeps the
+ *  modal open prompting for the password again, blocked/forbidden errors
+ *  show localized inline (never raw server text). */
+function ForceDeleteModal({ path, label, row, usageKnown = true, onClose, onDone }: {
+  path: string; label: string; row: Rec;
+  /** False when the list row carries no usage data (question index may
+   *  omit it): say so instead of claiming "no usage". */
+  usageKnown?: boolean;
+  onClose: () => void; onDone: () => void;
+}) {
+  const { t, locale } = useApp();
+  const { deleteOne } = useDeleteWithToast();
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [passwordFailed, setPasswordFailed] = useState(false);
+  const entries = usageEntries(row);
+  const submit = async () => {
+    if (!password || busy) return;
+    setBusy(true); setError(''); setPasswordFailed(false);
+    try {
+      const outcome = await deleteOne(path, {
+        body: { force: true, current_password: password },
+        successKey: 'adm.delete.forceDone', throwOnError: true,
+      });
+      onDone();
+      if (outcome && !outcome.archived) onClose();
+      else if (outcome) setError(outcome.message);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'step_up_required') setPasswordFailed(true);
+      else setError(deleteErrorMessage(e, t));
+    } finally { setBusy(false); setPassword(''); }
+  };
+  return (
+    <Modal open onClose={onClose} titleKey="adm.delete.force">
+      <div className="alert warn" role="alert">
+        <Icon name="alert" size={18} />
+        <span>
+          <strong>{label || str(row.id)}</strong>
+          {' '}{t('adm.delete.forceWarning')}
+        </span>
+      </div>
+      {entries.length > 0 ? (
+        <div className="ds-list u-mt-3">
+          {entries.map((e) => (
+            <div key={e.key} className="ds-list-row">
+              <span className="u-meta">{t(e.labelKey)}</span>
+              <span className="num">{formatNumber(locale, e.count)}</span>
+            </div>
+          ))}
+        </div>
+      ) : <p className="u-text-2 u-mt-3">{t(usageKnown ? 'adm.tax.noUsage' : 'adm.delete.usageUnknown')}</p>}
+      {error && (
+        <div className="alert error u-mt-3" role="alert">
+          <Icon name="alert" size={18} />{error}
+        </div>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <Field labelKey="auth.password"
+          error={passwordFailed ? t('adm.stepUp.failed') : undefined}>
+          <input type="password" required autoComplete="current-password"
+            value={password} onChange={(e) => setPassword(e.target.value)} />
+        </Field>
+        <p className="u-text-2 u-small">{t('adm.delete.forcePasswordHint')}</p>
+        <div className="u-row u-mt-4">
+          <Button variant="danger" type="submit" loading={busy} icon="trash"
+            disabled={!password}>{t('adm.delete.force')}</Button>
+          <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function TaxonomyKind({ kind }: { kind: TaxKind }) {
   const { t, locale } = useApp();
-  const { variant, can } = useConsole();
+  const { variant, can, isRoot } = useConsole();
   const { run: runAction } = useAction();
+  const { deleteMany } = useDeleteWithToast();
+  const [forceFor, setForceFor] = useState<{ row: Rec; reload: () => void } | null>(null);
   const [rows, setRows] = useState<Rec[]>([]);
   const [total, setTotal] = useState(0);
   const crud = useCrud(kind);
@@ -84,6 +166,19 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
     }), 'adm.tax.reordered');
     if (ok) { clearOptionCache(); reload(); }
   };
+  const reactivate = async (row: Rec, reload: () => void) => {
+    const ok = await runAction(() => api(`/admin/${kind}/${str(row.id)}`, {
+      method: 'PUT', body: { is_active: true },
+    }), 'adm.delete.reactivated');
+    if (ok) { clearOptionCache(); reload(); }
+  };
+  // In-use rows are deactivated by the server, not deleted — say so (with
+  // the counts) before the admin confirms, not just in the toast after.
+  const removeTax = (row: Rec, reload: () => void) => crud.remove(row, reload,
+    hasUsage(row) ? {
+      confirmKey: 'adm.tax.deleteInUseConfirm',
+      confirmParams: { usage: formatUsage(row, locale, t) },
+    } : undefined);
   return (
     <div>
       <div className="ds-toolbar">
@@ -104,25 +199,34 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
         extraParams={parent && parentFilter ? { [parent.field]: parentFilter } : undefined}
         columns={[
           { key: 'name', labelKey: 'common.name', sort: 'sort_order',
-            render: (r) => <strong>{localized(r, 'name', locale) || str(r.id)}</strong> },
+            render: (r) => (
+              <span>
+                <strong>{localized(r, 'name', locale) || str(r.id)}</strong>
+                {hasUsageData(r) && (
+                  <Subline>{hasUsage(r)
+                    ? t('adm.tax.usage', { usage: formatUsage(r, locale, t) })
+                    : t('adm.tax.noUsage')}</Subline>
+                )}
+              </span>) },
           ...(parent ? [{ key: parent.field, labelKey: 'adm.parent' as MessageKey,
             render: (r: Rec) => parentName(r[parent.field]) }] : []),
           { key: 'slug', labelKey: 'common.slug', render: (r) => <span className="mono">{str(r.slug)}</span> },
           ...(kind === 'levels' ? [{ key: 'is_free', labelKey: 'adm.tax.isFree' as MessageKey,
             render: (r: Rec) => <BoolBadge value={r.is_free} /> }] : []),
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
-          { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={r.is_active !== false && r.is_active !== 0} /> },
+          { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={rowActive(r)} /> },
         ]}
         bulk={[
           { labelKey: 'adm.bulkActivate', icon: 'checkCircle', run: async (rows) => {
             for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'PUT', body: { is_active: true } });
+            clearOptionCache();
           } },
           { labelKey: 'adm.bulkDeactivate', icon: 'ban', run: async (rows) => {
             for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'PUT', body: { is_active: false } });
+            clearOptionCache();
           } },
-          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
-            for (const r of rows) await api(`/admin/${kind}/${str(r.id)}`, { method: 'DELETE' });
-          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true,
+            run: (rows) => deleteMany(rows.map((r) => `/admin/${kind}/${str(r.id)}`)) },
         ]}
         rowActions={(row, reload) => (
           <>
@@ -137,8 +241,16 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
               </>
             )}
             <Button variant="secondary" size="sm" icon="pencil" onClick={() => { setParentValue(parent ? str(row[parent.field]) : ''); setEditing(row); }}>{t('common.edit')}</Button>
+            {can(`manage_${kind}`) && !rowActive(row) && (
+              <Button variant="secondary" size="sm" icon="checkCircle"
+                onClick={() => void reactivate(row, reload)}>{t('adm.reactivate')}</Button>
+            )}
             {can(`manage_${kind}`) && (
-              <Button variant="danger" size="sm" icon="trash" onClick={() => void crud.remove(row, reload)}>{t('common.delete')}</Button>
+              <Button variant="danger" size="sm" icon="trash" onClick={() => void removeTax(row, reload)}>{t('common.delete')}</Button>
+            )}
+            {canForceDelete(isRoot) && (
+              <Button variant="danger" size="sm" icon="trash"
+                onClick={() => setForceFor({ row, reload })}>{t('adm.delete.force')}</Button>
             )}
           </>
         )}
@@ -151,6 +263,12 @@ function TaxonomyKind({ kind }: { kind: TaxKind }) {
         onClose={() => setEditing(null)} onSubmit={save}>
         {parentPicker()}
       </FormModal>
+      {canForceDelete(isRoot) && forceFor && (
+        <ForceDeleteModal path={`/admin/${kind}/${str(forceFor.row.id)}`}
+          label={localized(forceFor.row, 'name', locale) || str(forceFor.row.id)}
+          row={forceFor.row}
+          onClose={() => setForceFor(null)} onDone={forceFor.reload} />
+      )}
     </div>
   );
 }
@@ -360,8 +478,11 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
 
 function QuestionBank() {
   const { t, locale } = useApp();
-  const { variant, can } = useConsole();
+  const { variant, can, isRoot } = useConsole();
   const crud = useCrud('questions');
+  const { run: runAction } = useAction();
+  const { deleteMany } = useDeleteWithToast();
+  const [forceFor, setForceFor] = useState<{ row: Rec; reload: () => void } | null>(null);
   const subjects = useOptions('subjects');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
@@ -373,6 +494,21 @@ function QuestionBank() {
   const bulkStatus = (status: string) => async (rows: Rec[]) => {
     await api('/admin/questions/bulk-status', { method: 'POST', body: { ids: rows.map((r) => num(r.id)), status } });
   };
+  // Archived (attempted, kept for history) -> republish. Partial PUT:
+  // update validation is all-`sometimes`, so {status} alone is valid.
+  const unarchive = async (row: Rec, reload: () => void) => {
+    const ok = await runAction(() => api(`/admin/questions/${str(row.id)}`, {
+      method: 'PUT', body: unarchivePayload(),
+    }), 'adm.q.unarchived');
+    if (ok) reload();
+  };
+  // In-use questions are archived by the server, not deleted — warn with
+  // the counts first when the row carries usage data.
+  const removeQuestion = (row: Rec, reload: () => void) => crud.remove(row, reload,
+    hasUsage(row) ? {
+      confirmKey: 'adm.q.deleteInUseConfirm',
+      confirmParams: { usage: formatUsage(row, locale, t) },
+    } : undefined);
   return (
     <div>
       <TableSection
@@ -392,7 +528,12 @@ function QuestionBank() {
         columns={[
           { key: 'body', labelKey: 'admin.question', render: (r) => (
             <span><MathText text={localized(r, 'body', locale).slice(0, 140)} />
-              <Subline>{subjectName(r.subject_id)}</Subline></span>) },
+              <Subline>{subjectName(r.subject_id)}</Subline>
+              {hasUsageData(r) && (
+                <Subline>{hasUsage(r)
+                  ? t('adm.tax.usage', { usage: formatUsage(r, locale, t) })
+                  : t('adm.tax.noUsage')}</Subline>
+              )}</span>) },
           { key: 'difficulty', labelKey: 'adm.q.difficulty', render: (r) => <StatusBadge value={r.difficulty} /> },
           { key: 'access_scope', labelKey: 'admin.accessScope', render: (r) => <StatusBadge value={r.access_scope} /> },
           { key: 'status', labelKey: 'common.status' },
@@ -402,17 +543,30 @@ function QuestionBank() {
         bulk={[
           { labelKey: 'adm.bulkActivate', icon: 'checkCircle', run: bulkStatus('active') },
           { labelKey: 'adm.archive', icon: 'archive', run: bulkStatus('archived') },
-          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
-            for (const r of rows) await api(`/admin/questions/${str(r.id)}`, { method: 'DELETE' });
-          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true,
+            run: (rows) => deleteMany(rows.map((r) => `/admin/questions/${str(r.id)}`)) },
         ]}
         rowActions={(row, reload) => (
           <>
             <Button variant="secondary" size="sm" icon="pencil" onClick={() => setEditing(row)}>{t('common.edit')}</Button>
-            <Button variant="danger" size="sm" icon="trash" onClick={() => void crud.remove(row, reload)}>{t('common.delete')}</Button>
+            {isArchivedRow(row) && (
+              <Button variant="secondary" size="sm" icon="checkCircle"
+                onClick={() => void unarchive(row, reload)}>{t('adm.q.unarchive')}</Button>
+            )}
+            <Button variant="danger" size="sm" icon="trash" onClick={() => void removeQuestion(row, reload)}>{t('common.delete')}</Button>
+            {canForceDelete(isRoot) && (
+              <Button variant="danger" size="sm" icon="trash"
+                onClick={() => setForceFor({ row, reload })}>{t('adm.delete.force')}</Button>
+            )}
           </>
         )}
       />
+      {canForceDelete(isRoot) && forceFor && (
+        <ForceDeleteModal path={`/admin/questions/${str(forceFor.row.id)}`}
+          label={localized(forceFor.row, 'body', locale).slice(0, 120) || str(forceFor.row.id)}
+          row={forceFor.row} usageKnown={hasUsageData(forceFor.row)}
+          onClose={() => setForceFor(null)} onDone={forceFor.reload} />
+      )}
       {!can('import_questions') && null}
       <QuestionEditor open={creating} initial={null} onClose={() => setCreating(false)}
         onSaved={() => setReloadKey((v) => v + 1)} />

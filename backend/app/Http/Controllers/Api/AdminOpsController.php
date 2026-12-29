@@ -510,12 +510,14 @@ class AdminOpsController extends Controller {
     }
     public function plansDestroy(Request $request,int $id): JsonResponse {
         $plan=SubscriptionPlan::query()->find($id) ?? $this->notFound('Plan not found.','প্ল্যান পাওয়া যায়নি।');
-        $inUse=DB::table('orders')->where('plan_id',$id)->exists()||DB::table('subscriptions')->where('plan_id',$id)->exists();
+        $usage=['subscriptions'=>DB::table('subscriptions')->where('plan_id',$id)->count(),
+            'orders'=>DB::table('orders')->where('plan_id',$id)->count()];
+        $inUse=array_sum($usage)>0;
         if ($inUse) { $plan->forceFill(['is_active'=>false])->save(); $archived=true; }
         else { $plan->delete(); $archived=false; }
-        AuditLogger::log($request,'plan.deleted',SubscriptionPlan::class,$id,['archived'=>$archived]);
+        AuditLogger::log($request,'plan.deleted',SubscriptionPlan::class,$id,['archived'=>$archived,'usage'=>$usage,'counts'=>$usage]);
         return $this->ok($archived?'Plan deactivated because it is in use.':'Plan deleted.',
-            $archived?'ব্যবহৃত হওয়ায় প্ল্যান নিষ্ক্রিয় করা হয়েছে।':'প্ল্যান মুছে ফেলা হয়েছে।',['archived'=>$archived,'deleted'=>!$archived]);
+            $archived?'ব্যবহৃত হওয়ায় প্ল্যান নিষ্ক্রিয় করা হয়েছে।':'প্ল্যান মুছে ফেলা হয়েছে।',['archived'=>$archived,'deleted'=>!$archived,'usage'=>$usage,'counts'=>$usage]);
     }
     /** V-2/W-2: free OR epsilon effective price (price OR promo: <10 BDT
      *  or <1% of list) is root-only to create, reach, or activate;
@@ -763,7 +765,8 @@ class AdminOpsController extends Controller {
     }
     public function vouchersDestroy(Request $request,int $id): JsonResponse {
         $voucher=Voucher::query()->find($id) ?? $this->notFound('Voucher not found.','ভাউচার পাওয়া যায়নি।');
-        if (DB::table('voucher_redemptions')->where('voucher_id',$id)->exists()) {
+        $usage=['redemptions'=>DB::table('voucher_redemptions')->where('voucher_id',$id)->count()];
+        if ($usage['redemptions']>0) {
             // Archive-deactivation is an economics edit too: stamp
             // editor + Y-1 provenance taint like an update would.
             $voucher->forceFill(['is_active'=>false,'updated_by'=>$request->user()->id,
@@ -773,9 +776,9 @@ class AdminOpsController extends Controller {
                 ['created_at'=>now(),'updated_at'=>now()]);
             $archived=true;
         } else { $voucher->delete(); $archived=false; }
-        AuditLogger::log($request,'voucher.deleted',Voucher::class,$id,['archived'=>$archived]);
+        AuditLogger::log($request,'voucher.deleted',Voucher::class,$id,['archived'=>$archived,'usage'=>$usage,'counts'=>$usage]);
         return $this->ok($archived?'Voucher deactivated because it was redeemed.':'Voucher deleted.',
-            $archived?'ব্যবহৃত হওয়ায় ভাউচার নিষ্ক্রিয় করা হয়েছে।':'ভাউচার মুছে ফেলা হয়েছে।',['archived'=>$archived,'deleted'=>!$archived]);
+            $archived?'ব্যবহৃত হওয়ায় ভাউচার নিষ্ক্রিয় করা হয়েছে।':'ভাউচার মুছে ফেলা হয়েছে।',['archived'=>$archived,'deleted'=>!$archived,'usage'=>$usage,'counts'=>$usage]);
     }
     private function serializeVoucher(Voucher $v): array {
         return ['id'=>(int)$v->id,'type'=>$v->type,'discount_type'=>$v->discount_type,

@@ -12,7 +12,8 @@ import {
 } from '../components/ui';
 import {
   BoolBadge, DateCell, DetailModal, FormModal, Panel, PersonCell, PreWrap,
-  Subline, TableSection, Unavailable, statusOptions, useAction, useConsole, useCrud, useOptions,
+  Subline, TableSection, Unavailable, statusOptions, useAction, useConsole, useCrud,
+  useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -21,6 +22,7 @@ export function AnnouncementsSection() {
   const { t, locale } = useApp();
   const { variant } = useConsole();
   const crud = useCrud('announcements');
+  const { deleteMany } = useDeleteWithToast();
   const levels = useOptions('levels');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
@@ -79,9 +81,8 @@ export function AnnouncementsSection() {
           { labelKey: 'adm.bulkDeactivate', icon: 'ban', run: async (rows) => {
             for (const r of rows) await api(`/admin/announcements/${str(r.id)}`, { method: 'PUT', body: { is_active: false } });
           } },
-          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
-            for (const r of rows) await api(`/admin/announcements/${str(r.id)}`, { method: 'DELETE' });
-          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true,
+            run: (rows) => deleteMany(rows.map((r) => `/admin/announcements/${str(r.id)}`)) },
         ]}
         rowActions={(row, reload) => (
           <>

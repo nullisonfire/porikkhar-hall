@@ -476,6 +476,184 @@ export function CascadePicker({ value, onChange, depth = 4, requiredSubject }: {
   );
 }
 
+// --- Delete-result handling ---------------------------------------------------
+// DELETE may not delete: in-use taxonomy/questions/plans/vouchers/exams come
+// back 200 {archived:true, deleted:false, message_en, message_bn, usage:{…}}.
+// Every admin delete routes through here so the toast never claims "Deleted"
+// for an archived/deactivated row and never shows raw JSON.
+export interface UsageEntry { key: string; labelKey: MessageKey; count: number }
+const USAGE_LABELS: Record<string, MessageKey> = {
+  tracks: 'admin.tracks', levels: 'admin.levels', subjects: 'admin.subjects',
+  chapters: 'admin.chapters', questions: 'adm.usage.questions',
+  exams: 'adm.usage.exams', attempted_questions: 'adm.usage.attemptedQuestions',
+  attempt_questions: 'adm.usage.attemptedQuestions',
+  attempts: 'adm.user.attempts', subscription_plans: 'adm.sec.plans',
+  subscriptions: 'adm.sec.subscriptions',
+  orders: 'adm.sec.orders', redemptions: 'adm.usage.redemptions',
+  vouchers: 'adm.sec.vouchers', plans: 'adm.sec.plans', users: 'adm.sec.users',
+};
+
+/** Usage counts from a row/result `usage` or `counts` bag (flat `*_count`
+ *  fields as fallback). Only known keys, so labels always localize. */
+export function usageEntries(source: unknown): UsageEntry[] {
+  const rec = (source ?? {}) as Rec;
+  const bag = [rec.usage, rec.counts].find(
+    (v) => v && typeof v === 'object' && !Array.isArray(v)) as Rec | undefined;
+  const out: UsageEntry[] = [];
+  for (const [key, labelKey] of Object.entries(USAGE_LABELS)) {
+    // Flat fallback: `attempts_count`, or a plain numeric `attempts` field
+    // (question rows/results may carry either). Arrays/objects (relations
+    // named e.g. `exams`) are never counts.
+    const flat = rec[key];
+    const raw = bag ? bag[key]
+      : rec[`${key}_count`] ?? (typeof flat === 'number'
+        || (typeof flat === 'string' && flat.trim() !== '' && Number.isFinite(Number(flat)))
+        ? flat : undefined);
+    if (raw === undefined || raw === null) continue;
+    const count = Number(raw);
+    if (Number.isFinite(count)) out.push({ key, labelKey, count });
+  }
+  return out;
+}
+export const hasUsageData = (source: unknown): boolean => usageEntries(source).length > 0;
+export const hasUsage = (source: unknown): boolean =>
+  usageEntries(source).some((e) => e.count > 0);
+
+/** Force (permanent) delete is root-only in the UI; the server re-checks
+ *  and answers force_delete_forbidden for anyone else. Non-root admins
+ *  must never even see the button/modal. */
+export const canForceDelete = (isRoot: boolean): boolean => isRoot === true;
+
+/** Archived rows (e.g. an attempted question the server archived instead
+ *  of deleting) get an Unarchive/Reactivate action. */
+export const isArchivedRow = (row: unknown): boolean =>
+  str(((row ?? {}) as Rec).status) === 'archived';
+
+/** Unarchiving a question republishes it (the pre-archive status is not
+ *  stored, so 'published' is the restore target). */
+export const UNARCHIVE_STATUS = 'published' as const;
+export const unarchivePayload = (): Rec => ({ status: UNARCHIVE_STATUS });
+
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
+
+/** "Levels: 2 · Questions: 14" for the non-zero counts, localized numerals. */
+export function formatUsage(
+  source: unknown, locale: 'bn' | 'en', t: Translate,
+): string {
+  return usageEntries(source).filter((e) => e.count > 0)
+    .map((e) => `${t(e.labelKey)}: ${formatNumber(locale, e.count)}`).join(' · ');
+}
+
+export interface DeleteOutcome {
+  archived: boolean; message: string; tone: Tone; usage: UsageEntry[];
+}
+
+/** Map a DELETE response to its toast. Archived -> warning with the server
+ *  message in the UI locale (i18n fallback); deleted -> success. A server
+ *  message that looks like raw JSON is never shown. */
+export function deleteResultToast(
+  result: unknown, locale: 'bn' | 'en', t: Translate,
+  successKey: MessageKey = 'common.deletedOk',
+): DeleteOutcome {
+  const outer = (result ?? {}) as Rec;
+  const nested = outer.data;
+  const rec: Rec = nested && typeof nested === 'object' && !Array.isArray(nested)
+    && ('archived' in nested || 'deleted' in nested
+      || 'message_en' in nested || 'message_bn' in nested)
+    ? { ...outer, ...(nested as Rec) } : outer;
+  const raw = locale === 'bn'
+    ? rec.message_bn ?? rec.message_en : rec.message_en ?? rec.message_bn;
+  const server = typeof raw === 'string' ? raw.trim() : '';
+  const message = server && !server.startsWith('{') && !server.startsWith('[')
+    ? server : '';
+  const archived = rec.archived === true || rec.deleted === false;
+  if (archived) {
+    // Never echo a "deleted" claim for an archived row, even if a server
+    // message says so; the deactivated-in-use text (+ counts) is the truth.
+    const claimsDeleted = message === t('common.deletedOk')
+      || /^deleted\.?$/i.test(message);
+    const base = message && !claimsDeleted
+      ? message : t('adm.delete.deactivatedInUse');
+    const counts = formatUsage(rec, locale, t);
+    return {
+      archived, tone: 'warning', usage: usageEntries(rec),
+      message: counts ? `${base} (${counts})` : base,
+    };
+  }
+  return {
+    archived, tone: 'success', usage: usageEntries(rec),
+    // An explicit success key (force delete, session revoke) wins over the
+    // generic server text so the toast says what actually happened.
+    message: successKey === 'common.deletedOk'
+      ? message || t(successKey) : t(successKey),
+  };
+}
+
+/** Localized delete/force-delete failure; never raw server text. */
+export function deleteErrorMessage(e: unknown, t: Translate): string {
+  if (e instanceof ApiError) {
+    if (e.code === 'force_delete_blocked_attempted') return t('adm.delete.forceBlockedAttempted');
+    if (e.code === 'force_delete_forbidden') return t('adm.delete.forceForbidden');
+    if (e.code === 'step_up_required') return t('error.stepUpRequired');
+    return t(e.messageKey);
+  }
+  return t('common.error.body');
+}
+
+export interface BulkResult { message: string; tone?: Tone }
+
+/** Aggregate bulk-delete toast: deleted vs deactivated/archived vs failed. */
+export function bulkDeleteSummary(
+  counts: { deleted: number; archived: number; failed: number }, t: Translate,
+): BulkResult {
+  const { deleted, archived, failed } = counts;
+  let message = deleted > 0 && archived > 0
+    ? t('adm.delete.bulkMixed', { deleted, archived })
+    : archived > 0 ? t('adm.delete.bulkArchived', { count: archived })
+    : t('adm.delete.bulkDeleted', { count: deleted });
+  if (failed > 0) message += `; ${t('adm.delete.bulkFailed', { count: failed })}`;
+  return { message, tone: failed > 0 ? 'danger' : archived > 0 ? 'warning' : 'success' };
+}
+
+/** Shared DELETE wiring: one toast per outcome, picker cache invalidated. */
+export function useDeleteWithToast() {
+  const { t, locale } = useApp();
+  const { toast } = useConsole();
+  const deleteOne = useCallback(async (
+    path: string,
+    opts?: { body?: Rec; successKey?: MessageKey; throwOnError?: boolean },
+  ): Promise<DeleteOutcome | null> => {
+    try {
+      const res = await api<unknown>(path, {
+        method: 'DELETE', ...(opts?.body ? { body: opts.body } : {}),
+      });
+      const outcome = deleteResultToast(res, locale, t, opts?.successKey);
+      clearOptionCache();
+      toast(outcome.message, outcome.tone);
+      return outcome;
+    } catch (e) {
+      if (opts?.throwOnError) throw e;
+      toast(deleteErrorMessage(e, t), 'danger');
+      return null;
+    }
+  }, [t, locale, toast]);
+  /** Bulk delete: per-item outcomes tallied, one summary toast via the
+   *  table's BulkResult channel (no per-item toast spam). */
+  const deleteMany = useCallback(async (paths: string[]): Promise<BulkResult> => {
+    let deleted = 0; let archived = 0; let failed = 0;
+    for (const path of paths) {
+      try {
+        const res = await api<unknown>(path, { method: 'DELETE' });
+        if (deleteResultToast(res, locale, t).archived) archived += 1;
+        else deleted += 1;
+      } catch { failed += 1; }
+    }
+    clearOptionCache();
+    return bulkDeleteSummary({ deleted, archived, failed }, t);
+  }, [t, locale]);
+  return { deleteOne, deleteMany };
+}
+
 // --- Dense data table section -------------------------------------------------
 export interface Col {
   key: string; labelKey: MessageKey; sort?: string;
@@ -489,7 +667,9 @@ const isNumericCol = (col: Col): boolean => col.numeric ?? NUMERIC_KEY.test(col.
 export interface FilterDef { param: string; labelKey: MessageKey; options: FieldOption[] }
 export interface BulkDef {
   labelKey: MessageKey; icon?: IconName; danger?: boolean;
-  run: (rows: Rec[], reload: () => void) => Promise<void>;
+  /** Return a BulkResult to replace the generic bulk-done toast (bulk
+   *  delete reports deleted vs deactivated/archived this way). */
+  run: (rows: Rec[], reload: () => void) => Promise<void | BulkResult>;
 }
 
 export function TableSection({
@@ -606,12 +786,16 @@ export function TableSection({
   const runBulk = async (def: BulkDef) => {
     if (!(await confirm('adm.bulkConfirm', { danger: def.danger, params: { count: selectedRows.length } }))) return;
     let ok = 0; let fail = 0;
+    let summary: BulkResult | void = undefined;
     try {
-      await def.run(selectedRows, reload);
+      summary = await def.run(selectedRows, reload);
       ok = selectedRows.length;
     } catch { fail = selectedRows.length; }
-    toast(fail ? t('adm.bulkPartial', { ok, fail }) : t('adm.bulkDone', { count: ok }),
-      fail ? 'danger' : 'success');
+    if (summary && !fail) toast(summary.message, summary.tone ?? 'success');
+    else {
+      toast(fail ? t('adm.bulkPartial', { ok, fail }) : t('adm.bulkDone', { count: ok }),
+        fail ? 'danger' : 'success');
+    }
     setSelected(new Set());
     reload();
   };
@@ -778,16 +962,28 @@ export function TableSection({
   );
 }
 
-/** Standard create/edit/delete CRUD wiring for a REST resource. */
+/** Standard create/edit/delete CRUD wiring for a REST resource. Delete
+ *  goes through useDeleteWithToast: an in-use row the server archives /
+ *  deactivates toasts that (warning, localized), never a false "Deleted". */
 export function useCrud(resource: string) {
   const { confirm } = useConsole();
   const { run, busy } = useAction();
+  const { deleteOne } = useDeleteWithToast();
   const create = (payload: Rec) => run(() => api(`/admin/${resource}`, { method: 'POST', body: payload }), 'common.savedOk');
   const update = (id: unknown, payload: Rec) =>
     run(() => api(`/admin/${resource}/${str(id)}`, { method: 'PUT', body: payload }), 'common.savedOk');
-  const remove = async (row: Rec, reload: () => void) => {
-    if (!(await confirm('common.confirmDelete'))) return;
-    if (await run(() => api(`/admin/${resource}/${str(row.id)}`, { method: 'DELETE' }), 'common.deletedOk')) reload();
+  const remove = async (
+    row: Rec, reload: () => void,
+    opts?: {
+      confirmKey?: MessageKey;
+      confirmParams?: Record<string, string | number>;
+    },
+  ): Promise<boolean> => {
+    if (!(await confirm(opts?.confirmKey ?? 'common.confirmDelete',
+      { danger: true, params: opts?.confirmParams }))) return false;
+    const outcome = await deleteOne(`/admin/${resource}/${str(row.id)}`);
+    if (outcome) { reload(); return true; }
+    return false;
   };
   return { create, update, remove, busy, run };
 }

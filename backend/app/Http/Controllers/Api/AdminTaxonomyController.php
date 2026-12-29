@@ -2,15 +2,19 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Chapter;
 use App\Models\Level;
 use App\Models\Subject;
 use App\Models\Track;
 use App\Support\AuditLogger;
+use App\Support\ConfirmPassword;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -107,8 +111,7 @@ class AdminTaxonomyController extends Controller
         $page = $query->paginate($perPage);
 
         return response()->json([
-            'data' => collect($page->items())->map(fn (Model $m) => array_merge(
-                $m->attributesToArray(), ['counts' => $this->counts($resource, (int) $m->getKey())]))->all(),
+            'data' => collect($page->items())->map(fn (Model $m) => $this->present($resource, $m))->all(),
             'meta' => [
                 'current_page' => $page->currentPage(),
                 'per_page' => $page->perPage(),
@@ -129,15 +132,14 @@ class AdminTaxonomyController extends Controller
 
         AuditLogger::log($request, "{$resource}.created", $modelClass, $model->getKey());
 
-        return response()->json(['data' => $model->refresh()->attributesToArray()], 201);
+        return response()->json(['data' => $this->present($resource, $model->refresh())], 201);
     }
 
     private function show(Request $request, string $resource, int $id): JsonResponse
     {
         $model = $this->findOrFail($resource, $id);
 
-        return response()->json(['data' => array_merge(
-            $model->attributesToArray(), ['counts' => $this->counts($resource, $id)])]);
+        return response()->json(['data' => $this->present($resource, $model)]);
     }
 
     /** POST /admin/{resource}/reorder {ids:[...]} */
@@ -162,24 +164,98 @@ class AdminTaxonomyController extends Controller
         return response()->json(['status' => 'ok', 'message_en' => 'Order saved.', 'message_bn' => 'ক্রম সংরক্ষিত হয়েছে।']);
     }
 
-    /** @return array<string, int> */
-    private function counts(string $resource, int $id): array
+    /**
+     * Row attributes plus full usage counts. `counts` is kept as an alias
+     * of `usage` for clients built against the older partial counts.
+     *
+     * @return array<string, mixed>
+     */
+    private function present(string $resource, Model $model, ?array $usage = null): array
     {
-        $db = \Illuminate\Support\Facades\DB::class;
+        $usage ??= $this->usage($resource, (int) $model->getKey());
+
+        return array_merge($model->attributesToArray(), ['usage' => $usage, 'counts' => $usage]);
+    }
+
+    /**
+     * Full, correctly scoped usage counts for one taxonomy row: every
+     * descendant/referencing table, counted only through this row (rows
+     * under other tracks/levels/subjects never leak in).
+     *
+     * `attempted_questions` = distinct questions of this row that appear
+     * in attempt_questions (a student has actually faced them).
+     * Level billing usage: subscription_plans and subscriptions carry
+     * level_id; orders do not (they reference a plan), so orders are
+     * not counted here.
+     *
+     * @return array<string, int>
+     */
+    private function usage(string $resource, int $id): array
+    {
         return match ($resource) {
-            'tracks' => ['levels' => $db::table('levels')->where('track_id', $id)->count()],
+            'tracks' => [
+                'levels' => DB::table('levels')->where('track_id', $id)->count(),
+                'subjects' => DB::table('subjects')
+                    ->join('levels', 'levels.id', '=', 'subjects.level_id')
+                    ->where('levels.track_id', $id)->count(),
+                'chapters' => DB::table('chapters')
+                    ->join('subjects', 'subjects.id', '=', 'chapters.subject_id')
+                    ->join('levels', 'levels.id', '=', 'subjects.level_id')
+                    ->where('levels.track_id', $id)->count(),
+                'questions' => $this->questionQuery($resource, $id)->count(),
+                'exams' => DB::table('exams')->where('track_id', $id)->count(),
+                'attempted_questions' => $this->attemptedCount($resource, $id),
+            ],
             'levels' => [
-                'subjects' => $db::table('subjects')->where('level_id', $id)->count(),
-                'questions' => $db::table('questions')->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+                'subjects' => DB::table('subjects')->where('level_id', $id)->count(),
+                'chapters' => DB::table('chapters')
+                    ->join('subjects', 'subjects.id', '=', 'chapters.subject_id')
                     ->where('subjects.level_id', $id)->count(),
+                'questions' => $this->questionQuery($resource, $id)->count(),
+                'exams' => DB::table('exams')->where('level_id', $id)->count(),
+                'subscription_plans' => DB::table('subscription_plans')->where('level_id', $id)->count(),
+                'subscriptions' => DB::table('subscriptions')->where('level_id', $id)->count(),
+                'attempted_questions' => $this->attemptedCount($resource, $id),
             ],
             'subjects' => [
-                'chapters' => $db::table('chapters')->where('subject_id', $id)->count(),
-                'questions' => $db::table('questions')->where('subject_id', $id)->count(),
+                'chapters' => DB::table('chapters')->where('subject_id', $id)->count(),
+                'questions' => $this->questionQuery($resource, $id)->count(),
+                'attempted_questions' => $this->attemptedCount($resource, $id),
             ],
-            'chapters' => ['questions' => $db::table('questions')->where('chapter_id', $id)->count()],
+            'chapters' => [
+                'questions' => $this->questionQuery($resource, $id)->count(),
+                'attempted_questions' => $this->attemptedCount($resource, $id),
+            ],
             default => [],
         };
+    }
+
+    /** Questions belonging to this taxonomy row (builder over `questions`). */
+    private function questionQuery(string $resource, int $id): Builder
+    {
+        $query = DB::table('questions');
+
+        return match ($resource) {
+            'tracks' => $query
+                ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+                ->join('levels', 'levels.id', '=', 'subjects.level_id')
+                ->where('levels.track_id', $id),
+            'levels' => $query
+                ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+                ->where('subjects.level_id', $id),
+            'subjects' => $query->where('questions.subject_id', $id),
+            'chapters' => $query->where('questions.chapter_id', $id),
+            default => $query->whereRaw('1 = 0'),
+        };
+    }
+
+    /** Distinct questions of this row present in attempt_questions. */
+    private function attemptedCount(string $resource, int $id): int
+    {
+        return (int) DB::table('attempt_questions')
+            ->whereIn('attempt_questions.question_id', $this->questionQuery($resource, $id)->select('questions.id'))
+            ->selectRaw('count(distinct attempt_questions.question_id) as c')
+            ->value('c');
     }
 
     private function update(Request $request, string $resource, int $id): JsonResponse
@@ -191,28 +267,179 @@ class AdminTaxonomyController extends Controller
 
         AuditLogger::log($request, "{$resource}.updated", $model::class, $model->getKey());
 
-        return response()->json(['data' => $model->refresh()->attributesToArray()]);
+        // Reactivation is just PUT/PATCH {is_active: true} through here.
+        return response()->json(['data' => $this->present($resource, $model->refresh())]);
     }
 
+    /**
+     * DELETE /admin/{resource}/{id}
+     *
+     * Default: in-use rows are deactivated (archived), unused rows deleted.
+     * Force (`force=true` in body or query, with current_password): root
+     * only, step-up confirmed, transactional cascade — except when any
+     * descendant question was attempted, which blocks even force (below).
+     */
     private function destroy(Request $request, string $resource, int $id): JsonResponse
     {
         $model = $this->findOrFail($resource, $id);
-        $counts = $this->counts($resource, $id);
-        $inUse = array_sum($counts) > 0;
-        if ($inUse) {
-            // Never cascade-delete content: deactivate instead.
-            $model->forceFill(['is_active' => false])->save();
-            AuditLogger::log($request, "{$resource}.deactivated", $model::class, $id, ['counts' => $counts]);
+        $usage = $this->usage($resource, $id);
 
-            return response()->json(['status' => 'ok', 'archived' => true, 'deleted' => false,
-                'message_en' => 'In use, so it was deactivated instead of deleted.',
-                'message_bn' => 'ব্যবহৃত হওয়ায় মুছে না ফেলে নিষ্ক্রিয় করা হয়েছে।']);
+        if ($request->boolean('force')) {
+            return $this->forceDestroy($request, $resource, $model, $usage);
         }
+
+        if (array_sum($usage) > 0) {
+            // Never cascade-delete content on a plain delete: deactivate
+            // instead (reactivate later via PUT {is_active: true}).
+            $model->forceFill(['is_active' => false])->save();
+            AuditLogger::log($request, "{$resource}.deactivated", $model::class, $id,
+                ['usage' => $usage, 'counts' => $usage]);
+
+            return response()->json([
+                'status' => 'ok', 'archived' => true, 'deleted' => false, 'forced' => false,
+                'is_active' => false,
+                'usage' => $usage, 'counts' => $usage,
+                'data' => $this->present($resource, $model->refresh(), $usage),
+                'message_en' => 'In use, so it was deactivated instead of deleted.',
+                'message_bn' => 'ব্যবহৃত হওয়ায় মুছে না ফেলে নিষ্ক্রিয় করা হয়েছে।',
+            ]);
+        }
+
+        $snapshot = $model->attributesToArray();
         $model->delete();
+        AuditLogger::log($request, "{$resource}.deleted", $model::class, $id,
+            ['usage' => $usage, 'counts' => $usage]);
 
-        AuditLogger::log($request, "{$resource}.deleted", $model::class, $id);
+        return response()->json([
+            'status' => 'ok', 'archived' => false, 'deleted' => true, 'forced' => false,
+            'usage' => $usage, 'counts' => $usage,
+            'data' => array_merge($snapshot, ['usage' => $usage, 'counts' => $usage]),
+            'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।',
+        ]);
+    }
 
-        return response()->json(['status' => 'ok', 'deleted' => true, 'message_en' => 'Deleted.', 'message_bn' => 'মুছে ফেলা হয়েছে।']);
+    /**
+     * Root-only force delete with cascade.
+     *
+     * Attempted questions block even force: attempt_questions rows are
+     * students' results history (restrictOnDelete FK), and deleting the
+     * questions would destroy/orphan scores and leaderboards. Such rows
+     * can only be deactivated, never force-deleted. Everything else
+     * cascades: question options/favourites/reports via their FKs;
+     * exams (track_id/level_id), subscription plans, subscriptions and
+     * vouchers (level_id) are nullOnDelete, so they survive unlinked.
+     *
+     * @param  array<string, int>  $usage  pre-delete usage
+     */
+    private function forceDestroy(Request $request, string $resource, Model $model, array $usage): JsonResponse
+    {
+        $id = (int) $model->getKey();
+
+        if (! ($request->user()?->isRoot() ?? false)) {
+            throw new ApiException(
+                'force_delete_forbidden', 403,
+                'Only the root account can force-delete.',
+                'শুধুমাত্র রুট অ্যাকাউন্ট জোরপূর্বক মুছতে পারে।',
+                ['usage' => $usage, 'counts' => $usage],
+            );
+        }
+        ConfirmPassword::assert($request);
+
+        if (($usage['attempted_questions'] ?? 0) > 0) {
+            throw $this->forceBlocked($usage);
+        }
+
+        $snapshot = $model->attributesToArray();
+        $name = $model->getAttribute('name_en') ?? $model->getAttribute('name_bn') ?? $model->getAttribute('name');
+
+        DB::transaction(function () use ($request, $resource, $model, $id, $usage, $name): void {
+            // Re-check inside the transaction: an attempt may have landed
+            // between the usage count above and now.
+            if ($this->attemptedCount($resource, $id) > 0) {
+                throw $this->forceBlocked($this->usage($resource, $id));
+            }
+
+            [$levelIds, $subjectIds, $chapterIds, $questionIds] = $this->descendantIds($resource, $id);
+
+            // Questions first (subject_id is restrictOnDelete); their
+            // options/favourites/reports cascade via FK.
+            if ($questionIds !== []) {
+                DB::table('questions')->whereIn('id', $questionIds)->delete();
+            }
+            if ($chapterIds !== []) {
+                DB::table('chapters')->whereIn('id', $chapterIds)->delete();
+            }
+            if ($subjectIds !== []) {
+                DB::table('subjects')->whereIn('id', $subjectIds)->delete();
+            }
+            if ($levelIds !== []) {
+                DB::table('levels')->whereIn('id', $levelIds)->delete();
+            }
+            $model->delete();
+
+            AuditLogger::logStrict($request, 'taxonomy.force_deleted', $model::class, $id, [
+                'resource' => $resource,
+                'name_en' => $model->getAttribute('name_en'),
+                'name_bn' => $model->getAttribute('name_bn'),
+                'name' => $name,
+                'usage' => $usage,
+                'counts' => $usage,
+            ]);
+        });
+
+        return response()->json([
+            'status' => 'ok', 'archived' => false, 'deleted' => true, 'forced' => true,
+            'usage' => $usage, 'counts' => $usage,
+            'data' => array_merge($snapshot, ['usage' => $usage, 'counts' => $usage]),
+            'message_en' => 'Force-deleted with all its contents.',
+            'message_bn' => 'সব বিষয়বস্তুসহ জোরপূর্বক মুছে ফেলা হয়েছে।',
+        ]);
+    }
+
+    /** @param array<string, int> $usage */
+    private function forceBlocked(array $usage): ApiException
+    {
+        return new ApiException(
+            'force_delete_blocked_attempted', 409,
+            'Cannot force-delete: students have already attempted questions here. Deactivate it instead.',
+            'জোরপূর্বক মোছা যাবে না: শিক্ষার্থীরা ইতিমধ্যে এখানকার প্রশ্নে পরীক্ষা দিয়েছে। পরিবর্তে নিষ্ক্রিয় করুন।',
+            ['usage' => $usage, 'counts' => $usage],
+        );
+    }
+
+    /**
+     * Descendant ids to cascade-delete for a force delete, deepest last
+     * in deletion order handled by the caller.
+     *
+     * @return array{0: list<int>, 1: list<int>, 2: list<int>, 3: list<int>}
+     *         [levelIds, subjectIds, chapterIds, questionIds]
+     */
+    private function descendantIds(string $resource, int $id): array
+    {
+        $levelIds = $subjectIds = $chapterIds = [];
+
+        if ($resource === 'tracks') {
+            $levelIds = DB::table('levels')->where('track_id', $id)->pluck('id')->all();
+            $subjectIds = $levelIds === [] ? []
+                : DB::table('subjects')->whereIn('level_id', $levelIds)->pluck('id')->all();
+        } elseif ($resource === 'levels') {
+            $levelIds = [$id];
+            $subjectIds = DB::table('subjects')->where('level_id', $id)->pluck('id')->all();
+        } elseif ($resource === 'subjects') {
+            $subjectIds = [$id];
+        }
+
+        if ($resource === 'chapters') {
+            $chapterIds = [$id];
+        } elseif ($subjectIds !== []) {
+            $chapterIds = DB::table('chapters')->whereIn('subject_id', $subjectIds)->pluck('id')->all();
+        }
+
+        $questionIds = $this->questionQuery($resource, $id)->pluck('questions.id')->all();
+
+        $ints = fn (array $ids): array => array_values(array_map('intval', $ids));
+
+        return [$ints($levelIds), $ints($subjectIds), $ints($chapterIds), $ints($questionIds)];
     }
 
     // ------------------------------------------------------------------

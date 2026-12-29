@@ -412,7 +412,7 @@ export function AdminConsolePage() {
         {confirmState && (
           <ConfirmDialog open messageKey={confirmState.messageKey}
             titleKey={confirmState.titleKey} confirmKey={confirmState.confirmKey}
-            danger={confirmState.danger}
+            danger={confirmState.danger} params={confirmState.params}
             onConfirm={() => settleConfirm(true)}
             onCancel={() => settleConfirm(false)} />
         )}

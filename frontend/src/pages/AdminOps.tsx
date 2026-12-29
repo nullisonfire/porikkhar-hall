@@ -17,7 +17,7 @@ import {
 import {
   BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, Panel, PersonCell, PreWrap,
   StatPanel, Subline, TableSection, Unavailable, isUnavailable, prettyJson, statusOptions,
-  useAction, useConsole, useCrud,
+  useAction, useConsole, useCrud, useDeleteWithToast,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 
@@ -79,6 +79,7 @@ function IpRules() {
   const { t } = useApp();
   const { variant } = useConsole();
   const crud = useCrud('security/ip-restrictions');
+  const { deleteMany } = useDeleteWithToast();
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Rec | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -118,9 +119,8 @@ function IpRules() {
           { labelKey: 'adm.bulkDeactivate', icon: 'ban', run: async (rows) => {
             for (const r of rows) await api(`/admin/security/ip-restrictions/${str(r.id)}`, { method: 'PUT', body: { is_active: false } });
           } },
-          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true, run: async (rows) => {
-            for (const r of rows) await api(`/admin/security/ip-restrictions/${str(r.id)}`, { method: 'DELETE' });
-          } },
+          { labelKey: 'adm.bulkDelete', icon: 'trash', danger: true,
+            run: (rows) => deleteMany(rows.map((r) => `/admin/security/ip-restrictions/${str(r.id)}`)) },
         ]}
         rowActions={(row, reload) => (
           <>
@@ -195,11 +195,12 @@ function SecuritySessions() {
   const { t } = useApp();
   const { isRoot, confirm } = useConsole();
   const { run } = useAction();
+  const { deleteOne } = useDeleteWithToast();
   const [reloadKey, setReloadKey] = useState(0);
   const revoke = async (row: Rec, reload: () => void) => {
     if (!(await confirm('common.confirmAction'))) return;
-    if (await run(() => api(`/admin/security/sessions/${str(row.fingerprint)}`,
-      { method: 'DELETE' }), 'common.doneOk')) reload();
+    if (await deleteOne(`/admin/security/sessions/${str(row.fingerprint)}`,
+      { successKey: 'common.doneOk' })) reload();
   };
   const revokeAll = async () => {
     if (!(await confirm('adm.sec2.revokeAllHint'))) return;
@@ -457,6 +458,7 @@ export function OpsSection() {
   const { t } = useApp();
   const { variant } = useConsole();
   const { run, busy } = useAction();
+  const { deleteOne } = useDeleteWithToast();
   const [health, setHealth] = useState<Rec | null>(null);
   const [healthError, setHealthError] = useState<unknown>(null);
   const [cache, setCache] = useState<Rec | null>(null);
@@ -570,8 +572,7 @@ export function OpsSection() {
                 })()}>{t('adm.ops.retryJob')}</Button>
               <Button variant="danger" size="sm" icon="trash"
                 onClick={() => void (async () => {
-                  if (await run(() => api(`/admin/ops/failed-jobs/${str(row.id ?? row.uuid)}`,
-                    { method: 'DELETE' }), 'common.deletedOk')) reload();
+                  if (await deleteOne(`/admin/ops/failed-jobs/${str(row.id ?? row.uuid)}`)) reload();
                 })()}>{t('adm.ops.forgetJob')}</Button>
             </>
           )} />
