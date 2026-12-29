@@ -19,6 +19,11 @@ import {
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
 import { BulkImportButton, SampleJsonButton } from '../components/bulk-import';
+import {
+  buildQuestionImportBody, cascadeFromQuestion, questionImportErrors,
+} from '../lib/question-import';
+
+export { buildQuestionImportBody, cascadeFromQuestion };
 
 // --- Taxonomy -----------------------------------------------------------------
 type TaxKind = 'tracks' | 'levels' | 'subjects' | 'chapters';
@@ -314,6 +319,33 @@ export function TaxonomySection() {
 // --- Questions ------------------------------------------------------------------
 interface QOption { body_bn: string; body_en: string; is_correct: boolean }
 
+/** Which import defaults will apply: the picked track/level/subject/
+ *  chapter by name, or "from JSON" where nothing is picked (the item's
+ *  own ids — or pasted defaults — decide, server-validated). */
+function ImportDefaultsLine({ cascade }: { cascade: CascadeValue }) {
+  const { t, locale } = useApp();
+  const tracks = useOptions('tracks');
+  const levels = useOptions('levels');
+  const subjects = useOptions('subjects');
+  const chapters = useOptions('chapters');
+  const nameOf = (rows: Rec[], id: string) => {
+    if (!id) return t('adm.q.importFromJson');
+    const row = rows.find((r) => str(r.id) === id);
+    return row ? localized(row, 'name', locale) || id : id;
+  };
+  const parts = [
+    `${t('adm.track')}: ${nameOf(tracks, cascade.track_id)}`,
+    `${t('adm.level')}: ${nameOf(levels, cascade.level_id)}`,
+    `${t('adm.subject')}: ${nameOf(subjects, cascade.subject_id)}`,
+    `${t('adm.chapter')}: ${nameOf(chapters, cascade.chapter_id)}`,
+  ];
+  return (
+    <p className="u-text-2 u-small" role="status">
+      {t('adm.q.importDefaults', { defaults: parts.join(' · ') })}
+    </p>
+  );
+}
+
 function QuestionEditor({ open, initial, onClose, onSaved }: {
   open: boolean; initial: Rec | null; onClose: () => void; onSaved: () => void;
 }) {
@@ -324,10 +356,14 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
   const [form, setForm] = useState<Record<string, string>>({});
   const [options, setOptions] = useState<QOption[]>([]);
   const [preview, setPreview] = useState(false);
+  const subjectOptions = useOptions('subjects');
+  const levelOptions = useOptions('levels');
   useEffect(() => {
     if (!open) return;
     const r = initial ?? {};
-    setCascade({ track_id: '', level_id: '', subject_id: str(r.subject_id), chapter_id: str(r.chapter_id) });
+    // Prefill track/level too (serializer fields; the effect below
+    // derives them from options when an older payload omits them).
+    setCascade(cascadeFromQuestion(r, subjectOptions, levelOptions));
     setForm({
       body_bn: str(r.body_bn), body_en: str(r.body_en),
       explanation_bn: str(r.explanation_bn), explanation_en: str(r.explanation_en),
@@ -342,7 +378,25 @@ function QuestionEditor({ open, initial, onClose, onSaved }: {
       ? opts.map((o) => ({ body_bn: str(o.body_bn), body_en: str(o.body_en), is_correct: o.is_correct === true || o.is_correct === 1 }))
       : Array.from({ length: 4 }, (_, i) => ({ body_bn: '', body_en: '', is_correct: i === 0 })));
     setPreview(false);
+    // Options may not have loaded yet; the fill-in effect below re-runs
+    // cascadeFromQuestion when they arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initial]);
+  // Async options: fill only still-blank track/level (never overwrite a
+  // user pick) while the subject is still the question's own.
+  useEffect(() => {
+    if (!open || !initial) return;
+    const derived = cascadeFromQuestion(initial, subjectOptions, levelOptions);
+    if (!derived.track_id && !derived.level_id) return;
+    setCascade((cur) => (cur.subject_id !== derived.subject_id
+      || (cur.track_id && cur.level_id)
+      ? cur
+      : {
+        ...cur,
+        track_id: cur.track_id || derived.track_id,
+        level_id: cur.level_id || derived.level_id,
+      }));
+  }, [open, initial, subjectOptions, levelOptions]);
   if (!open) return null;
   const set = (k: string, v: string) => setForm((cur) => ({ ...cur, [k]: v }));
   const save = async () => {
@@ -499,13 +553,24 @@ function QuestionBank() {
   const { deleteMany } = useDeleteWithToast();
   const [forceFor, setForceFor] = useState<{ row: Rec; reload: () => void } | null>(null);
   const subjects = useOptions('subjects');
+  const tracks = useOptions('tracks');
+  const levels = useOptions('levels');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const subjectName = (id: unknown) => {
-    const row = subjects.find((r) => str(r.id) === str(id));
-    return row ? localized(row, 'name', locale) : str(id);
+  const optionName = (rows: Rec[], id: unknown) => {
+    const row = rows.find((r) => str(r.id) === str(id));
+    return row ? localized(row, 'name', locale) : '';
   };
+  const subjectName = (id: unknown) => optionName(subjects, id) || str(id);
+  // Serializer names (track_name_bn/en, …) win; option lookup is the
+  // fallback for rows that only carry ids.
+  const taxonomyLine = (r: Rec) => [
+    localized(r, 'track_name', locale) || optionName(tracks, r.track_id),
+    localized(r, 'level_name', locale) || optionName(levels, r.level_id),
+    localized(r, 'subject_name', locale) || subjectName(r.subject_id),
+    localized(r, 'chapter_name', locale),
+  ].filter(Boolean).join(' · ');
   const bulkStatus = (status: string) => async (rows: Rec[]) => {
     await api('/admin/questions/bulk-status', { method: 'POST', body: { ids: rows.map((r) => num(r.id)), status } });
   };
@@ -536,6 +601,10 @@ function QuestionBank() {
             { value: 'hard', labelKey: 'status.hard' }] },
           { param: 'access_scope', labelKey: 'admin.accessScope', options: [
             { value: 'free', labelKey: 'status.free' }, { value: 'subscription', labelKey: 'status.subscription' }] },
+          { param: 'track_id', labelKey: 'adm.track',
+            options: tracks.map((s) => ({ value: str(s.id), label: localized(s, 'name', locale) })) },
+          { param: 'level_id', labelKey: 'adm.level',
+            options: levels.map((s) => ({ value: str(s.id), label: localized(s, 'name', locale) })) },
           { param: 'subject_id', labelKey: 'adm.subject',
             options: subjects.map((s) => ({ value: str(s.id), label: localized(s, 'name', locale) })) },
         ]}
@@ -543,7 +612,7 @@ function QuestionBank() {
         columns={[
           { key: 'body', labelKey: 'admin.question', render: (r) => (
             <span><MathText text={localized(r, 'body', locale).slice(0, 140)} />
-              <Subline>{subjectName(r.subject_id)}</Subline>
+              <Subline>{taxonomyLine(r)}</Subline>
               {hasUsageData(r) && (
                 <Subline>{hasUsage(r)
                   ? t('adm.tax.usage', { usage: formatUsage(r, locale, t) })
@@ -593,8 +662,7 @@ function QuestionBank() {
 
 function JsonImport() {
   const { t, locale } = useApp();
-  const { variant } = useConsole();
-  const { run, busy } = useAction();
+  const { variant, toast } = useConsole();
   const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
   const [text, setText] = useState('');
   interface Preview {
@@ -603,73 +671,123 @@ function JsonImport() {
   }
   const [preview, setPreview] = useState<Preview | null>(null);
   const [committed, setCommitted] = useState<number | null>(null);
-  const fingerprint = `${text.length}:${cascade.subject_id}:${cascade.chapter_id}:${
+  const [busy, setBusy] = useState<'preview' | 'commit' | null>(null);
+  // Any text or cascade (incl. track/level) change stales the preview.
+  const fingerprint = `${text.length}:${cascade.track_id}:${cascade.level_id}:${
+    cascade.subject_id}:${cascade.chapter_id}:${
     [...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7)}`;
-  const parse = (): Rec[] | null => {
+  const parse = (): { items: Rec[]; defaults: Rec | null } | null => {
     try {
       const data = JSON.parse(text) as unknown;
-      const items = Array.isArray(data) ? data
-        : Array.isArray((data as Rec).questions) ? (data as Rec).questions as unknown[] : null;
-      return items as Rec[] | null;
+      if (Array.isArray(data)) return { items: data as Rec[], defaults: null };
+      const rec = data as Rec;
+      const items = Array.isArray(rec.questions) ? rec.questions
+        : Array.isArray(rec.items) ? rec.items : null;
+      if (!items) return null;
+      const defaults = rec.defaults && typeof rec.defaults === 'object'
+        && !Array.isArray(rec.defaults) ? rec.defaults as Rec : null;
+      return { items: items as Rec[], defaults };
     } catch { return null; }
   };
-  // Dry-run: client-side validation + counts only, nothing is sent.
-  const dryRun = () => {
+  const formatErrors = (source: unknown): string[] =>
+    questionImportErrors(source).map((e) => {
+      const detail = e.field ? `${e.field}: ${e.message}` : e.message;
+      return e.index === null
+        ? detail
+        : t('adm.q.importItemError', { n: e.index + 1, error: detail });
+    });
+  // Client-side counts only (types / first / options); validity and
+  // per-item errors come from the server preview, which applies the
+  // picked track/level/subject/chapter as defaults and flags items
+  // whose own subject/chapter falls outside them. Nothing is saved.
+  const clientCounts = (items: Rec[]) => {
+    const typeCounts = new Map<string, number>();
+    let optionTotal = 0;
+    items.forEach((item) => {
+      optionTotal += Array.isArray(item.options) ? item.options.length : 0;
+      const type = str(item.type) || 'single_choice';
+      typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+    });
+    return {
+      options: optionTotal,
+      types: [...typeCounts.entries()].map(([k, v]) => `${k}: ${v}`).join(', '),
+      first: items.length ? localized(items[0], 'body', locale).slice(0, 120) : '',
+    };
+  };
+  const dryRun = async () => {
     setCommitted(null);
-    const items = parse();
-    if (!items) {
+    const parsed = parse();
+    if (!parsed) {
       setPreview({
         fingerprint, total: 0, valid: 0, invalid: 0, options: 0,
         types: '', first: '', errors: [t('adm.site.invalidJson')],
       });
       return;
     }
-    const errors: string[] = [];
-    const bad = new Set<number>();
-    const typeCounts = new Map<string, number>();
-    let optionTotal = 0;
-    items.forEach((item, i) => {
-      const opts = Array.isArray(item.options) ? item.options as Rec[] : [];
-      optionTotal += opts.length;
-      const type = str(item.type) || 'single_choice';
-      typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
-      const fail = (error: string) => {
-        bad.add(i);
-        errors.push(t('adm.q.importItemError', { n: i + 1, error }));
-      };
-      if (!item.body_bn && !item.body_en) fail(t('admin.questionBodyEn'));
-      if (opts.length < 2) fail(t('admin.options'));
-      if (!opts.some((o) => o.is_correct === true)) fail(t('adm.q.correct'));
-      if (!item.subject_id && !cascade.subject_id) fail(t('adm.subject'));
-    });
-    setPreview({
-      fingerprint, total: items.length, valid: items.length - bad.size,
-      invalid: bad.size, options: optionTotal,
-      types: [...typeCounts.entries()].map(([k, v]) => `${k}: ${v}`).join(', '),
-      first: items.length ? localized(items[0], 'body', locale).slice(0, 120) : '',
-      errors,
-    });
+    const counts = clientCounts(parsed.items);
+    setBusy('preview');
+    try {
+      const res = await api<Rec>('/admin/questions/import/preview', {
+        method: 'POST',
+        body: buildQuestionImportBody(cascade, parsed.items, parsed.defaults),
+      });
+      const errors = formatErrors(res);
+      const invalid = Number(res.invalid ?? NaN);
+      setPreview({
+        fingerprint,
+        total: Number(res.total ?? parsed.items.length) || 0,
+        valid: Number(res.valid ?? parsed.items.length) || 0,
+        invalid: Number.isFinite(invalid) ? invalid : errors.length,
+        ...counts, errors,
+      });
+    } catch (e) {
+      const errors = formatErrors(e);
+      setPreview({
+        fingerprint, total: parsed.items.length, valid: 0,
+        invalid: parsed.items.length, ...counts,
+        errors: errors.length ? errors
+          : [e instanceof ApiError ? t(e.messageKey) : t('common.error.body')],
+      });
+    } finally { setBusy(null); }
   };
   const previewCurrent = preview !== null && preview.fingerprint === fingerprint;
-  const canCommit = previewCurrent && preview.invalid === 0 && preview.total > 0;
+  const canCommit = previewCurrent && preview.invalid === 0
+    && preview.errors.length === 0 && preview.total > 0 && busy === null;
   const commit = async () => {
-    const items = parse();
-    if (!items || !canCommit) return;
-    const questions = items.map((item) => ({
-      ...item,
-      subject_id: item.subject_id ?? (cascade.subject_id ? Number(cascade.subject_id) : undefined),
-      chapter_id: item.chapter_id ?? (cascade.chapter_id ? Number(cascade.chapter_id) : undefined),
-    }));
-    await run(async () => {
-      const res = await api<Rec>('/admin/questions/import', { method: 'POST', body: { questions } });
-      setCommitted(Number(res.imported ?? questions.length));
+    const parsed = parse();
+    if (!parsed || !canCommit) return;
+    setBusy('commit');
+    try {
+      // Items travel exactly as pasted; the server applies `defaults`.
+      const res = await api<Rec>('/admin/questions/import', {
+        method: 'POST',
+        body: buildQuestionImportBody(cascade, parsed.items, parsed.defaults),
+      });
+      setCommitted(Number(res.imported ?? parsed.items.length));
       setPreview(null);
-    }, 'common.doneOk');
+      toast(t('common.doneOk'));
+    } catch (e) {
+      // Per-index validation errors land in the preview area and block
+      // re-commit until a fresh preview passes.
+      const errors = formatErrors(e);
+      if (errors.length) {
+        const bad = new Set(questionImportErrors(e)
+          .map((err) => err.index).filter((i) => i !== null));
+        setPreview({
+          fingerprint, total: parsed.items.length,
+          valid: Math.max(0, parsed.items.length - bad.size),
+          invalid: bad.size || errors.length,
+          ...clientCounts(parsed.items), errors,
+        });
+      }
+      toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+    } finally { setBusy(null); }
   };
   return (
     <div className="ds-panel">
       <p className="u-text-2">{t('admin.importHint')} {t('adm.q.importTargetHint')}</p>
       <CascadePicker value={cascade} onChange={setCascade} />
+      <ImportDefaultsLine cascade={cascade} />
       <Field labelKey="admin.importJson">
         <textarea value={text} rows={10} className="mono" onChange={(e) => setText(e.target.value)} />
       </Field>
@@ -683,9 +801,10 @@ function JsonImport() {
               if (file) void file.text().then(setText);
             }} />
         </label>
-        <Button variant="secondary" icon="fileCheck" disabled={!text.trim()}
-          onClick={dryRun}>{t('adm.q.importDryRun')}</Button>
-        <Button variant={variant} icon="upload" loading={busy} disabled={!canCommit}
+        <Button variant="secondary" icon="fileCheck" disabled={!text.trim() || busy !== null}
+          loading={busy === 'preview'}
+          onClick={() => void dryRun()}>{t('adm.q.importDryRun')}</Button>
+        <Button variant={variant} icon="upload" loading={busy === 'commit'} disabled={!canCommit}
           onClick={() => void commit()}>{t('adm.q.importCommit')}</Button>
       </div>
       <p className="u-text-2">{t('adm.q.importCommitHint')}</p>
@@ -701,9 +820,13 @@ function JsonImport() {
               total: preview.total, valid: preview.valid,
               invalid: preview.invalid, options: preview.options,
             })}</strong>
+            <ImportDefaultsLine cascade={cascade} />
             {preview.types && <p className="u-mt-2">{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
             {preview.first && <p className="u-mt-2">{t('adm.q.importPreviewFirst', { body: preview.first })}</p>}
-            {!previewCurrent && <p className="u-mt-2">{t('adm.q.importCommitHint')}</p>}
+            {!previewCurrent && <p className="u-mt-2">{t('adm.q.importStalePreview')}</p>}
+            {previewCurrent && preview.invalid > 0 && (
+              <p className="u-mt-2">{t('adm.q.importMismatch')}</p>
+            )}
             {preview.errors.slice(0, 20).map((e, i) => <p key={i} className="u-mt-2">{e}</p>)}
           </div>
         </div>
@@ -803,6 +926,8 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       const res = await api<Rec>('/admin/questions/ai-import', {
         method: 'POST',
         body: {
+          track_id: cascade.track_id ? Number(cascade.track_id) : null,
+          level_id: cascade.level_id ? Number(cascade.level_id) : null,
           subject_id: Number(cascade.subject_id),
           chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
           text, count: Number(count) || 10,
@@ -824,6 +949,7 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       <p className="u-text-2">{t('adm.q.aiHint')}</p>
       {unavailable && <div className="alert warn" role="alert"><Icon name="alert" size={18} />{t('adm.q.aiUnavailable')}</div>}
       <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
+      <ImportDefaultsLine cascade={cascade} />
       <Field labelKey="adm.q.aiText">
         <textarea value={text} rows={8} onChange={(e) => setText(e.target.value)} />
       </Field>

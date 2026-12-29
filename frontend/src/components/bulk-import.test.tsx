@@ -83,8 +83,50 @@ describe('payload building', () => {
     expect(buildImportBody('plans', { items: [] }, 'secret'))
       .toEqual({ items: [], current_password: 'secret' });
     expect(bulkImportPath('questions')).toBe('/admin/questions/import');
-    expect(bulkImportPath('questions', true)).toBe('/admin/bulk-import/questions/preview');
+    expect(bulkImportPath('questions', true)).toBe('/admin/questions/import/preview');
     expect(bulkImportPath('vouchers')).toBe('/admin/bulk-import/vouchers');
+    expect(bulkImportPath('vouchers', true)).toBe('/admin/bulk-import/vouchers/preview');
+  });
+
+  it('questions: {items} converts to {questions}, defaults preserved', () => {
+    const defaults = { track_id: 2, level_id: 5, subject_id: 9, chapter_id: 12 };
+    expect(buildImportBody('questions', {
+      items: [{ subject_id: 9 }], defaults,
+    })).toEqual({ questions: [{ subject_id: 9 }], defaults });
+    expect(buildImportBody('questions', {
+      questions: [{ subject_id: 9 }], defaults,
+    })).toEqual({ questions: [{ subject_id: 9 }], defaults });
+    // Other kinds keep {items} as written.
+    expect(buildImportBody('exams', { items: [{ a: 1 }] }))
+      .toEqual({ items: [{ a: 1 }] });
+  });
+
+  it('questions preview/commit hit the question endpoints with defaults', async () => {
+    const calls: [string, unknown][] = [];
+    const apiFn = vi.fn(async (path: string, opts?: { body?: unknown }) => {
+      calls.push([path, opts?.body]);
+      return path.endsWith('/preview')
+        ? { preview: true, total: 1, valid: 0, invalid: 1,
+          errors: [{ index: 0, field: 'subject_id', message: 'outside level' }] }
+        : { imported: 1, ids: [42] };
+    });
+    const text = JSON.stringify({
+      items: [{ subject_id: 9, body_en: 'Q?' }],
+      defaults: { track_id: 2, level_id: 5 },
+    });
+    const preview = await runBulkImport('questions', text, true, apiFn);
+    const result = await runBulkImport('questions', text, false, apiFn);
+    expect(calls.map((c) => c[0])).toEqual([
+      '/admin/questions/import/preview', '/admin/questions/import',
+    ]);
+    expect(calls[0][1]).toEqual({
+      questions: [{ subject_id: 9, body_en: 'Q?' }],
+      defaults: { track_id: 2, level_id: 5 },
+    });
+    expect(calls[1][1]).toEqual(calls[0][1]);
+    expect(preview.errors).toEqual([
+      { index: 0, message: 'subject_id: outside level' }]);
+    expect(result.counts.find((c) => c.key === 'imported')?.value).toBe(1);
   });
 
   it('rejects empty / invalid / scalar JSON before any request', async () => {

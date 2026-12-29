@@ -37,7 +37,7 @@ class LearningController extends Controller
         $covered = $levels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
 
         return Question::query()
-            ->where('questions.status', 'active')
+            ->whereIn('questions.status', Question::LIVE_STATUSES)
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
             ->where('subjects.is_active', true)
             ->select('questions.*')

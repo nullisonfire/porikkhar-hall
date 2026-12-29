@@ -7,8 +7,9 @@
 //   POST /admin/bulk-import/{kind}           (commit)
 //   POST /admin/ai-import/{kind} {text} -> {import_id, proposal, ...}
 //        or a typed ai_not_configured error (JSON import still works).
-// Questions keep their existing endpoint (/admin/questions/import); only
-// the sample button is shared there. Unsafe sections (payments, orders,
+// Questions keep their existing endpoints (/admin/questions/import and
+// /admin/questions/import/preview, accepting {questions, defaults});
+// only the sample button is shared there. Unsafe sections (payments, orders,
 // subscriptions, audit) deliberately get no import UI.
 // Response parsing is tolerant (counts/errors may sit at the top level or
 // under data/result/summary) so a backend envelope tweak cannot blank
@@ -18,6 +19,7 @@ import { useApp } from '../context/AppContext';
 import { api, ApiError } from '../lib/api';
 import { str } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
+import { questionImportErrors } from '../lib/question-import';
 import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from './icons';
@@ -62,7 +64,9 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     case 'levels': return { items: [taxItem({ track_id: 1, is_free: false })] };
     case 'subjects': return { items: [taxItem({ level_id: 1 })] };
     case 'chapters': return { items: [taxItem({ subject_id: 1 })] };
-    case 'questions': return { questions: [{
+    case 'questions': return {
+      defaults: { track_id: 1, level_id: 1, subject_id: 1, chapter_id: 1 },
+      questions: [{
       subject_id: 1, chapter_id: 1,
       body_bn: 'প্রশ্ন (বাংলা)?', body_en: 'Question (English)?',
       type: 'single_choice', difficulty: 'medium', marks: 1,
@@ -142,21 +146,32 @@ export function parseImportText(text: string): ParsedImport {
 
 /** Wrap a bare array as {items:[...]} ({questions:[...]} for the existing
  *  questions endpoint); objects (nested taxonomy, {items}, {questions})
- *  travel as written. Unknown top-level fields are rejected server-side,
- *  so only the step-up current_password may ride along. */
+ *  travel as written. Questions also accept the generic {items:[...]}
+ *  shape: it is converted to {questions:[...]} with any `defaults`
+ *  (track/level/subject/chapter) preserved for the server to apply.
+ *  Unknown top-level fields are rejected server-side, so only the
+ *  step-up current_password may ride along. */
 export function buildImportBody(
   kind: BulkImportKind, value: unknown, password?: string,
 ): Rec {
-  const body: Rec = Array.isArray(value)
-    ? { [kind === 'questions' ? 'questions' : 'items']: value }
-    : { ...(value as Rec) };
+  let body: Rec;
+  if (Array.isArray(value)) {
+    body = { [kind === 'questions' ? 'questions' : 'items']: value };
+  } else if (kind === 'questions') {
+    const { items, ...rest } = value as Rec;
+    body = Array.isArray(rest.questions) || !Array.isArray(items)
+      ? { ...rest }
+      : { ...rest, questions: items };
+  } else {
+    body = { ...(value as Rec) };
+  }
   if (password) body.current_password = password;
   return body;
 }
 
 export const bulkImportPath = (kind: BulkImportKind, preview = false): string =>
-  kind === 'questions' && !preview
-    ? '/admin/questions/import'
+  kind === 'questions'
+    ? `/admin/questions/import${preview ? '/preview' : ''}`
     : `/admin/bulk-import/${kind}${preview ? '/preview' : ''}`;
 
 export interface ImportItemError { index: number | null; message: string }
@@ -308,6 +323,21 @@ export async function runBulkImport(
     if (e instanceof ApiError && e.status === 422 && e.data
       && typeof e.data === 'object' && Array.isArray((e.data as Rec).errors)) {
       return { ...summarizeImportResult(e.data), rejected: true };
+    }
+    // Questions commit may answer 422 with a Laravel fields bag instead
+    // (questions.{i}.subject_id) — surface it per item, zero writes.
+    if (e instanceof ApiError && e.status === 422) {
+      const errors = questionImportErrors(e);
+      if (errors.length) {
+        return {
+          counts: [{ key: 'errors', labelKey: 'adm.import.errors', value: errors.length }],
+          errors: errors.map((err) => ({
+            index: err.index,
+            message: err.field ? `${err.field}: ${err.message}` : err.message,
+          })),
+          rejected: true,
+        };
+      }
     }
     throw e;
   }

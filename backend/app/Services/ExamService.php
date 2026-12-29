@@ -268,7 +268,7 @@ class ExamService
         return DB::transaction(function () use ($user, $questionIds, $mode, $durationMinutes, $snapshot): ExamAttempt {
             $this->lockUserAndClearExpired((int) $user->id);
             $questions = Question::query()->whereIn('id', $questionIds)
-                ->where('status', 'active')->get()
+                ->whereIn('status', Question::LIVE_STATUSES)->get()
                 ->sortBy(fn (Question $q) => array_search($q->id, $questionIds, true))->values();
             if ($questions->isEmpty()) {
                 throw new ApiException('no_questions_available', 422, 'No questions are available for this selection.', 'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।');
@@ -789,7 +789,7 @@ class ExamService
         $coveredLevels = $subscriptionLevels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
 
         $query = Question::query()
-            ->where('questions.status', 'active')
+            ->whereIn('questions.status', Question::LIVE_STATUSES)
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
             ->select('questions.*')
             ->where(function ($q) use ($hasAllAccess, $coveredLevels): void {

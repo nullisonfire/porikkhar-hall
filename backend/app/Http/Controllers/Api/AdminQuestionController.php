@@ -8,6 +8,7 @@ use App\Models\Question;
 use App\Models\QuestionOption;
 use App\Support\AuditLogger;
 use App\Support\ConfirmPassword;
+use App\Support\QuestionCascade;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +40,8 @@ class AdminQuestionController extends Controller
         $request->validate([
             'per_page' => ['sometimes', 'integer', 'min:1', 'max:1000'],
             'page' => ['sometimes', 'integer', 'min:1'],
+            'track_id' => ['sometimes', 'integer', 'min:1'],
+            'level_id' => ['sometimes', 'integer', 'min:1'],
             'subject_id' => ['sometimes', 'integer', 'min:1'],
             'chapter_id' => ['sometimes', 'integer', 'min:1'],
             'type' => ['sometimes', 'string', 'max:50'],
@@ -48,23 +51,36 @@ class AdminQuestionController extends Controller
             'search' => ['sometimes', 'nullable', 'string', 'max:200'],
         ]);
 
-        $query = Question::query()->with('options');
+        $query = Question::query()->with(['options', 'subject.level.track', 'chapter'])
+            ->select('questions.*');
+
+        // Track/level live on the subject ancestry, not the question row.
+        if ($request->filled('track_id') || $request->filled('level_id')) {
+            $query->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+                ->join('levels', 'levels.id', '=', 'subjects.level_id');
+            if ($request->filled('level_id')) {
+                $query->where('subjects.level_id', (int) $request->query('level_id'));
+            }
+            if ($request->filled('track_id')) {
+                $query->where('levels.track_id', (int) $request->query('track_id'));
+            }
+        }
 
         foreach (['subject_id', 'chapter_id', 'type', 'difficulty', 'access_scope', 'status'] as $filter) {
             if ($request->filled($filter) && $this->hasColumn((new Question)->getTable(), $filter)) {
-                $query->where($filter, $request->query($filter));
+                $query->where('questions.'.$filter, $request->query($filter));
             }
         }
 
         if ($request->filled('search')) {
             $term = '%'.str_replace(['%', '_'], ['\%', '\_'], (string) $request->query('search')).'%';
-            $query->where(fn ($q) => $q->where('body_en', 'like', $term)->orWhere('body_bn', 'like', $term));
+            $query->where(fn ($q) => $q->where('questions.body_en', 'like', $term)->orWhere('questions.body_bn', 'like', $term));
         }
 
         $perPage = min(100, max(1, (int) $request->query('per_page', 50)));
         $sort = in_array($request->query('sort'), ['id', 'created_at', 'marks'], true)
             ? $request->query('sort') : 'id';
-        $page = $query->orderBy($sort, $request->query('direction') === 'asc' ? 'asc' : 'desc')
+        $page = $query->orderBy('questions.'.$sort, $request->query('direction') === 'asc' ? 'asc' : 'desc')
             ->paginate($perPage);
 
         return response()->json([
@@ -91,12 +107,12 @@ class AdminQuestionController extends Controller
 
         AuditLogger::log($request, 'questions.created', Question::class, $question->getKey());
 
-        return response()->json(['data' => $this->serialize($question->load('options'))], 201);
+        return response()->json(['data' => $this->serialize($question->load(['options', 'subject.level.track', 'chapter']))], 201);
     }
 
     public function show(Request $request, int $id): JsonResponse
     {
-        $question = Question::query()->with('options')->findOrFail($id);
+        $question = Question::query()->with(['options', 'subject.level.track', 'chapter'])->findOrFail($id);
 
         return response()->json(['data' => $this->serialize($question)]);
     }
@@ -119,7 +135,7 @@ class AdminQuestionController extends Controller
 
         AuditLogger::log($request, 'questions.updated', Question::class, $question->getKey());
 
-        return response()->json(['data' => $this->serialize($question->refresh()->load('options'))]);
+        return response()->json(['data' => $this->serialize($question->refresh()->load(['options', 'subject.level.track', 'chapter']))]);
     }
 
     /**
@@ -151,7 +167,7 @@ class AdminQuestionController extends Controller
             return response()->json([
                 'status' => 'ok', 'archived' => true, 'deleted' => false, 'forced' => false,
                 'usage' => $usage, 'counts' => $usage,
-                'data' => array_merge($this->serialize($question->refresh()->load('options')),
+                'data' => array_merge($this->serialize($question->refresh()->load(['options', 'subject.level.track', 'chapter'])),
                     ['usage' => $usage, 'counts' => $usage]),
                 'message_en' => 'Question was attempted, so it was archived instead of deleted.',
                 'message_bn' => 'প্রশ্নটি ব্যবহৃত হওয়ায় মুছে না ফেলে আর্কাইভ করা হয়েছে।',
@@ -249,74 +265,343 @@ class AdminQuestionController extends Controller
     }
 
     /**
-     * Bulk import. Body: { "questions": [ {...}, ... ] } or a bare JSON
-     * array. All-or-nothing: any invalid item aborts the whole import with
-     * per-index errors, so the bank never ends up half-imported.
+     * Bulk import. Body: { "questions": [...], "defaults": {...} },
+     * { "items": [...], "defaults": {...} } or a bare JSON array.
+     * `defaults` carries the cascade picked in the UI
+     * (track_id/level_id/subject_id/chapter_id, each nullable): subject
+     * and chapter defaults fill items that omit them, and every item's
+     * explicit subject/chapter must belong to the selected track/level
+     * (and to a selected default subject/chapter) or that item fails
+     * with a per-index error. All-or-nothing.
      */
     public function import(Request $request): JsonResponse
     {
-        $payload = $request->all();
-        $items = array_is_list($payload) ? $payload : ($payload['questions'] ?? null);
+        $plan = $this->planImport($request);
 
-        if (! is_array($items) || $items === []) {
-            throw ValidationException::withMessages([
-                'questions' => ['Provide a non-empty "questions" array.'],
-            ]);
+        if ($plan['errors'] !== []) {
+            throw ValidationException::withMessages($this->importErrorBag($plan['errors']));
         }
 
-        if (strlen((string) json_encode($items)) > 2 * 1024 * 1024) {
-            throw ValidationException::withMessages([
-                'questions' => ['Import payload is too large (max 2 MB).'],
-            ]);
-        }
-        if (count($items) > 200) {
-            throw ValidationException::withMessages([
-                'questions' => ['Import at most 200 questions at a time.'],
-            ]);
-        }
-
-        $validated = [];
-        $errors = [];
-        foreach ($items as $index => $item) {
-            if (! is_array($item)) {
-                $errors["questions.{$index}"] = ['Each question must be an object.'];
-                continue;
-            }
-            try {
-                $validated[$index] = $this->validateQuestion($item);
-            } catch (ValidationException $e) {
-                foreach ($e->errors() as $field => $messages) {
-                    $errors["questions.{$index}.{$field}"] = $messages;
-                }
-            }
-        }
-
-        if ($errors !== []) {
-            throw ValidationException::withMessages($errors);
-        }
-
+        $validated = $plan['validated'];
         $ids = DB::transaction(function () use ($validated) {
             $ids = [];
             foreach ($validated as $data) {
                 $question = $this->createQuestion($data);
                 $this->claimImage($data, $question);
-                $ids[] = $question->getKey();
+                $ids[] = (int) $question->getKey();
             }
 
             return $ids;
         });
 
-        \App\Models\ImportBatch::create([
+        $batch = \App\Models\ImportBatch::create([
             'user_id' => $request->user()->id, 'source' => 'json', 'status' => 'committed',
+            'subject_id' => $plan['defaults']['subject_id'],
+            'chapter_id' => $plan['defaults']['chapter_id'],
             'question_count' => count($ids),
-            'meta' => ['question_ids' => $ids],
+            'imported_count' => count($ids),
+            'meta' => [
+                'question_ids' => $ids,
+                'defaults' => $plan['defaults'],
+                'resolved' => $plan['resolved'],
+            ],
         ]);
-        AuditLogger::log($request, 'questions.imported', Question::class, null, ['count' => count($ids)]);
+        AuditLogger::log($request, 'questions.imported', Question::class, null,
+            ['count' => count($ids), 'defaults' => $plan['defaults']]);
 
         return response()->json([
             'imported' => count($ids),
             'ids' => $ids,
+            'import_batch_id' => (int) $batch->id,
+            'preview' => false,
+            'total' => $plan['total'],
+            'valid' => $plan['valid'],
+            'invalid' => $plan['invalid'],
+            'defaults' => $plan['defaults'],
+            'resolved' => $plan['resolved'],
         ], 201);
+    }
+
+    /**
+     * POST /admin/questions/import/preview — same payload and validation
+     * as import(), zero writes. Always 200:
+     * {preview:true,total,valid,invalid,errors:[{index,field,message,path}],
+     *  defaults:{...},resolved:[{index,track_id,level_id,subject_id,chapter_id}]}
+     */
+    public function importPreview(Request $request): JsonResponse
+    {
+        $plan = $this->planImport($request);
+
+        return response()->json([
+            'preview' => true,
+            'total' => $plan['total'],
+            'valid' => $plan['valid'],
+            'invalid' => $plan['invalid'],
+            'errors' => $plan['errors'],
+            'defaults' => $plan['defaults'],
+            'resolved' => $plan['resolved'],
+        ]);
+    }
+
+    /**
+     * Shared import/preview planning: extract items + defaults, apply
+     * defaults, resolve slugs, validate ancestry and each question.
+     * Queries only — never writes.
+     *
+     * @return array{total: int, valid: int, invalid: int,
+     *               errors: list<array{index: int, field: string, message: string, path: string}>,
+     *               defaults: array<string, ?int>,
+     *               resolved: list<array{index: int, track_id: ?int, level_id: ?int, subject_id: ?int, chapter_id: ?int}>,
+     *               validated: array<int, array<string, mixed>>}
+     */
+    private function planImport(Request $request): array
+    {
+        $payload = $request->all();
+        $isList = is_array($payload) && array_is_list($payload);
+        $items = $isList ? $payload : ($payload['questions'] ?? $payload['items'] ?? null);
+        [$defaults, $errors] = QuestionCascade::normalizeDefaults(
+            $isList ? null : ($payload['defaults'] ?? null));
+
+        $plan = [
+            'total' => 0, 'valid' => 0, 'invalid' => 0,
+            'errors' => $errors, 'defaults' => $defaults,
+            'resolved' => [], 'validated' => [],
+        ];
+
+        if (! is_array($items) || $items === [] || ! array_is_list($items)) {
+            $plan['errors'][] = QuestionCascade::error(-1, 'questions',
+                'Provide a non-empty "questions" array.');
+
+            return $plan;
+        }
+        $plan['total'] = count($items);
+        if (strlen((string) json_encode($items)) > 2 * 1024 * 1024) {
+            $plan['errors'][] = QuestionCascade::error(-1, 'questions',
+                'Import payload is too large (max 2 MB).');
+            $plan['invalid'] = $plan['total'];
+
+            return $plan;
+        }
+        if (count($items) > 200) {
+            $plan['errors'][] = QuestionCascade::error(-1, 'questions',
+                'Import at most 200 questions at a time.');
+            $plan['invalid'] = $plan['total'];
+
+            return $plan;
+        }
+
+        foreach ($items as $index => $item) {
+            if (! is_array($item) || array_is_list($item)) {
+                $plan['errors'][] = [
+                    'index' => $index, 'field' => 'questions',
+                    'message' => 'Each question must be an object.',
+                    'path' => "questions.{$index}",
+                ];
+                $plan['resolved'][] = ['index' => $index] + array_fill_keys(QuestionCascade::FIELDS, null);
+                $plan['invalid']++;
+                continue;
+            }
+
+            [$prepared, $resolved, $itemErrors] = $this->prepareImportItem($item, $defaults);
+            $plan['resolved'][] = ['index' => $index] + $resolved;
+
+            try {
+                $validated = $this->validateQuestion($prepared);
+            } catch (ValidationException $e) {
+                $validated = null;
+                foreach ($e->errors() as $field => $messages) {
+                    // One message per field per item: the cascade
+                    // message (added first) is the actionable one.
+                    if (! isset($itemErrors[$field])) {
+                        $itemErrors[$field] = $messages[0];
+                    }
+                }
+            }
+
+            if ($itemErrors !== []) {
+                foreach ($itemErrors as $field => $message) {
+                    $plan['errors'][] = QuestionCascade::error($index, $field, $message);
+                }
+                $plan['invalid']++;
+                continue;
+            }
+            $plan['validated'][$index] = $validated;
+            $plan['valid']++;
+        }
+
+        // Incoherent defaults invalidate the whole payload even if an
+        // item somehow slipped past the per-item checks.
+        if ($errors !== []) {
+            $plan['invalid'] = $plan['total'];
+            $plan['valid'] = 0;
+            $plan['validated'] = [];
+        }
+
+        return $plan;
+    }
+
+    /**
+     * Apply defaults + slug resolution to one import item and check its
+     * cascade against the selected defaults.
+     *
+     * @param  array<string, mixed>  $item
+     * @param  array<string, ?int>  $defaults
+     * @return array{0: array<string, mixed>, 1: array<string, ?int>, 2: array<string, string>}
+     *         [prepared item for validateQuestion, resolved cascade, field => message]
+     */
+    private function prepareImportItem(array $item, array $defaults): array
+    {
+        $errors = [];
+        $prepared = $item;
+
+        // Explicit cascade ids on the item (track/level are check-only,
+        // never stored). Non-integer ids are left for validateQuestion
+        // to reject; they simply do not participate in ancestry checks.
+        $explicit = [];
+        foreach (QuestionCascade::FIELDS as $field) {
+            $explicit[$field] = array_key_exists($field, $item) && $item[$field] !== null && $item[$field] !== ''
+                ? QuestionCascade::positiveInt($item[$field])
+                : null;
+            if (array_key_exists($field, $item) && $item[$field] !== null && $item[$field] !== ''
+                && $explicit[$field] === null) {
+                $errors[$field] = "{$field} must be a positive integer.";
+            }
+        }
+
+        // Selected defaults are a constraint, not a suggestion: an
+        // explicit track/level that disagrees with the picker fails.
+        foreach (['track_id', 'level_id'] as $field) {
+            if ($explicit[$field] !== null && $defaults[$field] !== null
+                && $explicit[$field] !== $defaults[$field]) {
+                $errors[$field] = "Question {$field} does not match the selected "
+                    .str_replace('_id', '', $field).'.';
+            }
+        }
+        $trackId = $defaults['track_id'] ?? $explicit['track_id'];
+        $levelId = $defaults['level_id'] ?? $explicit['level_id'];
+
+        // --- Subject: explicit id, slug, chapter ancestry, then default.
+        $subjectId = $explicit['subject_id'];
+        $subjectSlug = isset($item['subject_slug']) && is_string($item['subject_slug'])
+            ? trim($item['subject_slug']) : null;
+        if ($subjectSlug !== null && $subjectSlug !== '') {
+            if ($subjectId !== null) {
+                $slugOf = DB::table('subjects')->where('id', $subjectId)->value('slug');
+                if ($slugOf !== null && $slugOf !== $subjectSlug) {
+                    $errors['subject_slug'] = 'subject_slug does not match subject_id.';
+                }
+            } else {
+                [$subjectId, $slugError] = QuestionCascade::resolveSubjectSlug($subjectSlug, $levelId, $trackId);
+                if ($slugError !== null) {
+                    $errors['subject_slug'] = $slugError;
+                }
+            }
+        }
+
+        // --- Chapter: explicit id, slug (scoped by subject), then default.
+        $chapterId = $explicit['chapter_id'];
+        $chapterSlug = isset($item['chapter_slug']) && is_string($item['chapter_slug'])
+            ? trim($item['chapter_slug']) : null;
+        if ($chapterSlug !== null && $chapterSlug !== '') {
+            if ($chapterId !== null) {
+                $slugOf = DB::table('chapters')->where('id', $chapterId)->value('slug');
+                if ($slugOf !== null && $slugOf !== $chapterSlug) {
+                    $errors['chapter_slug'] = 'chapter_slug does not match chapter_id.';
+                }
+            } else {
+                [$chapterId, $slugError] = QuestionCascade::resolveChapterSlug(
+                    $chapterSlug, $subjectId ?? $defaults['subject_id'], $levelId, $trackId);
+                if ($slugError !== null) {
+                    $errors['chapter_slug'] = $slugError;
+                }
+            }
+        }
+
+        // A known chapter pins the subject when the item omitted it.
+        if ($subjectId === null && $chapterId !== null && ! isset($errors['subject_slug'])) {
+            $subjectId = QuestionCascade::chapterAncestry($chapterId)['subject_id'] ?? null;
+        }
+        // Defaults fill only what the item (and its slugs) left blank:
+        // a failed slug resolution must not silently fall back.
+        if ($subjectId === null && ($subjectSlug === null || $subjectSlug === '')) {
+            $subjectId = $defaults['subject_id'];
+        }
+        if ($chapterId === null && ($chapterSlug === null || $chapterSlug === '')) {
+            $chapterId = $defaults['chapter_id'];
+            if ($subjectId === null && $chapterId !== null) {
+                $subjectId = QuestionCascade::chapterAncestry($chapterId)['subject_id'] ?? null;
+            }
+        }
+
+        // Explicit subject/chapter must sit inside the selected cascade.
+        if ($subjectId !== null && $defaults['subject_id'] !== null
+            && $subjectId !== $defaults['subject_id'] && ! isset($errors['subject_id'])) {
+            $errors['subject_id'] = 'Subject does not match the selected subject.';
+        }
+        if ($chapterId !== null && $defaults['chapter_id'] !== null
+            && $chapterId !== $defaults['chapter_id'] && ! isset($errors['chapter_id'])) {
+            $errors['chapter_id'] = 'Chapter does not match the selected chapter.';
+        }
+        foreach (QuestionCascade::check($trackId, $levelId, $subjectId, $chapterId) as $field => $message) {
+            // Attribute ancestry failures to the item field that broke
+            // the cascade; defaults-level incoherence is already
+            // reported globally and must not be re-blamed per item
+            // unless the item's own subject/chapter is outside it.
+            if ($field === 'level_id' && $subjectId === null && $chapterId === null) {
+                continue;
+            }
+            $errors[$field] ??= $message;
+        }
+
+        // Resolved cascade for the response: picker wins, else the
+        // item, else derived from subject ancestry.
+        $ancestry = $subjectId !== null ? QuestionCascade::subjectAncestry($subjectId) : null;
+        $resolved = [
+            'track_id' => $trackId ?? $ancestry['track_id'] ?? null,
+            'level_id' => $levelId ?? $ancestry['level_id'] ?? null,
+            'subject_id' => $subjectId,
+            'chapter_id' => $chapterId,
+        ];
+
+        // Prepared item: resolved ids in, slugs out, picker track/level
+        // attached so validateQuestion re-checks the full ancestry.
+        unset($prepared['subject_slug'], $prepared['chapter_slug'],
+            $prepared['track_slug'], $prepared['level_slug']);
+        if ($subjectId !== null) {
+            $prepared['subject_id'] = $subjectId;
+        }
+        if ($chapterId !== null) {
+            $prepared['chapter_id'] = $chapterId;
+        } elseif (array_key_exists('chapter_id', $item) && $item['chapter_id'] === null) {
+            $prepared['chapter_id'] = null;
+        }
+        $prepared['track_id'] = $explicit['track_id'] ?? $defaults['track_id'];
+        $prepared['level_id'] = $explicit['level_id'] ?? $defaults['level_id'];
+        if ($prepared['track_id'] === null) {
+            unset($prepared['track_id']);
+        }
+        if ($prepared['level_id'] === null) {
+            unset($prepared['level_id']);
+        }
+
+        return [$prepared, $resolved, $errors];
+    }
+
+    /**
+     * Preview error list -> ValidationException bag for import():
+     * questions.{i}.{field} per item, defaults.{field} for defaults.
+     *
+     * @param  list<array{index: int, field: string, message: string, path: string}>  $errors
+     * @return array<string, list<string>>
+     */
+    private function importErrorBag(array $errors): array
+    {
+        $bag = [];
+        foreach ($errors as $error) {
+            $bag[$error['path']][] = $error['message'];
+        }
+
+        return $bag;
     }
 
     /** POST /admin/questions/bulk-status */
@@ -337,16 +622,126 @@ class AdminQuestionController extends Controller
 
     // ------------------------------------------------------------------
 
+    /**
+     * Resolve track/level/subject/chapter slugs in a create/update
+     * payload to ids (scoped by the supplied ancestors; ambiguous or
+     * unknown slugs are validation errors, never guesses). Import items
+     * arrive here already resolved by prepareImportItem().
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function resolveCascadeSlugs(array $input, bool $creating): array
+    {
+        $errors = [];
+        $slug = fn (string $field): ?string => isset($input[$field]) && is_string($input[$field])
+            && trim($input[$field]) !== '' ? trim($input[$field]) : null;
+
+        if (($trackSlug = $slug('track_slug')) !== null) {
+            $ids = DB::table('tracks')->where('slug', $trackSlug)->pluck('id')
+                ->map(fn ($id) => (int) $id)->all();
+            if (count($ids) !== 1) {
+                $errors['track_slug'] = [count($ids) === 0
+                    ? "No track with slug \"{$trackSlug}\" exists."
+                    : "Track slug \"{$trackSlug}\" matches multiple tracks; use track_id."];
+            } elseif (! empty($input['track_id']) && (int) $input['track_id'] !== $ids[0]) {
+                $errors['track_slug'] = ['track_slug does not match track_id.'];
+            } else {
+                $input['track_id'] = $ids[0];
+            }
+        }
+
+        if (($levelSlug = $slug('level_slug')) !== null) {
+            $query = DB::table('levels')->where('slug', $levelSlug);
+            if (! empty($input['track_id'])) {
+                $query->where('track_id', (int) $input['track_id']);
+            }
+            $ids = $query->pluck('id')->map(fn ($id) => (int) $id)->all();
+            if (count($ids) !== 1) {
+                $errors['level_slug'] = [count($ids) === 0
+                    ? "No level with slug \"{$levelSlug}\" exists in the selected track."
+                    : "Level slug \"{$levelSlug}\" matches multiple levels; select a track or use level_id."];
+            } elseif (! empty($input['level_id']) && (int) $input['level_id'] !== $ids[0]) {
+                $errors['level_slug'] = ['level_slug does not match level_id.'];
+            } else {
+                $input['level_id'] = $ids[0];
+            }
+        }
+
+        $trackId = QuestionCascade::positiveInt($input['track_id'] ?? null);
+        $levelId = QuestionCascade::positiveInt($input['level_id'] ?? null);
+
+        if (($subjectSlug = $slug('subject_slug')) !== null) {
+            if (! empty($input['subject_id'])) {
+                $slugOf = DB::table('subjects')->where('id', (int) $input['subject_id'])->value('slug');
+                if ($slugOf !== null && $slugOf !== $subjectSlug) {
+                    $errors['subject_slug'] = ['subject_slug does not match subject_id.'];
+                }
+            } else {
+                [$subjectId, $slugError] = QuestionCascade::resolveSubjectSlug($subjectSlug, $levelId, $trackId);
+                if ($slugError !== null) {
+                    $errors['subject_slug'] = [$slugError];
+                } else {
+                    $input['subject_id'] = $subjectId;
+                }
+            }
+        }
+
+        if (($chapterSlug = $slug('chapter_slug')) !== null) {
+            if (! empty($input['chapter_id'])) {
+                $slugOf = DB::table('chapters')->where('id', (int) $input['chapter_id'])->value('slug');
+                if ($slugOf !== null && $slugOf !== $chapterSlug) {
+                    $errors['chapter_slug'] = ['chapter_slug does not match chapter_id.'];
+                }
+            } else {
+                [$chapterId, $slugError] = QuestionCascade::resolveChapterSlug(
+                    $chapterSlug,
+                    QuestionCascade::positiveInt($input['subject_id'] ?? null),
+                    $levelId,
+                    $trackId,
+                );
+                if ($slugError !== null) {
+                    $errors['chapter_slug'] = [$slugError];
+                } else {
+                    $input['chapter_id'] = $chapterId;
+                }
+            }
+        }
+
+        if ($errors !== []) {
+            throw ValidationException::withMessages($errors);
+        }
+
+        // A chapter pins its subject on create when subject was omitted.
+        if ($creating && empty($input['subject_id']) && ! empty($input['chapter_id'])) {
+            $subjectId = QuestionCascade::chapterAncestry((int) $input['chapter_id'])['subject_id'] ?? null;
+            if ($subjectId !== null) {
+                $input['subject_id'] = $subjectId;
+            }
+        }
+
+        return $input;
+    }
+
     /** @param array<string, mixed> $input @return array<string, mixed> */
     private function validateQuestion(array $input, bool $creating = true, ?Question $existing = null): array
     {
+        $input = $this->resolveCascadeSlugs($input, $creating);
         $req = $creating ? 'required' : 'sometimes';
         // Merged type (V-8): PATCH type alone is judged with stored fields.
         $mergedType = (string) ($input['type'] ?? $existing?->type ?? 'single_choice');
 
         $validator = Validator::make($input, [
+            // track_id/level_id are check-only cascade picks: validated
+            // against the subject ancestry, never stored on the question.
+            'track_id' => ['sometimes', 'nullable', 'integer', 'min:1', Rule::exists('tracks', 'id')],
+            'level_id' => ['sometimes', 'nullable', 'integer', 'min:1', Rule::exists('levels', 'id')],
+            'track_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'level_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
             'subject_id' => [$req, 'integer', 'min:1', Rule::exists('subjects', 'id')],
+            'subject_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
             'chapter_id' => ['sometimes', 'nullable', 'integer', 'min:1', Rule::exists('chapters', 'id')],
+            'chapter_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
             'type' => [$creating ? 'sometimes' : 'sometimes', Rule::in(self::TYPES)],
             'difficulty' => ['sometimes', Rule::in(self::DIFFICULTIES)],
             'access_scope' => ['sometimes', Rule::in(self::ACCESS_SCOPES)],
@@ -396,6 +791,26 @@ class AdminQuestionController extends Controller
                 $chapterSubject = DB::table('chapters')->where('id', $mergedChapter)->value('subject_id');
                 if ($chapterSubject !== null && (int) $chapterSubject !== (int) $mergedSubject) {
                     $validator->errors()->add('chapter_id', 'Chapter does not belong to the subject.');
+                }
+            }
+            // Full cascade coherence: a supplied track/level pick must
+            // contain the merged subject/chapter (chapter -> subject ->
+            // level -> track), on create, update and import alike.
+            $cascadeTrack = QuestionCascade::positiveInt($input['track_id'] ?? null);
+            $cascadeLevel = QuestionCascade::positiveInt($input['level_id'] ?? null);
+            if ($cascadeTrack !== null || $cascadeLevel !== null) {
+                $checkSubject = QuestionCascade::positiveInt($mergedSubject);
+                $checkChapter = QuestionCascade::positiveInt($mergedChapter);
+                foreach (QuestionCascade::check($cascadeTrack, $cascadeLevel, $checkSubject, $checkChapter) as $field => $message) {
+                    // Existence is the exists: rule's job, and the
+                    // chapter/subject pair is reported just above.
+                    if (str_contains($message, 'does not exist')
+                        || $message === 'Chapter does not belong to the subject.') {
+                        continue;
+                    }
+                    if (! $validator->errors()->has($field)) {
+                        $validator->errors()->add($field, $message);
+                    }
                 }
             }
             // Numeric needs an answer in merged state (PATCH-to-numeric too).
@@ -485,7 +900,9 @@ class AdminQuestionController extends Controller
     /** @param array<string, mixed> $data @return array<string, mixed> */
     private function writableQuestion(array $data, bool $creating = true): array
     {
-        unset($data['options']);
+        unset($data['options'], $data['track_id'], $data['level_id'],
+            $data['track_slug'], $data['level_slug'],
+            $data['subject_slug'], $data['chapter_slug']);
         if ($creating) {
             // Defaults on create only: PATCH must never reset fields (S-40).
             $data += [
@@ -535,10 +952,29 @@ class AdminQuestionController extends Controller
         }
     }
 
-    /** Admin shape: includes is_correct. Never use for students. */
+    /**
+     * Admin shape: includes is_correct. Never use for students.
+     * track/level ids and names are derived via subject ancestry so
+     * the editor cascade can prefill from any question payload.
+     */
     private function serialize(Question $question): array
     {
+        $question->loadMissing(['subject.level.track', 'chapter']);
         $data = $question->attributesToArray();
+        $subject = $question->subject;
+        $level = $subject?->level;
+        $track = $level?->track;
+        $chapter = $question->chapter;
+        $data['track_id'] = $track !== null ? (int) $track->id : null;
+        $data['level_id'] = $level !== null ? (int) $level->id : null;
+        $data['track_name_en'] = $track?->name_en;
+        $data['track_name_bn'] = $track?->name_bn;
+        $data['level_name_en'] = $level?->name_en;
+        $data['level_name_bn'] = $level?->name_bn;
+        $data['subject_name_en'] = $subject?->name_en;
+        $data['subject_name_bn'] = $subject?->name_bn;
+        $data['chapter_name_en'] = $chapter?->name_en;
+        $data['chapter_name_bn'] = $chapter?->name_bn;
         $options = $question->relationLoaded('options')
             ? $question->options
             : $question->options()->get();

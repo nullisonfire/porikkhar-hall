@@ -129,6 +129,9 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     Route::post('/questions/import', [AdminQuestionController::class, 'import'])
         ->middleware(['permission:import_questions', 'throttle:ai-import'])
         ->name('questions.import');
+    Route::post('/questions/import/preview', [AdminQuestionController::class, 'importPreview'])
+        ->middleware(['permission:import_questions', 'throttle:ai-import'])
+        ->name('questions.import.preview');
 });
 
 // === 4. Exam / Commerce / Support / Uploads (Part C) =====================

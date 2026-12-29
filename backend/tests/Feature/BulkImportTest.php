@@ -109,7 +109,7 @@ class BulkImportTest extends TestCase
         $list->assertOk();
         $kinds = collect($list->json('data'))->pluck('kind')->all();
         $this->assertSame(
-            ['taxonomy', 'tracks', 'levels', 'subjects', 'chapters', 'exams', 'plans', 'payment-accounts',
+            ['taxonomy', 'tracks', 'levels', 'subjects', 'chapters', 'questions', 'exams', 'plans', 'payment-accounts',
                 'vouchers', 'announcements', 'canned-replies', 'email-templates', 'policies', 'users'],
             $kinds);
 

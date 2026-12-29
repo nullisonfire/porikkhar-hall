@@ -13,8 +13,8 @@ approve via `POST /api/admin/imports/{id}/approve` or confirm in UI).
 
 Kinds: `taxonomy` (nested tracks>levels>subjects>chapters, idempotent upsert
 by slug/name within parent), `tracks`, `levels`, `subjects`, `chapters`
-(flat, parent by id or `*_slug`), `questions` (existing
-`/admin/questions/import`), `exams` (optional `question_ids`),
+(flat, parent by id or `*_slug`), `questions`
+(`/admin/questions/import` + `/preview`), `exams` (optional `question_ids`),
 `plans`, `payment-accounts`, `vouchers` (codes stored hashed only),
 `announcements`, `canned-replies`, `email-templates`, `policies`, `users`
 (no passwords in JSON — random password + reset/invite; admin role root-only).
@@ -30,3 +30,14 @@ Not importable by design: payments, orders, subscriptions, audit logs
 Step-up password: payment-accounts and vouchers always; plans with promo and
 users with admin items when applicable. Permissions match each section's
 manage permission (taxonomy needs all four manage_tracks/levels/subjects/chapters).
+
+Question import cascade: the track/level/subject/chapter picked in the import
+UI travel as `defaults:{track_id,level_id,subject_id,chapter_id}` in both
+preview and commit. Defaults fill `subject_id`/`chapter_id` only where an item
+omits them; an item whose own subject/chapter does not belong to the selected
+track/level is rejected with a per-index error (never silently re-homed).
+`subject_slug`/`chapter_slug` resolve within the selected ancestry. Question
+rows derive `track_id`/`level_id` (+ bn/en names) from subject ancestry, so
+the editor and bank filters always show the real track/level. Statuses
+`published` and `active` are both live for exam pools, catalog counts and
+entitlement.

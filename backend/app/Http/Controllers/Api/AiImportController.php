@@ -12,12 +12,14 @@ use App\Models\QuestionOption;
 use App\Services\R2Signer;
 use App\Services\SettingsService;
 use App\Support\AuditLogger;
+use App\Support\QuestionCascade;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 /**
@@ -72,7 +74,7 @@ class AiImportController extends Controller
 
     public function __construct(private readonly SettingsService $settings) {}
 
-    /** POST /admin/questions/ai-import {subject_id, chapter_id?, text?, image_attachment_id?, count?} */
+    /** POST /admin/questions/ai-import {track_id?, level_id?, subject_id, chapter_id?, text?, image_attachment_id?, count?} */
     public function aiImport(Request $request): JsonResponse
     {
         if (! $this->settings->flagEnabled('ai_import', false)) {
@@ -84,6 +86,8 @@ class AiImportController extends Controller
         }
 
         $v = $request->validate([
+            'track_id' => ['nullable', 'integer', 'min:1', 'exists:tracks,id'],
+            'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
             'subject_id' => ['required', 'integer', 'min:1', 'exists:subjects,id'],
             'chapter_id' => ['nullable', 'integer', 'min:1', 'exists:chapters,id'],
             'text' => ['nullable', 'string', 'max:50000'],
@@ -95,12 +99,25 @@ class AiImportController extends Controller
         if (empty($v['text']) && empty($v['image_attachment_id'])) {
             throw new ApiException('validation_failed', 422, 'Provide text or an image attachment to extract questions from.', 'প্রশ্ন বের করতে টেক্সট বা ছবি দিন।');
         }
-        if (! empty($v['chapter_id'])) {
-            $chapterSubject = DB::table('chapters')->where('id', (int) $v['chapter_id'])->value('subject_id');
-            if ((int) $chapterSubject !== (int) $v['subject_id']) {
-                throw new ApiException('validation_failed', 422, 'Chapter does not belong to the subject.', 'অধ্যায়টি এই বিষয়ের নয়।');
-            }
+        // Cascade coherence before any AI call: the picked track/level
+        // must contain the subject/chapter (flag/key checks above keep
+        // their existing precedence).
+        $cascadeErrors = QuestionCascade::check(
+            isset($v['track_id']) ? (int) $v['track_id'] : null,
+            isset($v['level_id']) ? (int) $v['level_id'] : null,
+            (int) $v['subject_id'],
+            isset($v['chapter_id']) ? (int) $v['chapter_id'] : null,
+        );
+        if ($cascadeErrors !== []) {
+            throw ValidationException::withMessages(
+                array_map(fn (string $m) => [$m], $cascadeErrors));
         }
+        $defaults = [
+            'track_id' => isset($v['track_id']) ? (int) $v['track_id'] : null,
+            'level_id' => isset($v['level_id']) ? (int) $v['level_id'] : null,
+            'subject_id' => (int) $v['subject_id'],
+            'chapter_id' => isset($v['chapter_id']) ? (int) $v['chapter_id'] : null,
+        ];
 
         $count = (int) ($v['count'] ?? 10);
         $prompt = "Extract up to {$count} multiple-choice questions from the provided material. "
@@ -146,7 +163,9 @@ class AiImportController extends Controller
             'chapter_id' => $v['chapter_id'] ?? null,
             'draft_questions' => json_encode($drafts),
             'question_count' => count($drafts),
-            'meta' => ['model' => $model, 'requested_count' => $count],
+            'meta' => ['model' => $model, 'requested_count' => $count,
+                'track_id' => $defaults['track_id'], 'level_id' => $defaults['level_id'],
+                'defaults' => $defaults],
         ]);
         AuditLogger::log($request, 'questions.ai_import_drafted', ImportBatch::class, $batch->id, ['count' => count($drafts)]);
 
@@ -185,8 +204,40 @@ class AiImportController extends Controller
         $v = $request->validate([
             'text' => ['required', 'string', 'min:1', 'max:50000'],
             'locale' => ['nullable', Rule::in(['bn', 'en', 'both'])],
+            'defaults' => ['nullable', 'array'],
+            'track_id' => ['nullable', 'integer', 'min:1'],
+            'level_id' => ['nullable', 'integer', 'min:1'],
+            'subject_id' => ['nullable', 'integer', 'min:1'],
+            'chapter_id' => ['nullable', 'integer', 'min:1'],
         ]);
         $locale = $v['locale'] ?? 'both';
+
+        // Questions proposals may carry the UI cascade as defaults
+        // (top-level ids are accepted as shorthand). Validate the
+        // cascade itself before spending an AI call; item ancestry is
+        // checked in validateProposal().
+        $defaults = null;
+        if ($kind === 'questions') {
+            $rawDefaults = is_array($v['defaults'] ?? null) ? $v['defaults'] : [];
+            foreach (QuestionCascade::FIELDS as $field) {
+                if (isset($v[$field]) && ! isset($rawDefaults[$field])) {
+                    $rawDefaults[$field] = $v[$field];
+                }
+            }
+            if ($rawDefaults !== []) {
+                [$defaults, $defaultsErrors] = QuestionCascade::normalizeDefaults($rawDefaults);
+                if ($defaultsErrors !== []) {
+                    $bag = [];
+                    foreach ($defaultsErrors as $error) {
+                        $bag[$error['path']][] = $error['message'];
+                    }
+                    throw ValidationException::withMessages($bag);
+                }
+                if (collect($defaults)->every(fn ($id) => $id === null)) {
+                    $defaults = null;
+                }
+            }
+        }
 
         $prompt = "You convert source material into a bulk-import payload for \"{$kind}\" on an MCQ exam platform. "
             .'Reply with ONLY valid JSON (no markdown fences, no commentary) matching exactly this shape: '
@@ -219,7 +270,7 @@ class AiImportController extends Controller
                 'AI ভুল JSON দিয়েছে। আবার চেষ্টা করুন।', ['kind' => $kind]);
         }
 
-        [$proposal, $counts, $errors] = $this->validateProposal($kind, $decoded);
+        [$proposal, $counts, $errors] = $this->validateProposal($kind, $decoded, $defaults);
         if (($counts['valid'] ?? 0) === 0) {
             throw new ApiException('ai_invalid_response', 422,
                 'AI proposal contained no valid items.',
@@ -227,14 +278,22 @@ class AiImportController extends Controller
                 ['kind' => $kind, 'counts' => $counts, 'errors' => $errors]);
         }
 
+        if ($defaults !== null) {
+            $proposal['defaults'] = $defaults;
+        }
         $batch = ImportBatch::create([
             'user_id' => $request->user()->id,
             'source' => 'ai:'.$kind,
             'status' => 'pending',
+            'subject_id' => $defaults['subject_id'] ?? null,
+            'chapter_id' => $defaults['chapter_id'] ?? null,
             'draft_questions' => json_encode($proposal),
             'question_count' => (int) $counts['valid'],
             'meta' => ['kind' => $kind, 'model' => $model, 'locale' => $locale,
-                'counts' => $counts, 'errors' => $errors],
+                'counts' => $counts, 'errors' => $errors,
+                'track_id' => $defaults['track_id'] ?? null,
+                'level_id' => $defaults['level_id'] ?? null,
+                'defaults' => $defaults],
         ]);
         AuditLogger::log($request, 'ai_import.proposed', ImportBatch::class, $batch->id,
             ['kind' => $kind, 'counts' => $counts]);
@@ -243,7 +302,9 @@ class AiImportController extends Controller
             'AI proposal ready. Review it before committing; nothing has been imported yet.',
             'AI প্রস্তাব তৈরি। কমিটের আগে যাচাই করুন; এখনো কিছু আমদানি হয়নি।',
             ['import_id' => (int) $batch->id, 'kind' => $kind, 'status' => 'pending',
-                'proposal' => $proposal, 'counts' => $counts, 'errors' => $errors],
+                'proposal' => $proposal, 'counts' => $counts, 'errors' => $errors,
+                'defaults' => $defaults,
+                'import_batch' => $this->serializeBatch($batch, false)],
             201,
         );
     }
@@ -283,7 +344,8 @@ class AiImportController extends Controller
      *
      * @return array{0: array<string, mixed>, 1: array<string, int>, 2: list<array<string, mixed>>}
      */
-    private function validateProposal(string $kind, array $decoded): array
+    /** @param array<string, ?int>|null $defaults Question cascade defaults (questions kind only). */
+    private function validateProposal(string $kind, array $decoded, ?array $defaults = null): array
     {
         $errors = [];
         if ($kind === 'taxonomy') {
@@ -308,6 +370,9 @@ class AiImportController extends Controller
         $invalid = 0;
         foreach (array_slice(is_array($items) ? $items : [], 0, 200) as $i => $item) {
             $row = is_array($item) ? $this->validateItem($kind, $spec, $item, $i, $errors) : null;
+            if ($row !== null && $kind === 'questions' && $defaults !== null) {
+                $row = $this->applyQuestionDefaults($row, $defaults, $i, $errors);
+            }
             if ($row === null) {
                 $invalid++;
                 if (! is_array($item)) {
@@ -322,6 +387,102 @@ class AiImportController extends Controller
         return [['items' => $clean],
             ['total' => count($clean) + $invalid, 'valid' => count($clean), 'invalid' => $invalid],
             $errors];
+    }
+
+    /**
+     * Apply cascade defaults to one AI question proposal item: fill a
+     * missing subject/chapter from defaults, resolve slugs inside the
+     * selected cascade, and drop items whose explicit subject/chapter
+     * sits outside it (reported per index, like other proposal errors).
+     *
+     * @param  array<string, mixed>  $row
+     * @param  array<string, ?int>  $defaults
+     * @param  list<array<string, mixed>>  $errors
+     * @return array<string, mixed>|null
+     */
+    private function applyQuestionDefaults(array $row, array $defaults, int $index, array &$errors): ?array
+    {
+        $itemErrors = [];
+        foreach (['track_id', 'level_id'] as $field) {
+            if (isset($row[$field]) && $defaults[$field] !== null
+                && (int) $row[$field] !== $defaults[$field]) {
+                $itemErrors[$field] = "Question {$field} does not match the selected "
+                    .str_replace('_id', '', $field).'.';
+            }
+        }
+
+        $subjectId = isset($row['subject_id']) ? (int) $row['subject_id'] : null;
+        if ($subjectId === null && ! empty($row['subject_slug'])) {
+            [$subjectId, $slugError] = QuestionCascade::resolveSubjectSlug(
+                (string) $row['subject_slug'], $defaults['level_id'], $defaults['track_id']);
+            if ($slugError !== null) {
+                $itemErrors['subject_slug'] = $slugError;
+            }
+        }
+        $chapterId = isset($row['chapter_id']) ? (int) $row['chapter_id'] : null;
+        if ($chapterId === null && ! empty($row['chapter_slug'])) {
+            [$chapterId, $slugError] = QuestionCascade::resolveChapterSlug(
+                (string) $row['chapter_slug'],
+                $subjectId ?? $defaults['subject_id'],
+                $defaults['level_id'],
+                $defaults['track_id']);
+            if ($slugError !== null) {
+                $itemErrors['chapter_slug'] = $slugError;
+            }
+        }
+        if ($subjectId === null && $chapterId !== null && ! isset($itemErrors['subject_slug'])) {
+            $subjectId = QuestionCascade::chapterAncestry($chapterId)['subject_id'] ?? null;
+        }
+        if ($subjectId === null && empty($row['subject_slug'])) {
+            $subjectId = $defaults['subject_id'];
+        }
+        if ($chapterId === null && empty($row['chapter_slug'])) {
+            $chapterId = $defaults['chapter_id'];
+            if ($subjectId === null && $chapterId !== null) {
+                $subjectId = QuestionCascade::chapterAncestry($chapterId)['subject_id'] ?? null;
+            }
+        }
+
+        if ($subjectId !== null && $defaults['subject_id'] !== null
+            && $subjectId !== $defaults['subject_id']) {
+            $itemErrors['subject_id'] ??= 'Subject does not match the selected subject.';
+        }
+        if ($chapterId !== null && $defaults['chapter_id'] !== null
+            && $chapterId !== $defaults['chapter_id']) {
+            $itemErrors['chapter_id'] ??= 'Chapter does not match the selected chapter.';
+        }
+        foreach (QuestionCascade::check($defaults['track_id'], $defaults['level_id'], $subjectId, $chapterId) as $field => $message) {
+            if ($field === 'level_id' && $subjectId === null && $chapterId === null) {
+                continue;
+            }
+            $itemErrors[$field] ??= $message;
+        }
+        if ($subjectId === null && ! isset($itemErrors['subject_slug'])) {
+            $itemErrors['subject_id'] ??= 'subject_id is required (no subject in the item or the selected defaults).';
+        }
+
+        if ($itemErrors !== []) {
+            foreach ($itemErrors as $field => $message) {
+                $errors[] = ['index' => $index, 'field' => $field, 'message' => $message];
+            }
+
+            return null;
+        }
+
+        $row['subject_id'] = $subjectId;
+        if ($chapterId !== null) {
+            $row['chapter_id'] = $chapterId;
+        }
+        $row['track_id'] = $row['track_id'] ?? $defaults['track_id'];
+        $row['level_id'] = $row['level_id'] ?? $defaults['level_id'];
+        if ($row['track_id'] === null) {
+            unset($row['track_id']);
+        }
+        if ($row['level_id'] === null) {
+            unset($row['level_id']);
+        }
+
+        return $row;
     }
 
     /**
@@ -341,8 +502,10 @@ class AiImportController extends Controller
             'subjects' => $named + ['level_id' => ['int', false], 'level_slug' => ['string', false, 255]],
             'chapters' => $named + ['subject_id' => ['int', false], 'subject_slug' => ['string', false, 255]],
             'questions' => [
+                'track_id' => ['int', false], 'level_id' => ['int', false],
                 'subject_id' => ['int', false], 'subject_slug' => ['string', false, 255],
                 'chapter_id' => ['int', false], 'chapter_slug' => ['string', false, 255],
+                'status' => ['enum', false, ['draft', 'published', 'active']],
                 'type' => ['enum', false, ['single_choice', 'multiple_choice', 'true_false', 'numeric']],
                 'difficulty' => ['enum', false, ['easy', 'medium', 'hard']],
                 'access_scope' => ['enum', false, ['free', 'subscription']],
@@ -627,6 +790,8 @@ class AiImportController extends Controller
                 continue;
             }
             $drafts[] = [
+                'track_id' => isset($input['track_id']) ? (int) $input['track_id'] : null,
+                'level_id' => isset($input['level_id']) ? (int) $input['level_id'] : null,
                 'subject_id' => (int) $input['subject_id'],
                 'chapter_id' => $input['chapter_id'] ?? null,
                 'type' => 'single_choice',
@@ -701,7 +866,7 @@ class AiImportController extends Controller
     }
 
     /**
-     * POST /admin/imports/{id}/approve {indexes?: int[], status?: draft|active}
+     * POST /admin/imports/{id}/approve {indexes?: int[], status?: draft|active|published}
      * Human approval commits selected drafts as questions.
      */
     public function importsApprove(Request $request, int $id): JsonResponse
@@ -709,7 +874,7 @@ class AiImportController extends Controller
         $v = $request->validate([
             'indexes' => ['nullable', 'array', 'max:500'],
             'indexes.*' => ['integer', 'min:0'],
-            'status' => ['nullable', Rule::in(['draft', 'active'])],
+            'status' => ['nullable', Rule::in(['draft', 'active', 'published'])],
             'current_password' => ['nullable', 'string', 'max:255'],
         ]);
         $batch = ImportBatch::query()->find($id) ?? $this->notFound('Import batch not found.', 'আমদানি ব্যাচ পাওয়া যায়নি।');
@@ -725,10 +890,50 @@ class AiImportController extends Controller
             throw new ApiException('import_empty', 422, 'This import batch has no draft questions.', 'এই ব্যাচে খসড়া প্রশ্ন নেই।');
         }
         $selected = isset($v['indexes'])
-            ? array_values(array_filter($drafts, fn ($_, $i) => in_array($i, $v['indexes'], true), ARRAY_FILTER_USE_BOTH))
+            ? array_filter($drafts, fn ($_, $i) => in_array($i, $v['indexes'], true), ARRAY_FILTER_USE_BOTH)
             : $drafts;
         if ($selected === []) {
             throw new ApiException('import_empty', 422, 'No questions selected.', 'কোনো প্রশ্ন বাছাই করা হয়নি।');
+        }
+
+        // Draft ancestry must still match the cascade the batch was
+        // created with (batch subject/chapter + meta defaults): a
+        // tampered or stale draft never lands in another track/level.
+        $meta = is_array($batch->meta) ? $batch->meta : [];
+        $batchDefaults = is_array($meta['defaults'] ?? null) ? $meta['defaults'] : [];
+        $expected = [
+            'track_id' => QuestionCascade::positiveInt($batchDefaults['track_id'] ?? $meta['track_id'] ?? null),
+            'level_id' => QuestionCascade::positiveInt($batchDefaults['level_id'] ?? $meta['level_id'] ?? null),
+            'subject_id' => QuestionCascade::positiveInt($batchDefaults['subject_id'] ?? $batch->subject_id),
+            'chapter_id' => QuestionCascade::positiveInt($batchDefaults['chapter_id'] ?? $batch->chapter_id),
+        ];
+        $ancestryErrors = [];
+        foreach ($selected as $i => $draft) {
+            if (! is_array($draft)) {
+                $ancestryErrors["questions.{$i}"] = ['Each draft must be an object.'];
+                continue;
+            }
+            $subjectId = QuestionCascade::positiveInt($draft['subject_id'] ?? null);
+            $chapterId = QuestionCascade::positiveInt($draft['chapter_id'] ?? null);
+            if ($subjectId === null) {
+                $ancestryErrors["questions.{$i}.subject_id"] = ['subject_id is required.'];
+                continue;
+            }
+            if ($expected['subject_id'] !== null && $subjectId !== $expected['subject_id']) {
+                $ancestryErrors["questions.{$i}.subject_id"] = ['Subject does not match the selected subject.'];
+            }
+            if ($expected['chapter_id'] !== null && $chapterId !== null
+                && $chapterId !== $expected['chapter_id']) {
+                $ancestryErrors["questions.{$i}.chapter_id"] = ['Chapter does not match the selected chapter.'];
+            }
+            $draftTrack = QuestionCascade::positiveInt($draft['track_id'] ?? null) ?? $expected['track_id'];
+            $draftLevel = QuestionCascade::positiveInt($draft['level_id'] ?? null) ?? $expected['level_id'];
+            foreach (QuestionCascade::check($draftTrack, $draftLevel, $subjectId, $chapterId) as $field => $message) {
+                $ancestryErrors["questions.{$i}.{$field}"] ??= [$message];
+            }
+        }
+        if ($ancestryErrors !== []) {
+            throw ValidationException::withMessages($ancestryErrors);
         }
 
         $ids = DB::transaction(function () use ($selected, $v, $request): array {
@@ -798,6 +1003,39 @@ class AiImportController extends Controller
         $errors = is_array($batch->meta) ? ($batch->meta['errors'] ?? []) : [];
 
         if ($kind === 'questions') {
+            // Defaults ride in proposal + meta; approval must hand them
+            // back intact or the commit would lose the selected cascade.
+            $meta = is_array($batch->meta) ? $batch->meta : [];
+            $defaults = is_array($proposal['defaults'] ?? null)
+                ? $proposal['defaults']
+                : (is_array($meta['defaults'] ?? null) ? $meta['defaults'] : null);
+            if ($defaults !== null) {
+                $proposal['defaults'] = $defaults;
+                // Re-validate ancestry against the defaults at approval
+                // time; a stale/tampered proposal stays pending.
+                $previewRequest = Request::create('/api/admin/questions/import/preview', 'POST',
+                    ['questions' => $proposal['items'] ?? [], 'defaults' => $defaults]);
+                $previewRequest->setUserResolver(fn () => $request->user());
+                $preview = json_decode((string) app(AdminQuestionController::class)
+                    ->importPreview($previewRequest)->getContent(), true) ?: [];
+                if (($preview['errors'] ?? []) !== []) {
+                    AuditLogger::log($request, 'ai_import.approve_failed', ImportBatch::class, $batch->id,
+                        ['kind' => $kind, 'errors' => $preview['errors']]);
+
+                    return response()->json([
+                        'status' => 'pending',
+                        'message_en' => 'Proposal does not match the selected track/level/subject/chapter; fix the errors and approve again.',
+                        'message_bn' => 'প্রস্তাবটি নির্বাচিত ট্র্যাক/লেভেল/বিষয়/অধ্যায়ের সঙ্গে মিলছে না; ত্রুটি ঠিক করে আবার অনুমোদন দিন।',
+                        'import_id' => (int) $batch->id, 'kind' => $kind,
+                        'proposal' => $proposal, 'counts' => $counts,
+                        'errors' => $preview['errors'],
+                        'defaults' => $defaults,
+                        'resolved' => $preview['resolved'] ?? [],
+                        'bulk_import_endpoint' => '/api/admin/questions/import',
+                        'import_batch' => $this->serializeBatch($batch, false),
+                    ], 422);
+                }
+            }
             $batch->forceFill(['status' => 'approved'])->save();
             AuditLogger::log($request, 'ai_import.approved', ImportBatch::class, $batch->id, ['kind' => $kind]);
 
@@ -806,6 +1044,7 @@ class AiImportController extends Controller
                 'প্রস্তাব অনুমোদিত। প্রয়োগ করতে প্রশ্ন আমদানির এন্ডপয়েন্ট দিয়ে কমিট করুন।',
                 ['import_id' => (int) $batch->id, 'kind' => $kind, 'status' => 'approved',
                     'proposal' => $proposal, 'counts' => $counts, 'errors' => $errors,
+                    'defaults' => $defaults,
                     'bulk_import_endpoint' => '/api/admin/questions/import',
                     'import_batch' => $this->serializeBatch($batch->refresh(), false)],
             );
@@ -884,7 +1123,14 @@ class AiImportController extends Controller
 
     private function serializeBatch(ImportBatch $b, bool $full): array
     {
+        $meta = is_array($b->meta) ? $b->meta : [];
+        $defaults = is_array($meta['defaults'] ?? null) ? $meta['defaults'] : null;
         $data = [
+            'track_id' => isset($meta['track_id']) ? (int) $meta['track_id']
+                : (isset($defaults['track_id']) ? (int) $defaults['track_id'] : null),
+            'level_id' => isset($meta['level_id']) ? (int) $meta['level_id']
+                : (isset($defaults['level_id']) ? (int) $defaults['level_id'] : null),
+            'defaults' => $defaults,
             'id' => (int) $b->id, 'source' => $b->source, 'kind' => $this->batchKind($b), 'status' => $b->status,
             'subject_id' => $b->subject_id !== null ? (int) $b->subject_id : null,
             'chapter_id' => $b->chapter_id !== null ? (int) $b->chapter_id : null,

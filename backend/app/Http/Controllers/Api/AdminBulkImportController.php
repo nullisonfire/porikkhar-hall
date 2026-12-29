@@ -35,6 +35,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * Bulk JSON import for admin-managed kinds.
@@ -68,6 +69,7 @@ class AdminBulkImportController extends Controller
         'levels' => ['manage_levels'],
         'subjects' => ['manage_subjects'],
         'chapters' => ['manage_chapters'],
+        'questions' => ['import_questions'],
         'exams' => ['manage_exams'],
         'plans' => ['manage_plans'],
         'payment-accounts' => ['manage_payment_accounts'],
@@ -181,6 +183,24 @@ class AdminBulkImportController extends Controller
             'notes_en' => 'Replace subject_id with a real subject id, or use "subject_slug" (must match exactly one subject). Upsert by slug within the subject.',
             'notes_bn' => 'subject_id-তে আসল বিষয়ের আইডি বসান, অথবা "subject_slug" ব্যবহার করুন (ঠিক একটি বিষয়ের সঙ্গে মিলতে হবে)। বিষয়ের মধ্যে slug দিয়ে আপসার্ট।',
         ],
+        'questions' => [
+            'template' => [
+                'defaults' => ['track_id' => 1, 'level_id' => 1, 'subject_id' => 1, 'chapter_id' => 1],
+                'questions' => [[
+                    'body_en' => 'Example question?', 'body_bn' => 'উদাহরণ প্রশ্ন?',
+                    'type' => 'single_choice', 'difficulty' => 'medium',
+                    'access_scope' => 'subscription', 'status' => 'published',
+                    'explanation_en' => 'Example explanation.', 'explanation_bn' => 'উদাহরণ ব্যাখ্যা।',
+                    'marks' => 1, 'negative_marks' => 0,
+                    'options' => [
+                        ['body_en' => 'Correct option', 'body_bn' => 'সঠিক অপশন', 'is_correct' => true],
+                        ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false],
+                    ],
+                ]],
+            ],
+            'notes_en' => 'Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing. "items" is accepted as an alias of "questions".',
+            'notes_bn' => 'defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
+        ],
         'exams' => [
             'template' => ['items' => [[
                 'title_en' => 'Example Model Test', 'title_bn' => 'উদাহরণ মডেল টেস্ট', 'mode' => 'model_test',
@@ -291,6 +311,13 @@ class AdminBulkImportController extends Controller
             throw new ApiException('payload_too_large', 413, 'Import payload exceeds 2MB.', 'আমদানির ডেটা ২MB-এর বেশি।');
         }
 
+        // Questions delegate to the question import logic (defaults
+        // cascade, slug resolution, per-index ancestry errors) and are
+        // adapted back into the bulk response shape.
+        if ($kind === 'questions') {
+            return $this->handleQuestions($request, $preview);
+        }
+
         $errors = [];
         $items = $this->extractItems($request, $kind, $errors);
         if ($items === null) {
@@ -361,6 +388,89 @@ class AdminBulkImportController extends Controller
             'ids' => $ids,
             'import_batch_id' => $batchId,
         ], $status);
+    }
+
+/**
+     * Bulk questions kind: delegate preview/commit to
+     * AdminQuestionController (the canonical defaults-cascade logic)
+     * and adapt to the bulk shape {kind,preview,created,updated,
+     * skipped,errors,ids,import_batch_id} plus the question-import
+     * fields {total,valid,invalid,defaults,resolved,imported}.
+     * Permission was already checked by handle().
+     */
+    private function handleQuestions(Request $request, bool $preview): JsonResponse
+    {
+        $controller = app(AdminQuestionController::class);
+
+        if ($preview) {
+            $data = json_decode((string) $controller->importPreview($request)->getContent(), true) ?: [];
+
+            return response()->json([
+                'kind' => 'questions',
+                'preview' => true,
+                'created' => (int) ($data['valid'] ?? 0),
+                'updated' => 0,
+                'skipped' => 0,
+                'errors' => $data['errors'] ?? [],
+                'ids' => [],
+                'import_batch_id' => null,
+                'total' => (int) ($data['total'] ?? 0),
+                'valid' => (int) ($data['valid'] ?? 0),
+                'invalid' => (int) ($data['invalid'] ?? 0),
+                'defaults' => $data['defaults'] ?? null,
+                'resolved' => $data['resolved'] ?? [],
+            ]);
+        }
+
+        try {
+            $data = json_decode((string) $controller->import($request)->getContent(), true) ?: [];
+        } catch (ValidationException $e) {
+            $errors = [];
+            foreach ($e->errors() as $path => $messages) {
+                $index = -1;
+                $field = $path;
+                if (preg_match('/^questions\.(\d+)\.(.+)$/', $path, $m) === 1) {
+                    $index = (int) $m[1];
+                    $field = $m[2];
+                } elseif (preg_match('/^questions\.(\d+)$/', $path, $m) === 1) {
+                    $index = (int) $m[1];
+                    $field = 'questions';
+                }
+                foreach ($messages as $message) {
+                    $errors[] = ['index' => $index, 'field' => $field,
+                        'message' => $message, 'path' => $path];
+                }
+            }
+
+            return response()->json([
+                'kind' => 'questions',
+                'preview' => false,
+                'created' => 0,
+                'updated' => 0,
+                'skipped' => 0,
+                'errors' => $errors,
+                'ids' => [],
+                'import_batch_id' => null,
+                'imported' => 0,
+            ], 422);
+        }
+
+        return response()->json([
+            'kind' => 'questions',
+            'preview' => false,
+            'created' => (int) ($data['imported'] ?? 0),
+            'updated' => 0,
+            'skipped' => 0,
+            'errors' => [],
+            'ids' => $data['ids'] ?? [],
+            'import_batch_id' => $data['import_batch_id'] ?? null,
+            'imported' => (int) ($data['imported'] ?? 0),
+            'total' => (int) ($data['total'] ?? 0),
+            'valid' => (int) ($data['valid'] ?? 0),
+            'invalid' => (int) ($data['invalid'] ?? 0),
+            'defaults' => $data['defaults'] ?? null,
+            'resolved' => $data['resolved'] ?? [],
+        ]);
     }
 
     /** Sensitive kinds keep the single-record controllers' step-up rules. */

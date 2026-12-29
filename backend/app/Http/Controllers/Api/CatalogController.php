@@ -235,7 +235,7 @@ class CatalogController extends Controller
     {
         $q = \Illuminate\Support\Facades\DB::table('questions')
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
-            ->where('questions.status', 'active')->where('subjects.is_active', true);
+            ->whereIn('questions.status', \App\Models\Question::LIVE_STATUSES)->where('subjects.is_active', true);
         $scope($q);
 
         return (int) $q->count();
