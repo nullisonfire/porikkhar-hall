@@ -750,6 +750,12 @@ export function WrongQuestionsPage() {
   if (difficulty) qs.set('difficulty', difficulty);
   const wrong = useSoftFetch(`/wrong-questions?${qs.toString()}`);
   const list = wrong.data ? unwrapList(wrong.data) : { items: [], page: 1, pages: 1, total: 0 };
+  // Show-all persists across pagination/filter: sync newly visible ids.
+  const visibleIds = revealIdsFor(list.items);
+  const visibleKey = visibleIds.join(',');
+  useEffect(() => { void reveal.syncVisible(visibleIds); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleKey, reveal.revealAll, reveal.syncVisible]);
   const mastery = wrong.data ? unwrapRecord(wrong.data, 'mastery') : {};
   const bySubject: Rec[] = Array.isArray(mastery.by_subject) ? mastery.by_subject as Rec[] : [];
   const everWrong = num(mastery.ever_wrong_count);
@@ -866,7 +872,7 @@ export function WrongQuestionsPage() {
                   </select>
                 </Field>
                 <Button variant="secondary" icon={reveal.revealAll ? 'eyeOff' : 'eye'}
-                  aria-pressed={reveal.revealAll}
+                  aria-pressed={reveal.revealAll} loading={reveal.busy}
                   onClick={() => void reveal.toggleAll(list.items.map((q) => str(q.id)))}>
                   {reveal.revealAll ? t('qbank.hideAll') : t('qbank.showAll')}
                 </Button>
@@ -1014,6 +1020,14 @@ export function FavouritesPage() {
     return questionSearchText(q, locale).includes(query.trim().toLowerCase())
       || str(fav.note).toLowerCase().includes(query.trim().toLowerCase());
   });
+  // Show-all persists across pagination/search/filter: auto-fetch
+  // answers for newly visible favourites while it stays on.
+  const visibleIds = filtered.map((f) =>
+    str(f.question_id ?? (f.question as Rec | undefined)?.id ?? f.id));
+  const visibleKey = visibleIds.join(',');
+  useEffect(() => { void reveal.syncVisible(visibleIds); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleKey, reveal.revealAll, reveal.syncVisible]);
   return (
     <LoginGate>
       <div className="page">
@@ -1233,6 +1247,13 @@ export function QuestionBankPage() {
   if (type) params.set('type', type);
   const { data, error, loading, reload } = useFetch<unknown>(`/question-bank?${params}`);
   const list = unwrapList(data);
+  // Show-all persists across pagination/search/filter: auto-fetch
+  // answers for newly visible questions while it stays on.
+  const visibleIds = revealIdsFor(list.items);
+  const visibleKey = visibleIds.join(',');
+  useEffect(() => { void reveal.syncVisible(visibleIds); },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleKey, reveal.revealAll, reveal.syncVisible]);
   const favourites = useSoftFetch('/favourites?per_page=50');
   const favouriteIds = new Set(
     (favourites.data ? unwrapList(favourites.data).items : [])

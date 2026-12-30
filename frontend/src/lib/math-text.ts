@@ -13,6 +13,15 @@
 // Inline $..$ is math only with a closing $ on the same line, no
 // leading/trailing space inside, and math-like content (a TeX command,
 // an operator, or a letter-bearing token). "\$" is a literal dollar.
+//
+// Bare LaTeX: AI imports also emit commands with NO delimiters
+// ("x = 3 + 2\sqrt{2}", options "3 - 2\sqrt{2}"). A known TeX command
+// (or a braced script x^{2} / a_{n}) starts a bare-math span that
+// expands over adjacent math tokens only (numbers, single-letter
+// variables, operators, parens, further commands) and stops at prose
+// words / Bangla / sentence punctuation, so surrounding text and
+// plain backslashes (C:\Users, \n) stay untouched. Stored questions
+// therefore render correctly without re-import.
 
 export type MathSegment =
   | { type: 'text'; value: string }
@@ -60,6 +69,194 @@ function findClosing(
     if (text.startsWith(closer, i) && !isEscaped(text, i)) return i;
   }
   return -1;
+}
+
+// --- Bare LaTeX (no $ delimiters) ------------------------------------------
+const BARE_COMMANDS = new Set([
+  'sqrt', 'frac', 'dfrac', 'tfrac', 'cfrac', 'binom', 'times', 'div',
+  'pm', 'mp', 'leq', 'le', 'leqslant', 'geq', 'ge', 'geqslant', 'neq',
+  'ne', 'approx', 'equiv', 'sim', 'propto', 'infty', 'partial', 'nabla',
+  'pi', 'theta', 'alpha', 'beta', 'gamma', 'delta', 'epsilon',
+  'varepsilon', 'zeta', 'eta', 'lambda', 'mu', 'nu', 'xi', 'rho',
+  'sigma', 'tau', 'phi', 'varphi', 'chi', 'psi', 'omega', 'Gamma',
+  'Delta', 'Theta', 'Lambda', 'Sigma', 'Phi', 'Omega', 'sum', 'prod',
+  'int', 'oint', 'lim', 'log', 'ln', 'sin', 'cos', 'tan', 'sec', 'csc',
+  'cot', 'arcsin', 'arccos', 'arctan', 'sinh', 'cosh', 'tanh', 'exp',
+  'min', 'max', 'gcd', 'lcm', 'text', 'textbf', 'textit', 'mathrm',
+  'mathbf', 'mathit', 'mathbb', 'mathcal', 'hat', 'bar', 'vec', 'dot',
+  'ddot', 'tilde', 'overline', 'underline', 'overbrace', 'underbrace',
+  'cdot', 'cdots', 'ldots', 'dots', 'vdots', 'ddots', 'subset',
+  'subseteq', 'supset', 'supseteq', 'in', 'notin', 'cup', 'cap',
+  'emptyset', 'forall', 'exists', 'angle', 'triangle', 'perp',
+  'parallel', 'degree', 'circ', 'prime', 'left', 'right', 'big',
+  'Big', 'bigg', 'Bigg', 'quad', 'qquad', 'displaystyle', 'begin',
+  'end', 'cases', 'matrix', 'pmatrix', 'bmatrix', 'overline', 'to',
+  'rightarrow', 'leftarrow', 'Rightarrow', 'Leftarrow', 'implies',
+  'iff', 'mapsto', 'le', 'ge', 'ne', 'emptyset', 'varnothing',
+  'therefore', 'because', 'checkmark', 'degree', 'ang', 'measuredangle',
+]);
+const MATH_WORDS = new Set([
+  'sin', 'cos', 'tan', 'sec', 'csc', 'cot', 'log', 'ln', 'lim', 'max',
+  'min', 'gcd', 'lcm', 'exp', 'det', 'mod',
+]);
+
+/** Command name at `i` (text[i] === '\\') when it is a known TeX command. */
+function bareCommandAt(text: string, i: number): string | null {
+  const m = /^\\([a-zA-Z]+)/.exec(text.slice(i, i + 24));
+  return m && BARE_COMMANDS.has(m[1]) ? m[1] : null;
+}
+
+/** End index of a balanced {...} group starting at `i` (text[i]==='{'), -1 if unclosed. */
+function consumeGroup(text: string, i: number): number {
+  let depth = 0;
+  for (let j = i; j < text.length; j += 1) {
+    if (text[j] === '\\') { j += 1; continue; }
+    if (text[j] === '{') depth += 1;
+    else if (text[j] === '}') { depth -= 1; if (depth === 0) return j + 1; }
+    else if (text[j] === '\n' && depth > 1) return -1;
+  }
+  return -1;
+}
+
+/** End index after a command + optional [..] + consecutive {..} args. */
+function consumeCommand(text: string, i: number): number {
+  const m = /^\\[a-zA-Z]+/.exec(text.slice(i));
+  if (!m) return i;
+  let j = i + m[0].length;
+  for (;;) {
+    let k = j;
+    while (text[k] === ' ') k += 1;
+    if (text[k] === '[') {
+      const close = text.indexOf(']', k);
+      if (close === -1) return j;
+      j = close + 1; continue;
+    }
+    if (text[k] === '{') {
+      const end = consumeGroup(text, k);
+      if (end === -1) return -1;
+      j = end; continue;
+    }
+    return j;
+  }
+}
+
+/** End index after a ^/_ script (braced group, command, or one token). */
+function consumeScript(text: string, i: number): number {
+  let j = i + 1;
+  while (text[j] === ' ') j += 1;
+  if (text[j] === '{') return consumeGroup(text, j);
+  if (text[j] === '\\') return consumeCommand(text, j);
+  const m = /^[A-Za-z0-9]/.exec(text.slice(j));
+  return m ? j + 1 : i;
+}
+
+const isMathToken = (tok: string): boolean =>
+  /^\d[\d,]*(\.\d+)?$/.test(tok) || /^[০-৯]+$/.test(tok)
+  || /^[A-Za-z]$/.test(tok)
+  || /^(\d+[A-Za-z]+|[A-Za-z]+\d+)$/.test(tok)
+  || MATH_WORDS.has(tok);
+
+/** Can a math expression continue with the token starting at `i`? */
+function mathStartsAt(text: string, i: number): boolean {
+  const ch = text[i];
+  if (!ch || ch === '\n') return false;
+  if (ch === '\\') return bareCommandAt(text, i) !== null;
+  if ('([{'.includes(ch)) return true;
+  const m = /^[A-Za-z0-9০-৯]+(\.\d+)?/.exec(text.slice(i));
+  return !!m && isMathToken(m[0]);
+}
+
+/** Expand a bare-math span rightwards over adjacent math tokens. */
+function expandBareRight(text: string, from: number): number {
+  let j = from;
+  for (;;) {
+    let k = j;
+    while (text[k] === ' ') k += 1;
+    const ch = text[k];
+    if (!ch || ch === '\n' || ch === '$') return j;
+    if (ch === '\\' && bareCommandAt(text, k)) {
+      const end = consumeCommand(text, k);
+      if (end === -1) return j;
+      j = end; continue;
+    }
+    if (ch === '^' || ch === '_') {
+      const end = consumeScript(text, k);
+      if (end <= k) return j;
+      j = end; continue;
+    }
+    if ('=<>+-*/'.includes(ch)) {
+      // Operator continues only when a math token follows it, so a
+      // prose hyphen/dash after a formula is not swallowed.
+      let n = k + 1;
+      while (text[n] === ' ') n += 1;
+      if (!mathStartsAt(text, n) && !'-+'.includes(text[n] ?? '')) return j;
+      j = k + 1; continue;
+    }
+    if ('()[]|!'.includes(ch)) { j = k + 1; continue; }
+    if (ch === '{') {
+      const end = consumeGroup(text, k);
+      if (end === -1) return j;
+      j = end; continue;
+    }
+    if (ch === ',') {
+      let n = k + 1;
+      while (text[n] === ' ') n += 1;
+      if (!mathStartsAt(text, n)) return j;
+      j = k + 1; continue;
+    }
+    const m = /^[A-Za-z0-9০-৯]+(\.\d+)?/.exec(text.slice(k));
+    if (m && isMathToken(m[0])) { j = k + m[0].length; continue; }
+    return j;
+  }
+}
+
+/**
+ * Start index (within `buf`, the text accumulated so far) of the math
+ * expression suffix immediately before a bare command — e.g. buf
+ * "ধরা যাক, x = 3 + 2" -> start at "x". Prose words and Bangla stop it.
+ */
+function expandBareLeft(buf: string): number {
+  let pos = buf.length;
+  while (pos > 0 && buf[pos - 1] === ' ') pos -= 1;
+  let start = pos;
+  for (;;) {
+    if (pos <= 0) break;
+    const ch = buf[pos - 1];
+    if (ch === '\n') break;
+    if ('=<>+-*/()[]|^_'.includes(ch)) { pos -= 1; start = pos; continue; }
+    if (ch === '}') {
+      // Balanced group backwards: {..} plus a preceding command name.
+      let depth = 0; let j = pos - 1; let ok = false;
+      for (; j >= 0; j -= 1) {
+        if (buf[j] === '}') depth += 1;
+        else if (buf[j] === '{') { depth -= 1; if (depth === 0) { ok = true; break; } }
+      }
+      if (!ok) break;
+      pos = j;
+      const cmd = /\\[a-zA-Z]+$/.exec(buf.slice(0, pos));
+      if (cmd) pos -= cmd[0].length;
+      start = pos; continue;
+    }
+    const m = /[A-Za-z0-9০-৯]+(\.\d+)?$/.exec(buf.slice(0, pos));
+    if (m && isMathToken(m[0])) { pos -= m[0].length; start = pos; continue; }
+    if (ch === ' ') {
+      // Cross a space only when a math token/operator precedes it.
+      let j = pos - 1;
+      while (j > 0 && buf[j - 1] === ' ') j -= 1;
+      const prev = buf[j - 1] ?? '';
+      const tok = /[A-Za-z0-9০-৯]+(\.\d+)?$/.exec(buf.slice(0, j));
+      if ('=<>+-*/()[]|^_}'.includes(prev) || (tok && isMathToken(tok[0]))) {
+        pos = j; continue;
+      }
+      break;
+    }
+    break;
+  }
+  // A leading binary operator with nothing before it is prose, not a
+  // sign, unless it is + or - (signed option values like -2\sqrt{2}).
+  while (start < buf.length && '=<>*/'.includes(buf[start])) start += 1;
+  while (start < buf.length && buf[start] === ' ') start += 1;
+  return start;
 }
 
 /**
@@ -119,6 +316,27 @@ export function parseMathSegments(text: string): MathSegment[] {
         continue;
       }
       buf += '$'; i += 1; continue;
+    }
+
+    // Bare LaTeX: known command, or braced script x^{2} / a_{n} after
+    // a math base. Expand over adjacent math tokens both ways.
+    const bareCmd = ch === '\\' ? bareCommandAt(text, i) : null;
+    const bareScript = (ch === '^' || ch === '_') && text[i + 1] === '{'
+      && /[A-Za-z0-9})\]]$/.test(buf.trimEnd());
+    if (bareCmd || bareScript) {
+      const initialEnd = bareCmd ? consumeCommand(text, i) : consumeScript(text, i);
+      if (initialEnd > i) {
+        const end = expandBareRight(text, initialEnd);
+        const leftStart = expandBareLeft(buf);
+        const tex = (buf.slice(leftStart) + text.slice(i, end)).trim();
+        if (tex) {
+          buf = buf.slice(0, leftStart);
+          pushMath(tex, false, tex);
+          i = end;
+          continue;
+        }
+      }
+      // Unbalanced/invalid: fall through, emit literally.
     }
 
     buf += ch; i += 1;

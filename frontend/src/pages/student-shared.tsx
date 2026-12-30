@@ -5,7 +5,7 @@
 // /security/overview, /policies/status, targeted /announcements) are used
 // when present and degrade to honest composed/pending states when not —
 // never fake data. All UI text via i18n keys (bn + en).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import {
@@ -399,33 +399,72 @@ export function FavouriteButton({ questionId, initial = false, onChange }: {
  *  `withAnswer` merges them into the nested children, and a group
  *  toggle (toggleOne with childIds) shows/hides every sub-question
  *  while each child keeps its own toggle. */
+/** Ids among `ids` whose answer still needs fetching: revealed (global
+ *  on, or per-question override on) and not already cached, blocked, or
+ *  satisfied by a cached passage child. Pure — unit-tested for the
+ *  pagination case (page-2 ids must be fetched while show-all stays on). */
+export function revealFetchIds(
+  ids: string[],
+  state: {
+    revealAll: boolean;
+    overrides: Map<string, boolean>;
+    answers: Record<string, Rec>;
+    unavailable: Set<string>;
+  },
+): string[] {
+  const { revealAll, overrides, answers, unavailable } = state;
+  const parentSatisfied = new Set(
+    Object.values(answers)
+      .filter((a) => a.parent_id !== null && a.parent_id !== undefined)
+      .map((a) => str(a.parent_id)));
+  return [...new Set(ids)].filter((id) => {
+    const shown = overrides.has(id) ? !!overrides.get(id) : revealAll;
+    return shown && !(id in answers) && !unavailable.has(id)
+      && !parentSatisfied.has(id);
+  });
+}
+
 export function useAnswerReveal(local = false) {
   const [revealAll, setRevealAll] = useState(false);
   const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
   const [answers, setAnswers] = useState<Record<string, Rec>>({});
   const [unavailable, setUnavailable] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  // Refs mirror state so concurrent/overlapping fetches (toggle-all then
+  // pagination sync) dedupe against the latest cache, never a stale
+  // closure, and busy only clears when the last fetch settles.
+  const answersRef = useRef(answers);
+  const unavailableRef = useRef(unavailable);
+  const inflightRef = useRef<Set<string>>(new Set());
+  const busyCountRef = useRef(0);
   const isRevealed = useCallback((id: string) =>
     overrides.has(id) ? !!overrides.get(id) : revealAll, [overrides, revealAll]);
   const fetchAnswers = useCallback(async (ids: string[]): Promise<boolean> => {
     if (local) return true;
-    const missing = ids.filter((id) => !(id in answers) && !unavailable.has(id)
-      && !Object.values(answers).some((a) => str(a.parent_id) === id));
+    const cached = answersRef.current;
+    const missing = [...new Set(ids)].filter((id) =>
+      !(id in cached) && !unavailableRef.current.has(id)
+      && !inflightRef.current.has(id)
+      && !Object.values(cached).some((a) => str(a.parent_id) === id));
     if (missing.length === 0) {
-      return ids.some((id) => id in answers
-        || Object.values(answers).some((a) => str(a.parent_id) === id));
+      return ids.some((id) => id in cached
+        || Object.values(cached).some((a) => str(a.parent_id) === id)
+        || inflightRef.current.has(id));
     }
+    missing.forEach((id) => inflightRef.current.add(id));
+    busyCountRef.current += 1;
     setBusy(true);
     try {
       const res = await api<unknown>('/question-bank/reveal', {
         method: 'POST', body: { ids: missing.map(num) },
       });
       const got = unwrapList(res).items;
-      setAnswers((cur) => {
-        const next = { ...cur };
-        for (const r of got) next[str(r.id)] = r;
-        return next;
-      });
+      // Answers are keyed by their own id; withAnswer only merges the
+      // matching id, so a late response can never paint a wrong card.
+      const nextAnswers = { ...answersRef.current };
+      for (const r of got) nextAnswers[str(r.id)] = r;
+      answersRef.current = nextAnswers;
+      setAnswers(nextAnswers);
       // A requested passage parent is satisfied by any returned child
       // carrying its parent_id; only truly unanswered ids are blocked.
       const satisfied = new Set<string>();
@@ -436,16 +475,37 @@ export function useAnswerReveal(local = false) {
         }
       }
       const miss = missing.filter((id) => !satisfied.has(id));
-      if (miss.length) setUnavailable((cur) => new Set([...cur, ...miss]));
+      if (miss.length) {
+        const nextUnavailable = new Set([...unavailableRef.current, ...miss]);
+        unavailableRef.current = nextUnavailable;
+        setUnavailable(nextUnavailable);
+      }
       return got.length > 0;
-    } catch { return false; } finally { setBusy(false); }
-  }, [local, answers, unavailable]);
+    } catch { return false; } finally {
+      missing.forEach((id) => inflightRef.current.delete(id));
+      busyCountRef.current -= 1;
+      if (busyCountRef.current <= 0) { busyCountRef.current = 0; setBusy(false); }
+    }
+  }, [local]);
   const toggleAll = useCallback(async (ids: string[]) => {
     if (revealAll) { setRevealAll(false); setOverrides(new Map()); return true; }
     const ok = await fetchAnswers(ids);
     setRevealAll(true); setOverrides(new Map());
     return ok;
   }, [revealAll, fetchAnswers]);
+  /** Call whenever the visible id set changes (pagination, filter,
+   *  search, page-size). While show-all is on, answers for newly
+   *  visible questions are fetched automatically — no off/on toggle
+   *  needed per page. Per-question overrides are preserved: a question
+   *  individually hidden stays hidden and is not fetched. */
+  const syncVisible = useCallback(async (ids: string[]): Promise<void> => {
+    if (local || !revealAll) return;
+    const needed = revealFetchIds(ids, {
+      revealAll, overrides,
+      answers: answersRef.current, unavailable: unavailableRef.current,
+    });
+    if (needed.length) await fetchAnswers(needed);
+  }, [local, revealAll, overrides, fetchAnswers]);
   const toggleOne = useCallback(async (id: string, childIds?: string[]) => {
     const ids = childIds && childIds.length ? childIds : [id];
     const allShown = ids.every((cid) => isRevealed(cid));
@@ -478,7 +538,10 @@ export function useAnswerReveal(local = false) {
     }
     return merge(q);
   }, [answers]);
-  return { revealAll, busy, isRevealed, toggleAll, toggleOne, withAnswer, unavailable };
+  return {
+    revealAll, busy, isRevealed, toggleAll, toggleOne, syncVisible,
+    withAnswer, unavailable,
+  };
 }
 
 export type AnswerReveal = ReturnType<typeof useAnswerReveal>;

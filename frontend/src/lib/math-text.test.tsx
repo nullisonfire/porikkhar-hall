@@ -71,6 +71,58 @@ describe('MathText KaTeX rendering', () => {
   });
 });
 
+describe('bare LaTeX without $ delimiters (AI import)', () => {
+  it('renders screenshot passage: x = 3 + 2\\sqrt{2} inside Bangla', () => {
+    const out = html('ধরা যাক, x = 3 + 2\\sqrt{2} । এই মানের ওপর ভিত্তি করে উত্তর দাও।');
+    expect(out).toContain('class="katex"');
+    expect(out).toContain('sqrt');
+    expect(out).toContain('ধরা যাক,');
+    expect(out).toContain('এই মানের ওপর ভিত্তি করে উত্তর দাও।');
+  });
+
+  it('renders bare option values', () => {
+    for (const opt of ['3 - 2\\sqrt{2}', '2\\sqrt{2} - 3', '3 + 2\\sqrt{2}', '\\sqrt{2} + 1']) {
+      const out = html(opt);
+      expect(out).toContain('class="katex"');
+    }
+  });
+
+  it('renders bare explanation equation with 1/x fractions', () => {
+    const out = html('ব্যাখ্যা: 1/x = 1/(3 + 2\\sqrt{2}) = (3 - 2\\sqrt{2})/((3 + 2\\sqrt{2})(3 - 2\\sqrt{2})) = (3 - 2\\sqrt{2})/(9 - 8) = 3 - 2\\sqrt{2} ।');
+    expect(out).toContain('class="katex"');
+    expect(out).toContain('ব্যাখ্যা:');
+  });
+
+  it('renders bare frac/times/pi/leq and braced scripts', () => {
+    expect(html('\\frac{1}{2}')).toContain('mfrac');
+    expect(html('a \\times b \\leq \\pi')).toContain('class="katex"');
+    expect(html('x^{2} + y_{1}')).toContain('class="katex"');
+    expect(html('90^\\circ')).toContain('class="katex"');
+  });
+
+  it('segment expansion stops at prose words', () => {
+    const segs = parseMathSegments('The value is 2\\sqrt{2} units approx');
+    expect(segs.map((s) => s.type)).toEqual(['text', 'math', 'text']);
+    expect(segs[0]).toMatchObject({ value: 'The value is ' });
+    expect(segs[1]).toMatchObject({ tex: '2\\sqrt{2}' });
+    expect(segs[2]).toMatchObject({ value: ' units approx' });
+  });
+
+  it('leaves plain backslashes and unknown commands untouched', () => {
+    for (const text of ['Path C:\\Users\\test', 'line\\nbreak', 'Use \\unknowncmd here']) {
+      const out = html(text);
+      expect(out).not.toContain('class="katex"');
+      expect(parseMathSegments(text).every((s) => s.type === 'text')).toBe(true);
+    }
+  });
+
+  it('unbalanced bare command falls back to plain text', () => {
+    const out = html('Broken \\sqrt{2 here');
+    expect(out).not.toContain('class="katex"');
+    expect(out).toContain('\\sqrt{2 here');
+  });
+});
+
 describe('currency / price text is not math', () => {
   it.each([
     'Price $5 and $10 total',
