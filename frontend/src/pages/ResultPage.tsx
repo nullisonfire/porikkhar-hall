@@ -19,6 +19,7 @@ import {
   copyText, errText, FavouriteButton, fmt, PassagePanel, ReportButton,
   seedFavourites, useSoftFetch,
 } from './student-shared';
+import { NumericAnswerTiles, OptionTiles } from '../components/option-tiles';
 import { passageOf } from '../lib/passage';
 import type { PassageInfo } from '../lib/passage';
 
@@ -44,7 +45,7 @@ function useCountUp(target: number, durationMs = 900): number {
 interface ReviewQ {
   id: string; text: string; type: string; difficulty: string;
   subjectId: string; chapterId: string; imageUrl: string;
-  options: { id: string; text: string }[];
+  options: { id: string; text: string; imageUrl?: string }[];
   selected: string[]; correct: string[]; explanation: string;
   awarded: number | null; isCorrect: boolean | null;
   numericSelected: string; numericCorrect: string;
@@ -465,47 +466,18 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                 <p className="question-text"><MathText text={q.text} /></p>
                 {q.imageUrl && <SafeImage src={q.imageUrl} alt={t('exam.imageAlt')} />}
                 {q.type === 'numeric' ? (
+                  <NumericAnswerTiles yourValue={q.numericSelected}
+                    correctValue={q.numericCorrect} unit={q.numericUnit}
+                    tolerance={q.numericTolerance}
+                    isCorrect={oc === 'skipped' ? null : oc === 'correct'} />
+                ) : (
                   <>
-                    <p className={oc === 'correct' ? 'right' : 'wrong'}>
-                      {q.numericSelected
-                        ? t('result.yourNumeric', { value: q.numericSelected })
-                        : t('result.noAnswer')}
-                    </p>
-                    {q.numericCorrect && oc !== 'correct' && (
-                      <p className="right">
-                        {t('result.correctNumeric', {
-                          value: `${q.numericCorrect}${q.numericUnit ? ` ${q.numericUnit}` : ''}`,
-                        })}
-                        {q.numericTolerance && num(q.numericTolerance) > 0 && (
-                          <> · {t('passage.numericTolerance', { value: q.numericTolerance })}</>
-                        )}
-                      </p>
+                    <OptionTiles options={q.options}
+                      selectedIds={q.selected} correctIds={q.correct} />
+                    {oc === 'skipped' && (
+                      <p className="u-text-2 u-mt-3">{t('result.noAnswer')}</p>
                     )}
                   </>
-                ) : (
-                  <ol className="u-stack-2 review-list">
-                    {q.options.map((o) => {
-                      const isCorrect = q.correct.includes(o.id);
-                      const isSelected = q.selected.includes(o.id);
-                      return (
-                        <li key={o.id}
-                          className={isCorrect ? 'right' : isSelected ? 'wrong' : undefined}>
-                          <MathText text={o.text} />
-                          {isCorrect && <> <Icon name="checkCircle" size={16} /></>}
-                          {isSelected && !isCorrect && <> <Icon name="x" size={16} /></>}
-                          {isSelected && (
-                            <span className="u-text-2"> ({t('result.yourAnswer')})</span>
-                          )}
-                          {isCorrect && !isSelected && (
-                            <span className="u-text-2"> ({t('result.correctAnswer')})</span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                )}
-                {oc === 'skipped' && q.type !== 'numeric' && (
-                  <p className="u-text-2">{t('result.noAnswer')}</p>
                 )}
                 {q.explanation && (
                   <p className="u-text-2 u-mt-3">

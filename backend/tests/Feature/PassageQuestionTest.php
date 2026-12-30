@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\AiImportController;
+use App\Jobs\ProcessAiImportJob;
 use App\Models\Exam;
 use App\Models\FeatureFlag;
 use App\Models\Question;
@@ -10,6 +12,7 @@ use App\Services\SettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\Support\PorikkharFixtures;
 use Tests\TestCase;
 
@@ -456,6 +459,7 @@ class PassageQuestionTest extends TestCase
         FeatureFlag::query()->where('key', 'ai_import')->update(['is_enabled' => true]);
         app(SettingsService::class)->forget();
         config(['services.gemini.api_key' => 'test-key']);
+        Queue::fake(); // async AI import: drive the job explicitly
         $root = $this->makeUser('root');
 
         // Generalized proposal: passage + numeric + multiple_choice.
@@ -485,11 +489,15 @@ class PassageQuestionTest extends TestCase
                 ]])]]]]],
             ], 200),
         ]);
-        $proposal = $this->actingAs($root)->postJson('/api/admin/ai-import/questions', [
+        $queued = $this->actingAs($root)->postJson('/api/admin/ai-import/questions', [
             'text' => 'Stimulus text with questions',
             'defaults' => ['subject_id' => $this->cat['subject']->id,
                 'chapter_id' => $this->cat['chapter']->id],
-        ])->assertCreated();
+        ])->assertStatus(202)->assertJsonPath('status', 'queued');
+        (new ProcessAiImportJob($queued->json('import_id')))->handle(app(AiImportController::class));
+        $proposal = $this->actingAs($root)
+            ->getJson('/api/admin/imports/'.$queued->json('import_id'))->assertOk()
+            ->assertJsonPath('status', 'pending');
         $proposal->assertJsonPath('counts.valid', 2)
             ->assertJsonPath('proposal.items.0.type', 'passage')
             ->assertJsonPath('proposal.items.0.questions.0.type', 'multiple_choice')
@@ -503,6 +511,7 @@ class PassageQuestionTest extends TestCase
         FeatureFlag::query()->where('key', 'ai_import')->update(['is_enabled' => true]);
         app(SettingsService::class)->forget();
         config(['services.gemini.api_key' => 'test-key']);
+        Queue::fake(); // async AI import: drive the job explicitly
         $root = $this->makeUser('root');
         Http::fake([
             'generativelanguage.googleapis.com/*' => Http::response([
@@ -523,8 +532,9 @@ class PassageQuestionTest extends TestCase
             'subject_id' => $this->cat['subject']->id,
             'chapter_id' => $this->cat['chapter']->id,
             'text' => 'Draft stimulus with one question',
-        ])->assertCreated();
+        ])->assertStatus(202)->assertJsonPath('status', 'queued');
         $batchId = $draft->json('import_batch.id');
+        (new ProcessAiImportJob($batchId))->handle(app(AiImportController::class));
         $this->actingAs($root)->postJson("/api/admin/imports/{$batchId}/approve", [])
             ->assertOk();
         $parent = Question::query()->where('type', 'passage')->first();

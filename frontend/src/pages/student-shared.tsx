@@ -22,6 +22,7 @@ import {
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { remainingLabel } from '../components/active-attempt';
+import { OptionTiles } from '../components/option-tiles';
 import {
   childrenOf, groupQuestions, groupTotalMarks, isPassage,
   normalizeQuestionType, passageIntro, passageOf, passageText, passageTitle,
@@ -537,36 +538,16 @@ function AnswerableBody({ q, reveal }: { q: Rec; reveal?: boolean }) {
         <SafeImage src={str(q.image_url)} alt={t('exam.imageAlt')} />
       )}
       {options.length > 0 && (
-        <div className="options-list u-mt-4" role="list">
-          {options.map((o, i) => {
-            const isCorrect = !!reveal && (o.is_correct === true || o.is_correct === 1
-              || correctIds.has(str(o.id)));
-            const isSelected = !!reveal && selectedIds.has(str(o.id));
-            const key = locale === 'bn'
-              ? ['ক', 'খ', 'গ', 'ঘ', 'ঙ', 'চ', 'ছ', 'জ', 'ঝ', 'ঞ'][i] ?? String(i + 1)
-              : 'ABCDEFGHIJ'[i] ?? String(i + 1);
-            return (
-              <div key={str(o.id) || i} role="listitem"
-                className={`option${isCorrect ? ' practice-correct'
-                  : isSelected ? ' practice-wrong' : ''}`}
-                style={{ cursor: 'default' }}
-                aria-label={isCorrect ? t('result.correctAnswer') : undefined}>
-                <span className="key" aria-hidden="true">{key}</span>
-                <span className="u-grow">
-                  <MathText text={localized(o, 'body', locale)} />
-                  {isSelected && (
-                    <span className="u-text-2"> ({t('result.yourAnswer')})</span>
-                  )}
-                  {isCorrect && !isSelected && selectedIds.size > 0 && (
-                    <span className="u-text-2"> ({t('result.correctAnswer')})</span>
-                  )}
-                </span>
-                {isCorrect && <Icon name="checkCircle" size={19} />}
-                {isSelected && !isCorrect && <Icon name="x" size={19} />}
-              </div>
-            );
-          })}
-        </div>
+        <OptionTiles reveal={!!reveal}
+          options={options.map((o) => ({
+            id: str(o.id), text: localized(o, 'body', locale),
+            imageUrl: str(o.image_url),
+          }))}
+          selectedIds={selectedIds}
+          correctIds={options
+            .filter((o) => o.is_correct === true || o.is_correct === 1
+              || correctIds.has(str(o.id)))
+            .map((o) => str(o.id))} />
       )}
       {normalizeQuestionType(q.type) === 'numeric' && (
         reveal ? (

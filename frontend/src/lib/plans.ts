@@ -81,3 +81,110 @@ export function currentPlanIds(
   }
   return ids;
 }
+
+// --- Special (promo) price display ------------------------------------------
+// Backend contract (OrderService::effectivePrice): `price` is the base /
+// list price and `promo_price` — when set, >= 0 and below `price` — is
+// what checkout actually charges. There are no offer-date columns yet;
+// promo_*/special_*/offer_*/sale_* start/end fields are honoured if the
+// API ever sends them, so an out-of-window special never displays.
+// compare_at_price/original_price (higher than `price`, no promo) keep
+// their compare-at meaning. Every price surface (plans page, homepage
+// pricing, checkout/order summary, admin list) reads this one helper so
+// the shown price always matches the charged price.
+export interface PlanPricing {
+  /** Base/list price before any special offer. */
+  base: number;
+  /** Active special price, or null when none applies. */
+  special: number | null;
+  /** What checkout charges: special when active, else base. */
+  effective: number;
+  /** Rounded % saved vs base when special applies (may be 0 for a
+   *  token discount — hide the badge then), else null. */
+  savePct: number | null;
+}
+
+const SPECIAL_FIELDS = ['promo_price', 'special_price', 'sale_price', 'offer_price'];
+const WINDOW_PREFIXES = ['promo', 'special', 'offer', 'sale'];
+
+const present = (v: unknown): boolean => v !== null && v !== undefined && v !== '';
+
+function withinOfferWindow(plan: Rec, now: number): boolean {
+  for (const prefix of WINDOW_PREFIXES) {
+    const start = plan[`${prefix}_starts_at`];
+    const end = plan[`${prefix}_ends_at`];
+    if (present(start)) {
+      const ms = Date.parse(str(start));
+      if (!Number.isNaN(ms) && now < ms) return false;
+    }
+    if (present(end)) {
+      const ms = Date.parse(str(end));
+      if (!Number.isNaN(ms) && now > ms) return false;
+    }
+  }
+  return true;
+}
+
+export function planPricing(plan: Rec, now: number = Date.now()): PlanPricing {
+  const price = num(plan.price);
+  const specialField = SPECIAL_FIELDS.find((f) => present(plan[f]));
+  let base = price;
+  let special: number | null = null;
+  if (specialField) {
+    const candidate = num(plan[specialField]);
+    if (candidate >= 0 && candidate < price && withinOfferWindow(plan, now)) {
+      special = candidate;
+    }
+  } else {
+    const compareAt = num(plan.compare_at_price ?? plan.original_price);
+    if (compareAt > price && price >= 0 && withinOfferWindow(plan, now)) {
+      base = compareAt;
+      special = price;
+    }
+  }
+  return {
+    base,
+    special,
+    effective: special ?? base,
+    savePct: special !== null && base > 0
+      ? Math.round((1 - special / base) * 100)
+      : null,
+  };
+}
+
+/**
+ * Pricing behind an order for the checkout/order summary. The order's
+ * plan_snapshot ({list_price, price: charged}) is the historical truth
+ * and wins over the plan's current prices; falls back to the embedded
+ * plan record, else null (summary then shows amount/total only).
+ */
+export function orderPlanPricing(order: Rec): PlanPricing | null {
+  const snapshot = (order.plan_snapshot ?? null) as Rec | null;
+  if (snapshot && present(snapshot.list_price) && present(snapshot.price)) {
+    const base = num(snapshot.list_price);
+    const charged = num(snapshot.price);
+    if (charged >= 0 && charged < base) {
+      return {
+        base, special: charged, effective: charged,
+        savePct: base > 0 ? Math.round((1 - charged / base) * 100) : null,
+      };
+    }
+    return { base, special: null, effective: charged, savePct: null };
+  }
+  const plan = (order.plan ?? null) as Rec | null;
+  if (plan && present(plan.price) && present(order.amount)) {
+    // Current order API: plan.price is the (current) base price and
+    // order.amount is what was charged before any voucher discount,
+    // so amount < base is exactly the special price checkout applied.
+    const base = num(plan.price);
+    const charged = num(order.amount);
+    if (charged >= 0 && charged < base) {
+      return {
+        base, special: charged, effective: charged,
+        savePct: Math.round((1 - charged / base) * 100),
+      };
+    }
+    return { base, special: null, effective: charged, savePct: null };
+  }
+  return plan && present(plan.price) ? planPricing(plan) : null;
+}

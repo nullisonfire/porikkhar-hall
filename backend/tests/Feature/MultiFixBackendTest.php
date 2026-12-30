@@ -2,11 +2,15 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\AiImportController;
+use App\Jobs\ProcessAiImportJob;
 use App\Models\Announcement;
+use App\Models\ImportBatch;
 use App\Services\SettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\Support\PorikkharFixtures;
 use Tests\TestCase;
 
@@ -554,6 +558,18 @@ class MultiFixBackendTest extends TestCase
         \App\Models\FeatureFlag::query()->where('key', 'ai_import')->update(['is_enabled' => true]);
         app(SettingsService::class)->forget();
         config(['services.gemini.api_key' => 'test-key', 'services.gemini.model' => 'gemini-test']);
+        Queue::fake(); // async AI import: drive the job explicitly
+    }
+
+    /** POST queues (202); run the job inline and poll the batch. */
+    private function queueAndRunAi($admin, string $text)
+    {
+        $importId = $this->actingAs($admin)
+            ->postJson('/api/admin/ai-import/plans', ['text' => $text])
+            ->assertStatus(202)->assertJsonPath('status', 'queued')->json('import_id');
+        (new ProcessAiImportJob($importId))->handle(app(AiImportController::class));
+
+        return $this->actingAs($admin)->getJson("/api/admin/imports/{$importId}")->assertOk();
     }
 
     private function aiPlanPayload(): array
@@ -565,16 +581,18 @@ class MultiFixBackendTest extends TestCase
         ]]]]]];
     }
 
-    public function test_ai_import_provider_timeout_is_typed_504(): void
+    public function test_ai_import_provider_timeout_fails_typed(): void
     {
         $admin = $this->adminWith(['manage_plans']);
         $this->enableAi();
         Http::fake(['generativelanguage.googleapis.com/*' => function () {
             throw new \Illuminate\Http\Client\ConnectionException('cURL error 28: Operation timed out after 25000 milliseconds');
         }]);
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', ['text' => 'Plan A 100 taka'])
-            ->assertStatus(504)->assertJsonPath('error.code', 'ai_timeout');
-        $this->assertSame(0, DB::table('import_batches')->count());
+        $this->queueAndRunAi($admin, 'Plan A 100 taka')
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_timeout')
+            ->assertJsonPath('import_batch.meta.error.code', 'ai_timeout');
+        $this->assertSame('failed', ImportBatch::query()->value('status'));
     }
 
     public function test_ai_import_retries_once_on_provider_5xx_then_succeeds(): void
@@ -584,8 +602,8 @@ class MultiFixBackendTest extends TestCase
         Http::fake(['generativelanguage.googleapis.com/*' => Http::sequence()
             ->push(['error' => 'boom'], 500)
             ->push($this->aiPlanPayload(), 200)]);
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', ['text' => 'Plan A 100 taka 30 days'])
-            ->assertCreated()->assertJsonPath('counts.valid', 1);
+        $this->queueAndRunAi($admin, 'Plan A 100 taka 30 days')
+            ->assertJsonPath('status', 'pending')->assertJsonPath('counts.valid', 1);
         Http::assertSentCount(2);
         Http::assertSent(fn ($request) => ($request['generationConfig']['maxOutputTokens'] ?? null) === 8192);
     }
@@ -595,9 +613,10 @@ class MultiFixBackendTest extends TestCase
         $admin = $this->adminWith(['manage_plans']);
         $this->enableAi();
         Http::fake(['generativelanguage.googleapis.com/*' => Http::response(['error' => 'boom'], 503)]);
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', ['text' => 'Plan A'])
-            ->assertStatus(502)->assertJsonPath('error.code', 'ai_unavailable')
-            ->assertJsonPath('error.provider_status', 503);
+        $this->queueAndRunAi($admin, 'Plan A')
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_unavailable')
+            ->assertJsonPath('import_batch.meta.error.provider_status', 503);
         Http::assertSentCount(2);
     }
 
@@ -606,8 +625,10 @@ class MultiFixBackendTest extends TestCase
         $admin = $this->adminWith(['manage_plans']);
         $this->enableAi();
         Http::fake(['generativelanguage.googleapis.com/*' => Http::response(['error' => 'quota'], 429)]);
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', ['text' => 'Plan A'])
-            ->assertStatus(429)->assertJsonPath('error.code', 'ai_rate_limited');
+        $this->queueAndRunAi($admin, 'Plan A')
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_rate_limited')
+            ->assertJsonPath('import_batch.meta.error.provider_status', 429);
     }
 
     public function test_ai_import_invalid_json_is_typed_422(): void
@@ -617,8 +638,9 @@ class MultiFixBackendTest extends TestCase
         Http::fake(['generativelanguage.googleapis.com/*' => Http::response([
             'candidates' => [['content' => ['parts' => [['text' => 'not json at all']]]]],
         ], 200)]);
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', ['text' => 'Plan A'])
-            ->assertStatus(422)->assertJsonPath('error.code', 'ai_invalid_response');
+        $this->queueAndRunAi($admin, 'Plan A')
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_invalid_response');
     }
 
     public function test_ai_import_rejects_oversized_input_before_provider_call(): void

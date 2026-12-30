@@ -5,8 +5,11 @@
 //   GET  /admin/bulk-import/templates/{kind}
 //   POST /admin/bulk-import/{kind}/preview   (dry-run, saves nothing)
 //   POST /admin/bulk-import/{kind}           (commit)
-//   POST /admin/ai-import/{kind} {text} -> {import_id, proposal, ...}
-//        or a typed ai_not_configured error (JSON import still works).
+//   POST /admin/ai-import/{kind} {text} -> 202 {import_id, import_batch,
+//        status_url}; poll GET /admin/imports/{id} until pending (proposal
+//        ready) / failed / cancelled; POST .../cancel and .../retry.
+//        A typed ai_not_configured error may still answer the submit
+//        (JSON import still works).
 // Questions keep their existing endpoints (/admin/questions/import and
 // /admin/questions/import/preview, accepting {questions, defaults});
 // only the sample button is shared there. Unsafe sections (payments, orders,
@@ -16,14 +19,16 @@
 // the result summary. Every string goes through t() (bn/en).
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { api, ApiError, AI_TIMEOUT_MS } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { str } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { questionImportErrors } from '../lib/question-import';
 import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from './icons';
-import { Button, Field, Modal, Skeleton, TabPanel, Tabs } from './ui';
+import {
+  Button, Field, Modal, ProgressBar, Skeleton, TabPanel, Tabs,
+} from './ui';
 
 export type BulkImportKind =
   | 'taxonomy' | 'tracks' | 'levels' | 'subjects' | 'chapters'
@@ -454,6 +459,16 @@ export function aiErrorText(
       });
     }
     if (e.code === 'network.timeout') return t('adm.import.aiTimeout');
+    // Async failure: meta.message_bn/message_en from the batch is the
+    // typed, localized reason (error_code is e.code).
+    const data = asRec(e.data);
+    const meta = asRec(asRec(data.import_batch).meta);
+    const serverText = str(locale === 'bn'
+      ? data.message_bn ?? meta.message_bn
+      : data.message_en ?? meta.message_en)
+      || str(data.message_en ?? meta.message_en)
+      || str(data.message_bn ?? meta.message_bn);
+    if (serverText) return serverText;
     return t(e.messageKey);
   }
   return t('adm.import.aiFailed');
@@ -465,29 +480,353 @@ export interface AiProposal {
   summary: ImportSummary;
 }
 
-/** POST /admin/ai-import/{kind} {text}; proposal may be an object, an
- *  array, or a JSON string — all become editable pretty JSON. */
-export async function runAiProposal(
-  kind: BulkImportKind, text: string, apiFn: ApiFn = api as ApiFn,
-): Promise<AiProposal> {
-  const res = await apiFn(`/admin/ai-import/${kind}`, {
-    method: 'POST', body: { text }, timeoutMs: AI_TIMEOUT_MS,
+// --- Async AI import (submit -> poll) ---------------------------------------
+// POST /admin/ai-import/{kind} and POST /admin/questions/ai-import answer
+// 202 {import_id, import_batch:{id,status:'queued',progress}, status_url};
+// the AI work runs in the background. GET /admin/imports/{id} reports
+// {import_batch:{id,status,progress,error,meta:{error_code,message_en,
+// message_bn,counts,errors},proposal|draft_questions}} until the batch is
+// pending/pending_review (ready), failed, or cancelled. POST
+// /admin/imports/{id}/cancel and /retry (202 queued again) complete it.
+// A synchronous proposal response (no queued status) is still accepted so
+// an older backend cannot break the panel.
+export type AiImportStatus =
+  | 'queued' | 'processing' | 'pending' | 'pending_review'
+  | 'failed' | 'cancelled';
+
+export interface AiImportProgress {
+  importId: string | number | null;
+  status: AiImportStatus | string;
+  /** 0-100. */
+  progress: number;
+  batch: Rec;
+}
+
+export interface AiPollOptions {
+  onProgress?: (progress: AiImportProgress) => void;
+  pollIntervalMs?: number;
+  maxWaitMs?: number;
+  /** Injectable for tests; defaults to an abort-aware timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Aborting stops polling locally (after a successful cancel call). */
+  signal?: AbortSignal;
+}
+
+export const AI_POLL_INTERVAL_MS = 2_500;
+export const AI_POLL_MAX_MS = 5 * 60_000;
+
+interface AiImportState extends AiImportProgress {
+  meta: Rec; raw: Rec; statusUrl: string | null; hasProposal: boolean;
+}
+
+const asRec = (v: unknown): Rec =>
+  (v && typeof v === 'object' && !Array.isArray(v) ? v as Rec : {});
+
+function parseAiImportState(res: unknown): AiImportState {
+  const raw = asRec(res);
+  const data = asRec(raw.data);
+  const batch = Object.keys(asRec(raw.import_batch)).length
+    ? asRec(raw.import_batch) : asRec(data.import_batch);
+  const meta = asRec(batch.meta);
+  const status = str(batch.status ?? raw.status);
+  const rawId = raw.import_id ?? batch.id ?? data.import_id ?? raw.id;
+  const importId = typeof rawId === 'string' || typeof rawId === 'number'
+    ? rawId : null;
+  const ready = status === 'pending' || status === 'pending_review';
+  const rawProgress = Number(batch.progress ?? raw.progress);
+  const progress = Number.isFinite(rawProgress)
+    ? Math.max(0, Math.min(100, Math.round(rawProgress)))
+    : ready ? 100 : 0;
+  const hasProposal = [batch.proposal, meta.proposal, raw.proposal,
+    batch.draft_questions, meta.draft_questions, raw.draft_questions]
+    .some((v) => v !== undefined && v !== null);
+  return {
+    importId, status, progress, batch, meta, raw, hasProposal,
+    statusUrl: str(raw.status_url ?? batch.status_url) || null,
+  };
+}
+
+const isReadyState = (s: AiImportState): boolean =>
+  s.status === 'pending' || s.status === 'pending_review'
+  || (!s.status && s.hasProposal);
+
+const AI_ERROR_KEYS: Record<string, MessageKey> = {
+  ai_not_configured: 'adm.import.aiNotConfigured',
+  ai_timeout: 'adm.import.aiTimeout',
+  ai_rate_limited: 'adm.import.aiRateLimited',
+  ai_unavailable: 'adm.import.aiUnavailable',
+  ai_invalid_response: 'adm.import.aiInvalid',
+  ai_input_too_large: 'adm.import.aiTooLarge',
+};
+
+function terminalAiError(state: AiImportState): ApiError {
+  if (state.status === 'cancelled') {
+    return new ApiError('ai_import_cancelled', 'adm.import.aiCancelled', 0,
+      undefined, undefined,
+      { import_id: state.importId, import_batch: state.batch });
+  }
+  const code = str(state.meta.error_code) || 'ai_import_failed';
+  return new ApiError(code, AI_ERROR_KEYS[code] ?? 'adm.import.aiFailedRetry',
+    0, undefined, undefined, {
+      import_id: state.importId,
+      import_batch: state.batch,
+      message_bn: str(state.meta.message_bn) || undefined,
+      message_en: str(state.meta.message_en) || undefined,
+    });
+}
+
+const cancelledError = (importId: string | number | null): ApiError =>
+  new ApiError('ai_import_cancelled', 'adm.import.aiCancelled', 0,
+    undefined, undefined, { import_id: importId });
+
+export const isAiImportCancelled = (e: unknown): boolean =>
+  e instanceof ApiError && e.code === 'ai_import_cancelled';
+export const isAiImportStale = (e: unknown): boolean =>
+  e instanceof ApiError && e.code === 'ai_import_stale';
+/** Import id carried by a failed/cancelled/stale polling error (retry). */
+export function aiImportIdOf(e: unknown): string | number | null {
+  if (!(e instanceof ApiError)) return null;
+  const data = asRec(e.data);
+  const id = data.import_id ?? asRec(data.import_batch).id;
+  return typeof id === 'string' || typeof id === 'number' ? id : null;
+}
+
+/** status_url may be absolute or carry the /api prefix api() adds itself. */
+function statusPath(
+  importId: string | number | null, statusUrl: string | null,
+): string {
+  const fallback = `/admin/imports/${encodeURIComponent(String(importId))}`;
+  if (!statusUrl) return fallback;
+  let path = statusUrl;
+  try { path = new URL(path).pathname; } catch { /* already a path */ }
+  if (path.startsWith('/api/')) path = path.slice(4);
+  return path.startsWith('/') ? path : fallback;
+}
+
+function waitPoll(
+  ms: number, opts: AiPollOptions, importId: string | number | null,
+): Promise<void> {
+  if (opts.signal?.aborted) return Promise.reject(cancelledError(importId));
+  if (opts.sleep) {
+    return opts.sleep(ms).then(() => {
+      if (opts.signal?.aborted) throw cancelledError(importId);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      opts.signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(cancelledError(importId));
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
   });
-  const bag = summaryBag(res);
-  const proposal = bag.proposal ?? bag.items ?? bag.data ?? bag;
+}
+
+/** Poll GET /admin/imports/{id} every 2.5s for up to ~5 minutes. Resolves
+ *  when the batch is ready; rejects with a typed ApiError on failed
+ *  (meta message_bn/message_en + error_code), cancelled, or stale
+ *  (still running after the wait budget — resume by polling again).
+ *  Transient poll failures (offline/429/5xx) keep polling. */
+export async function pollAiImport(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {}, statusUrl?: string | null,
+): Promise<AiImportProgress> {
+  const interval = opts.pollIntervalMs ?? AI_POLL_INTERVAL_MS;
+  const maxWait = opts.maxWaitMs ?? AI_POLL_MAX_MS;
+  const path = statusPath(importId, statusUrl ?? null);
+  const deadline = Date.now() + maxWait;
+  let waited = 0;
+  for (;;) {
+    if (opts.signal?.aborted) throw cancelledError(importId);
+    if (waited >= maxWait || Date.now() >= deadline) {
+      throw new ApiError('ai_import_stale', 'adm.import.aiStale', 0,
+        undefined, undefined, { import_id: importId });
+    }
+    await waitPoll(interval, opts, importId);
+    waited += interval;
+    let state: AiImportState;
+    try {
+      state = parseAiImportState(await apiFn(path));
+    } catch (e) {
+      if (e instanceof ApiError
+        && (e.status === 0 || e.status === 429 || e.status >= 500)
+        && !isAiImportCancelled(e)) continue;
+      throw e;
+    }
+    if (state.importId === null) state.importId = importId;
+    opts.onProgress?.(state);
+    if (isReadyState(state)) return state;
+    if (state.status === 'failed' || state.status === 'cancelled') {
+      throw terminalAiError(state);
+    }
+  }
+}
+
+/** Resume polling an import that outlived the wait budget (no new job). */
+export const resumeAiImport = pollAiImport;
+
+async function settleAiImport(
+  state: AiImportState, apiFn: ApiFn, opts: AiPollOptions,
+): Promise<AiImportProgress> {
+  opts.onProgress?.(state);
+  if (isReadyState(state)) return state;
+  if (state.status === 'failed' || state.status === 'cancelled') {
+    throw terminalAiError(state);
+  }
+  if (state.importId === null) {
+    throw new ApiError('ai_invalid_response', 'adm.import.aiInvalid', 0);
+  }
+  return pollAiImport(state.importId, apiFn, opts, state.statusUrl);
+}
+
+/** Submit an AI import (normal request timeout — the 202 returns at once,
+ *  so no AI_TIMEOUT_MS) and poll until ready/failed/cancelled. */
+export async function submitAiImport(
+  path: string, body: unknown, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<AiImportProgress> {
+  const res = await apiFn(path, { method: 'POST', body });
+  return settleAiImport(parseAiImportState(res), apiFn, opts);
+}
+
+export async function cancelAiImport(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+): Promise<AiImportProgress> {
+  const res = await apiFn(
+    `/admin/imports/${encodeURIComponent(String(importId))}/cancel`,
+    { method: 'POST', body: {} });
+  const state = parseAiImportState(res);
+  if (state.importId === null) state.importId = importId;
+  return state;
+}
+
+/** POST /admin/imports/{id}/retry (202 queued) then poll to ready. */
+export async function retryAiImport(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<AiImportProgress> {
+  const res = await apiFn(
+    `/admin/imports/${encodeURIComponent(String(importId))}/retry`,
+    { method: 'POST', body: {} });
+  const state = parseAiImportState(res);
+  if (state.importId === null) state.importId = importId;
+  return settleAiImport(state, apiFn, opts);
+}
+
+function proposalFromState(progress: AiImportProgress): AiProposal {
+  const state = progress as AiImportState;
+  const batch = state.batch ?? {};
+  const meta = state.meta ?? asRec(batch.meta);
+  const raw = state.raw ?? {};
+  const draft = batch.draft_questions ?? meta.draft_questions
+    ?? raw.draft_questions;
+  const proposal = batch.proposal ?? meta.proposal ?? raw.proposal
+    ?? (draft !== undefined && draft !== null ? { questions: draft } : undefined)
+    ?? batch.items ?? raw.items ?? batch;
   const proposalText = typeof proposal === 'string'
     ? (() => {
       const parsed = parseImportText(proposal);
       return parsed.ok ? JSON.stringify(parsed.value, null, 2) : proposal;
     })()
     : JSON.stringify(proposal, null, 2);
-  const importId = bag.import_id ?? bag.id ?? null;
   return {
-    importId: typeof importId === 'string' || typeof importId === 'number'
-      ? importId : null,
+    importId: state.importId,
     proposalText,
-    summary: summarizeImportResult(bag),
+    summary: summarizeImportResult({
+      ...meta, ...batch,
+      counts: meta.counts ?? batch.counts,
+      errors: meta.errors ?? batch.errors,
+    }),
   };
+}
+
+const batchFromState = (progress: AiImportProgress): Rec => ({
+  ...progress.batch,
+  ...(progress.batch.id === undefined && progress.importId !== null
+    ? { id: progress.importId } : {}),
+});
+
+/** POST /admin/ai-import/{kind} {text}, poll, and return the proposal as
+ *  editable pretty JSON (object, array, or JSON string from the server). */
+export async function runAiProposal(
+  kind: BulkImportKind, text: string, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<AiProposal> {
+  return proposalFromState(
+    await submitAiImport(`/admin/ai-import/${kind}`, { text }, apiFn, opts));
+}
+
+export async function retryAiProposal(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<AiProposal> {
+  return proposalFromState(await retryAiImport(importId, apiFn, opts));
+}
+
+export async function resumeAiProposal(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<AiProposal> {
+  return proposalFromState(await pollAiImport(importId, apiFn, opts));
+}
+
+/** Questions AI import: submit + poll, resolving with the ready batch
+ *  (draft_questions inside) for the review modal. */
+export async function runAiImportBatch(
+  path: string, body: unknown, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<Rec> {
+  return batchFromState(await submitAiImport(path, body, apiFn, opts));
+}
+
+export async function retryAiImportBatch(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<Rec> {
+  return batchFromState(await retryAiImport(importId, apiFn, opts));
+}
+
+export async function resumeAiImportBatch(
+  importId: string | number, apiFn: ApiFn = api as ApiFn,
+  opts: AiPollOptions = {},
+): Promise<Rec> {
+  return batchFromState(await pollAiImport(importId, apiFn, opts));
+}
+
+/** Queued/processing status + percent + bar, with an optional Cancel
+ *  button (shown once the import id is known). Shared by both AI panels. */
+export function AiImportProgressView({ progress, onCancel, cancelling = false }: {
+  progress: AiImportProgress;
+  onCancel?: () => void;
+  cancelling?: boolean;
+}) {
+  const { t, locale } = useApp();
+  const percent = formatNumber(locale, progress.progress);
+  const label = t(
+    progress.status === 'queued'
+      ? 'adm.import.aiQueued' : 'adm.import.aiProcessing',
+    { percent });
+  return (
+    <div className="alert warn u-mt-3" role="status" aria-live="polite">
+      <div className="u-grow u-min-w-0">
+        <p><Icon name="sparkles" size={18} />{label}</p>
+        <div className="u-mt-2">
+          <ProgressBar value={progress.progress} ariaLabel={label} />
+        </div>
+        {onCancel && progress.importId !== null && (
+          <div className="row-actions u-mt-3">
+            <Button variant="secondary" size="sm" icon="x" loading={cancelling}
+              disabled={cancelling} onClick={onCancel}>
+              {t(cancelling ? 'adm.import.aiCancelling' : 'adm.import.aiCancel')}
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 // --- Copy / download --------------------------------------------------------
@@ -678,6 +1017,15 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
   const [aiText, setAiText] = useState('');
   const [aiDisabled, setAiDisabled] = useState(false);
   const [proposal, setProposal] = useState<AiProposal | null>(null);
+  const [aiProgress, setAiProgress] = useState<AiImportProgress | null>(null);
+  const [aiFailed, setAiFailed] = useState<
+    { id: string | number; stale: boolean } | null>(null);
+  const [aiCancelling, setAiCancelling] = useState(false);
+  const aiAbortRef = useRef<AbortController | null>(null);
+  const aiRunRef = useRef(false);
+  // Leaving the panel stops local polling (the server job is untouched;
+  // it stays visible in import history).
+  useEffect(() => () => aiAbortRef.current?.abort(), []);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const fail = useCallback((e: unknown) => {
@@ -715,15 +1063,63 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
     </Field>
   ) : null;
 
-  const doAi = async () => {
-    setBusy('ai'); setError('');
+  // One AI run at a time: submit/retry/resume all funnel through here,
+  // so a double click can never start a second job.
+  const runAiFlow = async (
+    action: (opts: AiPollOptions) => Promise<AiProposal>,
+    fallbackFailedId?: string | number,
+  ) => {
+    if (aiRunRef.current) return;
+    aiRunRef.current = true;
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    setBusy('ai'); setError(''); setAiFailed(null); setAiProgress(null);
     try {
-      setProposal(await runAiProposal(kind, aiText, apiFn));
+      setProposal(await action({
+        signal: controller.signal, onProgress: setAiProgress,
+      }));
       setPreview(null); setResult(null);
     } catch (e) {
       if (isAiNotConfigured(e)) setAiDisabled(true);
       else setError(aiErrorText(t, locale, e, aiText.length));
-    } finally { setBusy(null); }
+      const id = aiImportIdOf(e) ?? fallbackFailedId ?? null;
+      if (id !== null && !isAiImportCancelled(e) && !isAiNotConfigured(e)) {
+        setAiFailed({ id, stale: isAiImportStale(e) });
+      }
+    } finally {
+      aiRunRef.current = false;
+      aiAbortRef.current = null;
+      setAiProgress(null); setAiCancelling(false); setBusy(null);
+    }
+  };
+
+  const doAi = () => {
+    if (busy !== null) return;
+    void runAiFlow((opts) => runAiProposal(kind, aiText, apiFn, opts));
+  };
+
+  const retryAi = () => {
+    if (!aiFailed || busy !== null) return;
+    const { id, stale } = aiFailed;
+    // Stale = still running server-side: resume polling, no new job.
+    void runAiFlow(
+      (opts) => (stale
+        ? resumeAiProposal(id, apiFn, opts)
+        : retryAiProposal(id, apiFn, opts)),
+      id);
+  };
+
+  const cancelAi = async () => {
+    const id = aiProgress?.importId;
+    if (id === null || id === undefined || aiCancelling) return;
+    setAiCancelling(true);
+    try {
+      await cancelAiImport(id, apiFn);
+      aiAbortRef.current?.abort();
+    } catch (e) {
+      setError(aiErrorText(t, locale, e, aiText.length));
+      setAiCancelling(false);
+    }
   };
 
   const onFile = async (file: File | undefined) => {
@@ -792,17 +1188,27 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
       <p className="u-text-2 u-small">
         {t('adm.import.aiChars', { count: formatNumber(locale, aiText.length) })}
       </p>
-      {busy === 'ai' && (
+      {busy === 'ai' && (aiProgress ? (
+        <AiImportProgressView progress={aiProgress} cancelling={aiCancelling}
+          onCancel={() => void cancelAi()} />
+      ) : (
         <div className="alert warn u-mt-3" role="status" aria-live="polite">
           <Icon name="sparkles" size={18} />{t('adm.import.aiWorking')}
         </div>
-      )}
+      ))}
       <div className="row-actions u-mt-3">
         <Button variant="secondary" size="sm" icon="sparkles" loading={busy === 'ai'}
           disabled={aiDisabled || !aiText.trim() || busy !== null}
-          onClick={() => void doAi()}>
+          onClick={doAi}>
           {t('adm.import.aiGenerate')}
         </Button>
+        {aiFailed && busy === null && (
+          <Button variant="secondary" size="sm" icon="refresh"
+            onClick={retryAi}>
+            {t(aiFailed.stale
+              ? 'adm.import.aiCheckAgain' : 'adm.import.aiRetry')}
+          </Button>
+        )}
       </div>
       {proposal && (
         <div className="u-mt-4">

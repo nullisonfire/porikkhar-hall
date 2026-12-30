@@ -1,17 +1,23 @@
 // Shared component library. Existing exports/signatures are stable (other
 // slices depend on them); new primitives are additive. All strings via t().
 // Charts live in ./charts (lazy pages only), icons in ./icons.
-import { Component, cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Component, cloneElement, isValidElement, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   ButtonHTMLAttributes, InputHTMLAttributes, ReactElement, ReactNode,
   SelectHTMLAttributes, TextareaHTMLAttributes,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
+import {
+  getLoadedMathRenderer, loadMathRenderer, parseMathSegments,
+} from '../lib/math-text';
+import type { MathRenderer } from '../lib/math-text';
 import { api, ApiError } from '../lib/api';
-import { statusKey, str } from '../lib/adapters';
+import { formatMoney, statusKey, str } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
+import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
+import { planPricing } from '../lib/plans';
 import { Icon } from './icons';
 import type { IconName } from './icons';
 
@@ -137,20 +143,92 @@ export function Switch({ checked, onChange, label }: {
   );
 }
 
-/** Safe math-ish text: renders ^sup and _sub / _{..} ^{..} as sup/sub.
- *  Never injects HTML — plain text nodes only (question content is data). */
-export function MathText({ text, className }: { text: string; className?: string }) {
+/** Legacy plain-text math: ^sup and _sub / _{..} ^{..} as sup/sub.
+ *  Text nodes only — React escapes them (question content is data). */
+function plainMathNodes(text: string, keyPrefix: string): ReactNode[] {
   const parts: ReactNode[] = [];
   const re = /([\^_])(\{[^}]+\}|[^\s^_])/g;
   let last = 0; let m: RegExpExecArray | null; let k = 0;
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) parts.push(text.slice(last, m.index));
     const body = m[2].startsWith('{') ? m[2].slice(1, -1) : m[2];
-    parts.push(m[1] === '^' ? <sup key={k++}>{body}</sup> : <sub key={k++}>{body}</sub>);
+    parts.push(m[1] === '^'
+      ? <sup key={`${keyPrefix}-${k++}`}>{body}</sup>
+      : <sub key={`${keyPrefix}-${k++}`}>{body}</sub>);
     last = m.index + m[0].length;
   }
   if (last < text.length) parts.push(text.slice(last));
-  return <span className={className ? `math-readable ${className}` : 'math-readable'}>{parts}</span>;
+  return parts;
+}
+
+/**
+ * Question/option/explanation/passage text with LaTeX: inline $..$ and
+ * \(..\), display $$..$$ and \[..\] render via KaTeX (lazy-loaded only
+ * when math is present; see lib/math-text for the currency-safe parser
+ * and trust:false / plain-fallback rules). Surrounding text — Bangla
+ * included — stays escaped plain text with legacy ^/_ sup/sub. While
+ * KaTeX loads, or if a span is invalid TeX, its raw source shows.
+ */
+export function MathText({ text, className }: { text: string; className?: string }) {
+  const segments = useMemo(() => parseMathSegments(text), [text]);
+  const hasMathSeg = segments.some((s) => s.type === 'math');
+  const [renderer, setRenderer] = useState<MathRenderer | null>(
+    () => getLoadedMathRenderer());
+  useEffect(() => {
+    if (!hasMathSeg || renderer) return;
+    let live = true;
+    loadMathRenderer()
+      .then((r) => { if (live) setRenderer(() => r); })
+      .catch(() => { /* raw-source fallback stays */ });
+    return () => { live = false; };
+  }, [hasMathSeg, renderer]);
+  return (
+    <span className={className ? `math-readable ${className}` : 'math-readable'}>
+      {segments.map((seg, i) => {
+        if (seg.type === 'text') return plainMathNodes(seg.value, `t${i}`);
+        const html = renderer ? renderer(seg.tex, seg.display) : null;
+        if (!html) return <span key={i}>{seg.raw}</span>;
+        // Only KaTeX's own output (trust:false) is injected; all
+        // author text around it goes through React text nodes above.
+        return (
+          <span key={i} className={seg.display ? 'math-block' : 'math-inline'}
+            dangerouslySetInnerHTML={{ __html: html }} />
+        );
+      })}
+    </span>
+  );
+}
+
+/**
+ * Plan price block shared by the plans page and homepage pricing:
+ * effective (special/promo when active) price big, base price struck
+ * through, and a "Special price · Save N%" badge (bn/en). Pricing
+ * rules live in lib/plans planPricing — the same effective price
+ * checkout charges.
+ */
+export function PlanPrice({ plan }: { plan: Rec }) {
+  const { t, locale } = useApp();
+  const pricing = planPricing(plan);
+  return (
+    <>
+      <p className="price-amount">{formatMoney(locale, pricing.effective)}</p>
+      {pricing.special !== null && (
+        <p className="muted u-mt-0 plan-price-was">
+          <s className="num">
+            {t('pricing.wasPrice', { amount: formatMoney(locale, pricing.base) })}
+          </s>{' '}
+          <Badge tone="warning">
+            {t('pricing.specialPrice')}
+            {pricing.savePct !== null && pricing.savePct >= 1
+              ? ` · ${t('pricing.savePct', {
+                value: formatNumber(locale, pricing.savePct),
+              })}`
+              : ''}
+          </Badge>
+        </p>
+      )}
+    </>
+  );
 }
 
 export function SafeImage({ src, alt, className, eager }: {

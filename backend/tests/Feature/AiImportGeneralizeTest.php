@@ -2,16 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\AiImportController;
+use App\Jobs\ProcessAiImportJob;
 use App\Models\FeatureFlag;
 use App\Models\ImportBatch;
 use App\Services\SettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\Support\PorikkharFixtures;
 use Tests\TestCase;
 
-/** Generalized AI import: POST /admin/ai-import/{kind} proposals only. */
+/** Generalized AI import: POST queues (202), job stores a pending proposal only. */
 class AiImportGeneralizeTest extends TestCase
 {
     use PorikkharFixtures, RefreshDatabase;
@@ -44,6 +47,15 @@ class AiImportGeneralizeTest extends TestCase
         FeatureFlag::query()->where('key', 'ai_import')->update(['is_enabled' => true]);
         app(SettingsService::class)->forget();
         config(['services.gemini.api_key' => $key]);
+        Queue::fake(); // async: job runs only when the test drives it
+    }
+
+    /** Run the queued job inline, then poll the batch. */
+    private function runJobAndPoll($admin, int $importId)
+    {
+        (new ProcessAiImportJob($importId))->handle(app(AiImportController::class));
+
+        return $this->actingAs($admin)->getJson("/api/admin/imports/{$importId}")->assertOk();
     }
 
     private function fakeAi(string $text): void
@@ -109,16 +121,22 @@ class AiImportGeneralizeTest extends TestCase
 
         $res = $this->actingAs($admin)->postJson('/api/admin/ai-import/plans', [
             'text' => 'Monthly plan 500 taka for 30 days', 'locale' => 'bn',
-        ])->assertCreated()
+        ])->assertStatus(202)
             ->assertJsonPath('kind', 'plans')
+            ->assertJsonPath('status', 'queued')
+            ->assertJsonPath('duplicate', false);
+        $importId = $res->json('import_id');
+        $res->assertJsonPath('status_url', "/api/admin/imports/{$importId}");
+        Http::assertNothingSent(); // no Gemini call inside the request
+
+        $poll = $this->runJobAndPoll($admin, $importId)
             ->assertJsonPath('status', 'pending')
+            ->assertJsonPath('progress', 100)
             ->assertJsonPath('counts.valid', 1)
             ->assertJsonPath('counts.invalid', 1)
             ->assertJsonPath('proposal.items.0.name_en', 'Monthly');
-        $this->assertArrayNotHasKey('evil', $res->json('proposal.items.0'));
-        $this->assertNotEmpty($res->json('errors'));
-
-        $importId = $res->json('import_id');
+        $this->assertArrayNotHasKey('evil', $poll->json('proposal.items.0'));
+        $this->assertNotEmpty($poll->json('errors'));
         $this->assertDatabaseHas('import_batches', [
             'id' => $importId, 'source' => 'ai:plans', 'status' => 'pending',
         ]);
@@ -158,15 +176,16 @@ class AiImportGeneralizeTest extends TestCase
         ]]]));
 
         $res = $this->actingAs($admin)->postJson('/api/admin/ai-import/taxonomy', ['text' => 'School > Class 10 > Math > Algebra'])
-            ->assertCreated()
+            ->assertStatus(202)->assertJsonPath('status', 'queued');
+        $importId = $res->json('import_id');
+        $this->runJobAndPoll($admin, $importId)
+            ->assertJsonPath('status', 'pending')
             ->assertJsonPath('counts.tracks', 1)
             ->assertJsonPath('counts.levels', 1)
             ->assertJsonPath('counts.subjects', 1)
             ->assertJsonPath('counts.chapters', 1)
             ->assertJsonPath('proposal.tracks.0.levels.0.subjects.0.chapters.0.name_en', 'Algebra');
         $this->assertSame(0, DB::table('tracks')->where('name_en', 'School')->count());
-
-        $importId = $res->json('import_id');
         // History is visible to the kind's manager, hidden from others.
         $this->actingAs($admin)->getJson('/api/admin/imports?source=ai:taxonomy')
             ->assertOk()->assertJsonPath('data.0.id', $importId);
@@ -181,23 +200,33 @@ class AiImportGeneralizeTest extends TestCase
         $this->assertDatabaseHas('import_batches', ['id' => $importId, 'status' => 'rejected']);
     }
 
-    public function test_invalid_ai_json_handled_without_batch(): void
+    public function test_invalid_ai_json_fails_batch_typed(): void
     {
         $this->enableAi();
         $admin = $this->adminWith(['manage_announcements']);
-        $this->fakeAi('Sorry, I cannot do that.');
+        Http::fakeSequence('generativelanguage.googleapis.com/*')
+            ->push(['candidates' => [['content' => ['parts' => [['text' => 'Sorry, I cannot do that.']]]]]], 200)
+            ->push(['candidates' => [['content' => ['parts' => [[
+                'text' => json_encode(['items' => [['title_en' => 'Only title']]]),
+            ]]]]]], 200);
 
-        $this->assertErrorEnvelope(
-            $this->actingAs($admin)->postJson('/api/admin/ai-import/announcements', ['text' => 'Exam tomorrow']),
-            422, 'ai_invalid_response');
-        $this->assertSame(0, ImportBatch::query()->count());
+        $importId = $this->actingAs($admin)
+            ->postJson('/api/admin/ai-import/announcements', ['text' => 'Exam tomorrow'])
+            ->assertStatus(202)->json('import_id');
+        $this->runJobAndPoll($admin, $importId)
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_invalid_response')
+            ->assertJsonPath('import_batch.error_code', 'ai_invalid_response');
+        $this->assertNotEmpty(ImportBatch::find($importId)->error);
 
-        // Valid JSON but no valid items -> same typed error, no batch.
-        $this->fakeAi(json_encode(['items' => [['title_en' => 'Only title']]]));
-        $this->assertErrorEnvelope(
-            $this->actingAs($admin)->postJson('/api/admin/ai-import/announcements', ['text' => 'Exam tomorrow']),
-            422, 'ai_invalid_response');
-        $this->assertSame(0, ImportBatch::query()->count());
+        // Valid JSON but no valid items -> same typed failure.
+        $importId2 = $this->actingAs($admin)
+            ->postJson('/api/admin/ai-import/announcements', ['text' => 'Exam tomorrow again'])
+            ->assertStatus(202)->json('import_id');
+        $this->runJobAndPoll($admin, $importId2)
+            ->assertJsonPath('status', 'failed')
+            ->assertJsonPath('error_code', 'ai_invalid_response');
+        $this->assertSame(0, DB::table('announcements')->count());
     }
 
     public function test_approve_bulk_validation_failure_keeps_batch_pending(): void
@@ -210,7 +239,8 @@ class AiImportGeneralizeTest extends TestCase
         ]]]));
         $importId = $this->actingAs($admin)
             ->postJson('/api/admin/ai-import/plans', ['text' => 'Orphan plan'])
-            ->assertCreated()->json('import_id');
+            ->assertStatus(202)->json('import_id');
+        $this->runJobAndPoll($admin, $importId)->assertJsonPath('status', 'pending');
 
         $this->actingAs($admin)->postJson("/api/admin/imports/{$importId}/approve", [])
             ->assertStatus(422)
@@ -231,8 +261,10 @@ class AiImportGeneralizeTest extends TestCase
             ],
         ]]]));
 
-        $this->actingAs($admin)->postJson('/api/admin/ai-import/questions', ['text' => 'What is 2+2? 4'])
-            ->assertCreated()
+        $importId = $this->actingAs($admin)->postJson('/api/admin/ai-import/questions', ['text' => 'What is 2+2? 4'])
+            ->assertStatus(202)->assertJsonPath('status', 'queued')->json('import_id');
+        $this->runJobAndPoll($admin, $importId)
+            ->assertJsonPath('status', 'pending')
             ->assertJsonPath('counts.valid', 1)
             ->assertJsonPath('proposal.items.0.options.0.is_correct', true);
         $this->assertSame(0, DB::table('questions')->where('body_en', '2+2?')->count());

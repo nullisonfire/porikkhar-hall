@@ -88,7 +88,7 @@ return [
     // Google Gemini (AI question import; server-side key only).
     'gemini' => [
         'api_key' => env('GEMINI_API_KEY'),
-        'model' => env('GEMINI_MODEL', 'gemini-2.0-flash'),
+        'model' => env('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     ],
 
     'frontend' => [

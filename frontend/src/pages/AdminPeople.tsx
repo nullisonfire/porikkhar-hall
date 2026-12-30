@@ -8,7 +8,7 @@ import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { formatNumber } from '../i18n/messages';
 import {
-  Avatar, Badge, Button, EmptyState, Field, Modal, Skeleton, StatusBadge,
+  Avatar, Badge, Button, EmptyState, Field, MathText, Modal, Skeleton, StatusBadge,
 } from '../components/ui';
 import {
   DateCell, DetailModal, FormModal, NumCell, Panel, PersonCell, Subline, TableSection,
@@ -898,7 +898,7 @@ export function ResultsSection() {
                 <div key={str(q.id ?? i)} className="ds-list-row">
                   <span className="u-grow">
                   <strong>{formatNumber(locale, i + 1)}.</strong>{' '}
-                  {localized(q, 'body', locale)}
+                  <MathText text={localized(q, 'body', locale)} />
                   <Subline>{prettyJson(q.awarded_marks ?? q.marks_awarded)}</Subline>
                   </span>
                 </div>

@@ -1,6 +1,8 @@
 <?php
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\AiImportController;
+use App\Jobs\ProcessAiImportJob;
 use App\Models\Announcement;
 use App\Models\ContactMessage;
 use App\Models\FeatureFlag;
@@ -9,6 +11,7 @@ use App\Services\SettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Tests\Support\PorikkharFixtures;
 use Tests\TestCase;
 
@@ -376,6 +379,7 @@ class SliceDControlPlaneTest extends TestCase
             ->assertStatus(501)->assertJsonPath('error.code', 'ai_not_configured');
 
         config(['services.gemini.api_key' => 'test-key']);
+        Queue::fake(); // async AI import: drive the job explicitly
         \Illuminate\Support\Facades\Http::fake([
             'generativelanguage.googleapis.com/*' => \Illuminate\Support\Facades\Http::response([
                 'candidates' => [['content' => ['parts' => [['text' => json_encode([[
@@ -390,9 +394,12 @@ class SliceDControlPlaneTest extends TestCase
         ]);
         $import = $this->actingAs($admin)->postJson('/api/admin/questions/ai-import', [
             'subject_id' => $subject->id, 'chapter_id' => $chapter->id, 'text' => 'Source material',
-        ])->assertSuccessful();
+        ])->assertStatus(202)->assertJsonPath('status', 'queued');
         $batchId = $import->json('import_batch.id');
         $this->assertNotNull($batchId);
+        (new ProcessAiImportJob($batchId))->handle(app(AiImportController::class));
+        $this->actingAs($admin)->getJson("/api/admin/imports/{$batchId}")->assertOk()
+            ->assertJsonPath('status', 'pending_review')->assertJsonPath('progress', 100);
         // No questions created until human approval.
         $this->assertSame(0, DB::table('questions')->where('body_en', 'AI question?')->count());
         $this->actingAs($admin)->postJson("/api/admin/imports/{$batchId}/approve", [])->assertOk();

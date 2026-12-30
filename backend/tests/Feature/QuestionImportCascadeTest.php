@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Api\AiImportController;
+use App\Jobs\ProcessAiImportJob;
 use App\Models\Chapter;
 use App\Models\FeatureFlag;
 use App\Models\ImportBatch;
@@ -14,6 +16,7 @@ use App\Services\SettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Tests\Support\PorikkharFixtures;
 use Tests\TestCase;
 
@@ -459,6 +462,12 @@ class QuestionImportCascadeTest extends TestCase
         FeatureFlag::query()->where('key', 'ai_import')->update(['is_enabled' => true]);
         app(SettingsService::class)->forget();
         config(['services.gemini.api_key' => 'test-key']);
+        Queue::fake(); // async AI import: drive the job explicitly
+    }
+
+    private function runAiJob(int $importId): void
+    {
+        (new ProcessAiImportJob($importId))->handle(app(AiImportController::class));
     }
 
     private function fakeAi(string $text): void
@@ -499,11 +508,13 @@ class QuestionImportCascadeTest extends TestCase
             'chapter_id' => $this->a['chapter']->id,
             'text' => 'Source',
         ]);
-        $ok->assertCreated()
+        $ok->assertStatus(202)->assertJsonPath('status', 'queued')
             ->assertJsonPath('import_batch.track_id', $this->a['track']->id)
             ->assertJsonPath('import_batch.level_id', $this->a['level']->id)
             ->assertJsonPath('import_batch.defaults.subject_id', $this->a['subject']->id);
+        $this->runAiJob($ok->json('import_id'));
         $batch = ImportBatch::find($ok->json('import_batch.id'));
+        $this->assertSame('pending_review', $batch->status);
         $this->assertSame($this->a['track']->id, $batch->meta['defaults']['track_id']);
 
         $this->actingAs($this->makeUser('root'))
@@ -575,18 +586,22 @@ class QuestionImportCascadeTest extends TestCase
             'text' => 'What is 2+2? 4',
             'defaults' => $defaults,
         ]);
-        $res->assertCreated()
+        $res->assertStatus(202)->assertJsonPath('status', 'queued')
+            ->assertJsonPath('defaults.level_id', $this->a['level']->id);
+        $importId = $res->json('import_id');
+        $this->runAiJob($importId);
+        $poll = $this->actingAs($this->makeUser('root'))
+            ->getJson("/api/admin/imports/{$importId}")->assertOk()
+            ->assertJsonPath('status', 'pending')
             ->assertJsonPath('counts.valid', 1)
             ->assertJsonPath('counts.invalid', 1)
             ->assertJsonPath('proposal.items.0.subject_id', $this->a['subject']->id)
             ->assertJsonPath('proposal.items.0.chapter_id', $this->a['chapter']->id)
             ->assertJsonPath('proposal.defaults.track_id', $this->a['track']->id)
             ->assertJsonPath('defaults.level_id', $this->a['level']->id);
-        $this->assertTrue(collect($res->json('errors'))->contains(
+        $this->assertTrue(collect($poll->json('errors'))->contains(
             fn ($e) => $e['index'] === 1 && $e['field'] === 'subject_id'));
         $this->assertSame(0, Question::count());
-
-        $importId = $res->json('import_id');
         $batch = ImportBatch::find($importId);
         $this->assertSame($this->a['track']->id, $batch->meta['defaults']['track_id']);
 

@@ -153,6 +153,11 @@ main.wrap { padding-top: var(--s8); padding-bottom: var(--s16); min-height: 60vh
 .math-readable { line-height: 1.65; }
 .math-readable sup, .math-readable sub { font-size: .72em; }
 .math-readable sup { vertical-align: .42em; } .math-readable sub { vertical-align: -.22em; }
+/* KaTeX (CSS/fonts lazy-loaded with the renderer, lib/math-text) */
+.math-readable .katex { font-size: 1.06em; }
+.math-inline { white-space: nowrap; }
+.math-block { display: block; overflow-x: auto; overflow-y: hidden; padding: .35em 0; }
+.math-block .katex-display { margin: 0; padding: .15em 0; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .icon { flex: 0 0 auto; vertical-align: -3px; }
 .touch-target { min-width: 44px; min-height: 44px; }

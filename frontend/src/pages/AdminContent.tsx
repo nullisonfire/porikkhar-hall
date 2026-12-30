@@ -1,8 +1,8 @@
 // Slice C academic sections: taxonomy, question bank (+ JSON import, AI
 // import, import history), exams, reported questions.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { api, ApiError, AI_TIMEOUT_MS } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { localized, str, unwrapRecord, num } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { formatNumber } from '../i18n/messages';
@@ -18,7 +18,12 @@ import {
   unarchivePayload, usageEntries, useAction, useConsole, useCrud, useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
-import { BulkImportButton, SampleJsonButton, aiErrorText } from '../components/bulk-import';
+import {
+  AiImportProgressView, BulkImportButton, SampleJsonButton, aiErrorText,
+  aiImportIdOf, cancelAiImport, isAiImportCancelled, isAiImportStale,
+  resumeAiImportBatch, retryAiImportBatch, runAiImportBatch,
+} from '../components/bulk-import';
+import type { AiImportProgress, AiPollOptions } from '../components/bulk-import';
 import { QuestionEditor } from './QuestionEditor';
 import {
   childrenOf, isPassage, normalizeQuestionType, passageOf, passageText,
@@ -668,7 +673,12 @@ function JsonImport() {
             })}</strong>
             <ImportDefaultsLine cascade={cascade} />
             {preview.types && <p className="u-mt-2">{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
-            {preview.first && <p className="u-mt-2">{t('adm.q.importPreviewFirst', { body: preview.first })}</p>}
+            {preview.first && (
+              <p className="u-mt-2">
+                {t('adm.q.importPreviewFirst', { body: '' })}
+                <MathText text={preview.first} />
+              </p>
+            )}
             {!previewCurrent && <p className="u-mt-2">{t('adm.q.importStalePreview')}</p>}
             {previewCurrent && preview.invalid > 0 && (
               <p className="u-mt-2">{t('adm.q.importMismatch')}</p>
@@ -744,17 +754,31 @@ function ImportBatchDetail({ batch, onClose, onDone }: {
                     </span>
                     <Subline>
                       {isPassage(d)
-                        ? [
-                          t('adm.q.draftChildren', {
-                            count: formatNumber(locale, childrenOf(d).length),
-                          }),
-                          ...childrenOf(d).map((c) =>
-                            `${t(`status.${normalizeQuestionType(c.type)}` as MessageKey)}: ${localized(c, 'body', locale)}`),
-                        ].join(' · ')
+                        ? (
+                          <>
+                            {t('adm.q.draftChildren', {
+                              count: formatNumber(locale, childrenOf(d).length),
+                            })}
+                            {childrenOf(d).map((c, ci) => (
+                              <span key={ci}>
+                                {' · '}
+                                {t(`status.${normalizeQuestionType(c.type)}` as MessageKey)}
+                                {': '}
+                                <MathText text={localized(c, 'body', locale)} />
+                              </span>
+                            ))}
+                          </>
+                        )
                         : normalizeQuestionType(d.type) === 'numeric'
                           ? `${t('adm.q.numericAnswer')}: ${str(d.numeric_answer)}${str(d.numeric_unit) ? ` ${str(d.numeric_unit)}` : ''}`
                           : (Array.isArray(d.options) ? d.options as Rec[] : [])
-                            .map((o) => `${o.is_correct ? '✓ ' : ''}${localized(o, 'body', locale)}`).join(' · ')}
+                            .map((o, oi) => (
+                              <span key={oi}>
+                                {oi > 0 ? ' · ' : ''}
+                                {o.is_correct ? '✓ ' : ''}
+                                <MathText text={localized(o, 'body', locale)} />
+                              </span>
+                            ))}
                     </Subline>
                   </span>
                 </label>
@@ -782,30 +806,83 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
   const [count, setCount] = useState('10');
   const [busy, setBusy] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
-  const extract = async () => {
-    setBusy(true); setUnavailable(false);
+  const [progress, setProgress] = useState<AiImportProgress | null>(null);
+  const [failed, setFailed] = useState<
+    { id: string | number; stale: boolean } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const runRef = useRef(false);
+  useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Submit/retry/resume share one guarded flow: a double click can never
+  // start a second AI job; on ready the batch opens the review modal.
+  const runFlow = async (
+    action: (opts: AiPollOptions) => Promise<Rec>,
+    fallbackFailedId?: string | number,
+  ) => {
+    if (runRef.current) return;
+    runRef.current = true;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setBusy(true); setUnavailable(false); setFailed(null); setProgress(null);
     try {
-      const res = await api<Rec>('/admin/questions/ai-import', {
-        method: 'POST', timeoutMs: AI_TIMEOUT_MS,
-        body: {
-          track_id: cascade.track_id ? Number(cascade.track_id) : null,
-          level_id: cascade.level_id ? Number(cascade.level_id) : null,
-          subject_id: Number(cascade.subject_id),
-          chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
-          text, count: Number(count) || 10,
-        },
+      const batch = await action({
+        signal: controller.signal, onProgress: setProgress,
       });
-      const batch = unwrapRecord(res, 'import_batch', 'data');
       toast(t('adm.q.pendingReview'));
       onBatch(batch);
     } catch (e) {
-      if (isUnavailable(e) || (e instanceof ApiError && (e.code === 'ai_not_configured' || e.status === 501))) {
-        setUnavailable(true);
-      } else {
-        toast(aiErrorText(t, locale, e, text.length), 'danger');
+      const notConfigured = isUnavailable(e)
+        || (e instanceof ApiError
+          && (e.code === 'ai_not_configured' || e.status === 501));
+      if (notConfigured) setUnavailable(true);
+      else toast(aiErrorText(t, locale, e, text.length), 'danger');
+      const id = aiImportIdOf(e) ?? fallbackFailedId ?? null;
+      if (id !== null && !isAiImportCancelled(e) && !notConfigured) {
+        setFailed({ id, stale: isAiImportStale(e) });
       }
-    } finally { setBusy(false); }
+    } finally {
+      runRef.current = false;
+      abortRef.current = null;
+      setProgress(null); setCancelling(false); setBusy(false);
+    }
   };
+
+  const extract = () => {
+    if (busy) return;
+    void runFlow((opts) => runAiImportBatch('/admin/questions/ai-import', {
+      track_id: cascade.track_id ? Number(cascade.track_id) : null,
+      level_id: cascade.level_id ? Number(cascade.level_id) : null,
+      subject_id: Number(cascade.subject_id),
+      chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
+      text, count: Number(count) || 10,
+    }, undefined, opts));
+  };
+
+  const retry = () => {
+    if (!failed || busy) return;
+    const { id, stale } = failed;
+    // Stale = still running server-side: resume polling, no new job.
+    void runFlow(
+      (opts) => (stale
+        ? resumeAiImportBatch(id, undefined, opts)
+        : retryAiImportBatch(id, undefined, opts)),
+      id);
+  };
+
+  const cancel = async () => {
+    const id = progress?.importId;
+    if (id === null || id === undefined || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelAiImport(id);
+      abortRef.current?.abort();
+    } catch (e) {
+      toast(aiErrorText(t, locale, e, text.length), 'danger');
+      setCancelling(false);
+    }
+  };
+
   return (
     <div className="ds-panel">
       <p className="u-text-2">{t('adm.q.aiHint')}</p>
@@ -819,19 +896,30 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       <p className="u-text-2 u-small">
         {t('adm.import.aiChars', { count: formatNumber(locale, text.length) })}
       </p>
-      {busy && (
+      {busy && (progress ? (
+        <AiImportProgressView progress={progress} cancelling={cancelling}
+          onCancel={() => void cancel()} />
+      ) : (
         <div className="alert warn u-mt-3" role="status" aria-live="polite">
           <Icon name="sparkles" size={18} />{t('adm.import.aiWorking')}
         </div>
-      )}
+      ))}
       <Field labelKey="adm.q.aiCount">
-        <input type="number" min="1" max="50" value={count} onChange={(e) => setCount(e.target.value)} />
+        <input type="number" min="1" max="50" value={count} disabled={busy}
+          onChange={(e) => setCount(e.target.value)} />
       </Field>
       <div className="row-actions">
         <Button variant={variant} icon="sparkles" loading={busy}
-          disabled={!cascade.subject_id || !text.trim()} onClick={() => void extract()}>
+          disabled={busy || !cascade.subject_id || !text.trim()}
+          onClick={extract}>
           {t('adm.q.aiExtract')}
         </Button>
+        {failed && !busy && (
+          <Button variant="secondary" icon="refresh" onClick={retry}>
+            {t(failed.stale
+              ? 'adm.import.aiCheckAgain' : 'adm.import.aiRetry')}
+          </Button>
+        )}
         <SampleJsonButton kind="questions" />
       </div>
     </div>
@@ -1043,7 +1131,7 @@ export function ReportsSection() {
                 )}{' '}
                 <MathText text={localized(q, 'body', locale).slice(0, 120)} />
                 {passage && passageTitle(passage, locale) && (
-                  <Subline>{passageTitle(passage, locale)}</Subline>
+                  <Subline><MathText text={passageTitle(passage, locale)} /></Subline>
                 )}
               </span>
             );

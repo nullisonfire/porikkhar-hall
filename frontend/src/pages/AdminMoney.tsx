@@ -22,6 +22,7 @@ import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
 import { ReceiptPreview } from '../components/receipt-preview';
 import { resolveReceipt } from '../lib/receipt';
+import { planPricing } from '../lib/plans';
 
 // --- Plans ----------------------------------------------------------------------
 export function PlansSection() {
@@ -72,9 +73,26 @@ export function PlansSection() {
         )}
         columns={[
           { key: 'name', labelKey: 'common.name', render: (r) => <strong>{localized(r, 'name', locale)}</strong> },
-          { key: 'price', labelKey: 'common.price', render: (r) => (
-            <span><MoneyCell value={r.promo_price ?? r.price} />
-              {r.promo_price ? <> <s className="u-text-2"><MoneyCell value={r.price} /></s></> : null}</span>) },
+          { key: 'price', labelKey: 'common.price', render: (r) => {
+            const pricing = planPricing(r);
+            return (
+              <span>
+                <MoneyCell value={pricing.effective} />
+                {pricing.special !== null && (
+                  <>
+                    {' '}<s className="u-text-2"><MoneyCell value={pricing.base} /></s>
+                    {pricing.savePct !== null && pricing.savePct >= 1 && (
+                      <> <Badge tone="warning">
+                        {t('pricing.savePct', {
+                          value: formatNumber(locale, pricing.savePct),
+                        })}
+                      </Badge></>
+                    )}
+                  </>
+                )}
+              </span>
+            );
+          } },
           { key: 'duration_days', labelKey: 'admin.durationDays', render: (r) => <NumCell value={r.duration_days} /> },
           { key: 'level_id', labelKey: 'adm.level', render: (r) => levelName(r.level_id) },
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },

@@ -31,6 +31,13 @@ Artisan::command('inspire', function () {
 // Memory/timeout guards keep a burst inside shared-hosting limits.
 Schedule::command('queue:work --stop-when-empty --max-time=55 --memory=128 --timeout=50 --tries=3')
     ->everyMinute()->withoutOverlapping()->name('queue-burst');
+// AI imports get their own burst: a Gemini call may take 120s, far
+// beyond the default burst's 50s job timeout. max-time=200 lets a
+// burst drain several queued imports back to back; withoutOverlapping
+// (10min lock expiry, so a killed burst cannot wedge the queue)
+// keeps bursts from stacking while one is still running.
+Schedule::command('queue:work --queue=ai-import --stop-when-empty --max-time=200 --timeout=190 --memory=256 --tries=1')
+    ->everyMinute()->withoutOverlapping(10)->name('ai-import-queue-burst');
 Schedule::job(new QueueHeartbeatJob)->everyMinute()->name('queue-heartbeat');
 
 Schedule::command('ph:expire-attempts')->everyFiveMinutes()->withoutOverlapping();

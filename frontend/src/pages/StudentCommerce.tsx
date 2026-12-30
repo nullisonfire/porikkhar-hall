@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  Badge, Button, ConfirmDialog, EmptyState, Field, ListState, PageHeader, Pagination, ProgressBar, SegmentedControl,
+  Badge, Button, ConfirmDialog, EmptyState, Field, ListState, PageHeader, Pagination, PlanPrice, ProgressBar, SegmentedControl,
   Skeleton, StatusBadge, ToastStack, useFetch, useToasts,
 } from '../components/ui';
 import { Icon } from '../components/icons';
@@ -18,7 +18,7 @@ import {
   unwrapRecord,
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
-import { currentPlanIds } from '../lib/plans';
+import { currentPlanIds, orderPlanPricing, planPricing } from '../lib/plans';
 import {
   receiptBlocksSubmit, receiptFailed, receiptIdle, receiptStart,
   receiptSubmitId, receiptSucceeded,
@@ -156,8 +156,9 @@ export function PlansPage() {
         onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="card" titleKey="plans.title" bodyKey="plans.emptyBody" />)}>
         <div className="grid cols-3 stagger">
           {plans.map((plan) => {
-            const price = num(plan.price);
-            const was = num(plan.compare_at_price ?? plan.promo_price ?? plan.original_price);
+            // Effective price = special/promo when active (what
+            // checkout charges); base shown struck through by PlanPrice.
+            const price = planPricing(plan).effective;
             const days = Math.max(1, num(plan.duration_days));
             const popular = plan.is_popular === true || plan.popular === true;
             const isCurrent = currentIds.has(str(plan.id));
@@ -171,22 +172,12 @@ export function PlansPage() {
                   {full
                     ? <Badge tone="success">{t('plans.scopeFull')}</Badge>
                     : <Badge>{t('plans.scopeLevel')}</Badge>}
-                  {was > price && (
-                    <Badge tone="warning">
-                      {t('plans.savePct', { value: fmt(locale, Math.round((1 - price / was) * 100)) })}
-                    </Badge>
-                  )}
                 </p>
                 <h2 className="ds-section-title u-mt-0">{localized(plan, 'name', locale)}</h2>
                 {localized(plan, 'description', locale) && (
                   <p className="muted u-mt-0">{localized(plan, 'description', locale)}</p>
                 )}
-                <p className="price-amount">{formatMoney(locale, price)}</p>
-                {was > price && (
-                  <p className="muted u-mt-0">
-                    <s className="num">{t('plans.wasPrice', { amount: formatMoney(locale, was) })}</s>
-                  </p>
-                )}
+                <PlanPrice plan={plan} />
                 <ul className="ds-list u-mt-2">
                   <li className="ds-list-row">
                     <Icon name="check" size={16} />
@@ -481,6 +472,7 @@ function OrderDetail({ code, onClose, onChanged }: {
   const order = detail.data ? unwrapRecord(detail.data, 'order', 'data') : {};
   const payments: Rec[] = Array.isArray(order.payments) ? order.payments as Rec[] : [];
   const plan = (order.plan ?? {}) as Rec;
+  const pricing = orderPlanPricing(order);
   const status = str(order.status);
   const step = status === 'approved' ? 3 : payments.length || status === 'payment_submitted' ? 2 : 1;
   return (
@@ -502,8 +494,29 @@ function OrderDetail({ code, onClose, onChanged }: {
               <p className="u-mt-0"><strong>{localized(plan, 'name', locale)}</strong></p>
             )}
             <div className="ds-list">
+              {pricing?.special !== null && pricing !== null && (
+                <p className="ds-list-row u-row-between u-mt-0">
+                  <span className="muted">{t('orders.listPrice')}</span>
+                  <s className="num">{formatMoney(locale, pricing.base)}</s>
+                </p>
+              )}
               <p className="ds-list-row u-row-between u-mt-0">
-                <span className="muted">{t('orders.subtotal')}</span>
+                <span className="muted">
+                  {t('orders.subtotal')}
+                  {pricing?.special !== null && pricing !== null && (
+                    <>
+                      {' '}
+                      <Badge tone="warning">
+                        {t('pricing.specialPrice')}
+                        {pricing.savePct !== null && pricing.savePct >= 1
+                          ? ` · ${t('pricing.savePct', {
+                            value: fmt(locale, pricing.savePct),
+                          })}`
+                          : ''}
+                      </Badge>
+                    </>
+                  )}
+                </span>
                 <span className="num">{formatMoney(locale, order.amount)}</span>
               </p>
               {num(order.discount_amount) > 0 && (

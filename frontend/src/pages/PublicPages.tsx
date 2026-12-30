@@ -6,9 +6,12 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import { api, ApiError } from '../lib/api';
-import { formatMoney, localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
+import { localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
-import { Badge, Button, EmptyState, ErrorState, Reveal, Skeleton } from '../components/ui';
+import {
+  Badge, Button, EmptyState, ErrorState, PlanPrice, Reveal, Skeleton,
+} from '../components/ui';
+import { planPricing } from '../lib/plans';
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import { GateScreen } from '../components/shells';
@@ -202,7 +205,8 @@ export function LandingPage() {
     ['landing.faq.q3', 'landing.faq.a3'], ['landing.faq.q4', 'landing.faq.a4'],
   ];
   const sortedPlans = useMemo(
-    () => [...(plans ?? [])].sort((a, b) => num(a.sort_order) - num(b.sort_order) || num(a.price) - num(b.price)),
+    () => [...(plans ?? [])].sort((a, b) => num(a.sort_order) - num(b.sort_order)
+      || planPricing(a).effective - planPricing(b).effective),
     [plans]);
   return (
     <div className="landing page">
@@ -368,7 +372,7 @@ export function LandingPage() {
                     <article className={`card price-card hover-lift${i === 1 ? ' popular' : ''}`}>
                       {i === 1 && <span className="badge pop-badge">{t('landing.pricing.popular')}</span>}
                       <h3>{localized(plan, 'name', locale)}</h3>
-                      <p className="price-amount">{formatMoney(locale, plan.price)}</p>
+                      <PlanPrice plan={plan} />
                       <p className="muted">{t('landing.pricing.perDays', { days: fmt(num(plan.duration_days)) })}</p>
                       <Button variant={i === 1 ? 'primary' : 'secondary'}
                         onClick={() => navigate(me ? '/plans' : '/register')}>

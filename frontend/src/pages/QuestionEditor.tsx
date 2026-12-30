@@ -310,6 +310,12 @@ export function QuestionEditor({ open, initial, onClose, onSaved }: {
           ))}
         </div>
       )}
+      {pick(locale, d.explanation_bn, d.explanation_en) && (
+        <p className="u-small">
+          <strong>{t('result.explanation')}:</strong>{' '}
+          <MathText text={pick(locale, d.explanation_bn, d.explanation_en)} />
+        </p>
+      )}
     </div>
   );
 

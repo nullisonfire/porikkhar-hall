@@ -11,12 +11,15 @@ import { AppProvider } from '../context/AppContext';
 import { loadCatalogues } from '../i18n/messages';
 import { ApiError } from '../lib/api';
 import {
-  BULK_IMPORT_KINDS, BulkImportPanel, SampleJsonModal, aiImportSupported,
-  buildImportBody, bulkImportPath, copyText, downloadJson,
-  extractTemplate, fallbackTemplate, fetchSampleTemplate,
-  isAiNotConfigured, parseImportText, runAiProposal, runBulkImport,
-  summarizeImportResult,
+  BULK_IMPORT_KINDS, BulkImportPanel, SampleJsonModal, aiErrorText,
+  aiImportIdOf, aiImportSupported, buildImportBody, bulkImportPath,
+  cancelAiImport, copyText, downloadJson, extractTemplate,
+  fallbackTemplate, fetchSampleTemplate, isAiImportCancelled,
+  isAiImportStale, isAiNotConfigured, parseImportText, pollAiImport,
+  resumeAiProposal, retryAiImportBatch, retryAiProposal, runAiImportBatch,
+  runAiProposal, runBulkImport, summarizeImportResult,
 } from './bulk-import';
+import type { AiImportProgress } from './bulk-import';
 import type { BulkImportKind } from './bulk-import';
 
 const store = new Map<string, string>();
@@ -277,6 +280,168 @@ describe('mock-API flows', () => {
     expect(isAiNotConfigured(err)).toBe(true);
     expect(isAiNotConfigured(new ApiError('forbidden', 'error.forbidden', 403)))
       .toBe(false);
+  });
+});
+
+describe('async AI import polling', () => {
+  const instant = async () => undefined;
+  const batch = (status: string, extra: Record<string, unknown> = {}) => ({
+    import_batch: { id: 9, status, progress: 0, ...extra },
+  });
+
+  it('submit 202 queued -> processing -> pending, progress reported, no AI timeout', async () => {
+    const calls: [string, unknown][] = [];
+    const queue = [
+      { import_id: 9, status_url: '/api/admin/imports/9',
+        import_batch: { id: 9, status: 'queued', progress: 0 } },
+      batch('processing', { progress: 40 }),
+      batch('pending', {
+        progress: 100,
+        proposal: { items: [{ title_en: 'Draft' }] },
+        meta: { counts: { valid: 1, invalid: 0 }, errors: [] },
+      }),
+    ];
+    const apiFn = vi.fn(async (path: string, opts?: unknown) => {
+      calls.push([path, opts]);
+      return queue.shift();
+    });
+    const seen: [string, number][] = [];
+    const sleeps: number[] = [];
+    const p = await runAiProposal('exams', 'make an exam', apiFn, {
+      sleep: async (ms) => { sleeps.push(ms); },
+      onProgress: (pr: AiImportProgress) => seen.push([pr.status, pr.progress]),
+    });
+    expect(calls.map((c) => c[0])).toEqual([
+      '/admin/ai-import/exams', '/admin/imports/9', '/admin/imports/9',
+    ]);
+    // Normal submit timeout: no timeoutMs override rides along.
+    expect(calls[0][1]).toEqual({
+      method: 'POST', body: { text: 'make an exam' },
+    });
+    expect(sleeps).toEqual([2500, 2500]);
+    expect(seen).toEqual([['queued', 0], ['processing', 40], ['pending', 100]]);
+    expect(p.importId).toBe(9);
+    expect(JSON.parse(p.proposalText)).toEqual({ items: [{ title_en: 'Draft' }] });
+    expect(p.summary.counts.find((c) => c.key === 'valid')?.value).toBe(1);
+  });
+
+  it('failed batch -> typed error with bn/en meta message; retry re-queues to ready', async () => {
+    const failed = batch('failed', {
+      progress: 60,
+      meta: {
+        error_code: 'ai_rate_limited',
+        message_bn: 'সীমা শেষ।', message_en: 'Limit reached.',
+        counts: {}, errors: [],
+      },
+    });
+    const apiFn = vi.fn(async (path: string) =>
+      path.endsWith('/ai-import/exams')
+        ? { import_id: 9, import_batch: { id: 9, status: 'queued', progress: 0 } }
+        : failed);
+    const err = await runAiProposal('exams', 'x', apiFn, { sleep: instant })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).code).toBe('ai_rate_limited');
+    expect(aiImportIdOf(err)).toBe(9);
+    const t = (key: string) => key;
+    expect(aiErrorText(t as never, 'bn', err)).toBe('সীমা শেষ।');
+    expect(aiErrorText(t as never, 'en', err)).toBe('Limit reached.');
+
+    const retryCalls: string[] = [];
+    const retryQueue = [
+      { import_id: 9, import_batch: { id: 9, status: 'queued', progress: 0 } },
+      batch('pending_review', { progress: 100, proposal: { items: [] } }),
+    ];
+    const retryFn = vi.fn(async (path: string) => {
+      retryCalls.push(path);
+      return retryQueue.shift();
+    });
+    const p = await retryAiProposal(9, retryFn, { sleep: instant });
+    expect(retryCalls).toEqual(['/admin/imports/9/retry', '/admin/imports/9']);
+    expect(JSON.parse(p.proposalText)).toEqual({ items: [] });
+  });
+
+  it('cancel posts to the cancel endpoint; cancelled poll + local abort reject typed', async () => {
+    const calls: [string, unknown][] = [];
+    const cancelFn = vi.fn(async (path: string, opts?: unknown) => {
+      calls.push([path, opts]);
+      return batch('cancelled');
+    });
+    const cancelled = await cancelAiImport(9, cancelFn);
+    expect(calls).toEqual([['/admin/imports/9/cancel',
+      { method: 'POST', body: {} }]]);
+    expect(cancelled.status).toBe('cancelled');
+
+    const pollFn = vi.fn(async () => batch('cancelled'));
+    const err = await pollAiImport(9, pollFn, { sleep: instant })
+      .catch((e: unknown) => e);
+    expect(isAiImportCancelled(err)).toBe(true);
+    expect(aiImportIdOf(err)).toBe(9);
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(pollAiImport(9, pollFn,
+      { sleep: instant, signal: controller.signal }))
+      .rejects.toMatchObject({ code: 'ai_import_cancelled' });
+    expect(pollFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('stale after the wait budget; resume polls again without a new job', async () => {
+    const apiFn = vi.fn(async () => batch('processing', { progress: 10 }));
+    const err = await pollAiImport(9, apiFn, { sleep: instant, maxWaitMs: 0 })
+      .catch((e: unknown) => e);
+    expect(isAiImportStale(err)).toBe(true);
+    expect(aiImportIdOf(err)).toBe(9);
+    expect(apiFn).not.toHaveBeenCalled();
+
+    const readyFn = vi.fn(async () => batch('pending', {
+      progress: 100, proposal: '{"items":[{"title_en":"Late"}]}',
+    }));
+    const p = await resumeAiProposal(9, readyFn, { sleep: instant });
+    expect(JSON.parse(p.proposalText)).toEqual({ items: [{ title_en: 'Late' }] });
+  });
+
+  it('transient poll failures keep polling until ready', async () => {
+    let polls = 0;
+    const apiFn = vi.fn(async (path: string) => {
+      if (path.endsWith('/ai-import/exams')) {
+        return { import_id: 9, import_batch: { id: 9, status: 'queued', progress: 0 } };
+      }
+      polls += 1;
+      if (polls === 1) throw new ApiError('http.503', 'error.server', 503);
+      return batch('pending', { progress: 100, proposal: { items: [] } });
+    });
+    const p = await runAiProposal('exams', 'x', apiFn, { sleep: instant });
+    expect(p.importId).toBe(9);
+    expect(polls).toBe(2);
+  });
+
+  it('questions batch: queued -> pending_review carries draft_questions; retry works', async () => {
+    const queue = [
+      { import_id: 9, import_batch: { id: 9, status: 'queued', progress: 0 } },
+      batch('processing', { progress: 55 }),
+      batch('pending_review', {
+        progress: 100, draft_questions: [{ body_en: 'Q?' }],
+      }),
+    ];
+    const apiFn = vi.fn(async () => queue.shift());
+    const seen: string[] = [];
+    const ready = await runAiImportBatch('/admin/questions/ai-import',
+      { subject_id: 3, text: 'notes', count: 5 }, apiFn, {
+        sleep: instant,
+        onProgress: (pr) => seen.push(pr.status),
+      });
+    expect(seen).toEqual(['queued', 'processing', 'pending_review']);
+    expect(ready.id).toBe(9);
+    expect(ready.draft_questions).toEqual([{ body_en: 'Q?' }]);
+
+    const retryQueue = [
+      { import_id: 9, import_batch: { id: 9, status: 'queued', progress: 0 } },
+      batch('pending_review', { progress: 100, draft_questions: [] }),
+    ];
+    const retried = await retryAiImportBatch(9,
+      vi.fn(async () => retryQueue.shift()), { sleep: instant });
+    expect(retried.status).toBe('pending_review');
   });
 });
 

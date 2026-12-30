@@ -509,9 +509,11 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         });
         Route::get('/analytics/deep', [OpsController::class, 'analyticsDeep'])
             ->middleware('permission:view_analytics')->name('analytics.deep');
-        // AI import + import history. Legacy question AI import needs
-        // import_questions; generalized kinds and history enforce the
-        // per-kind permission inside AiImportController.
+        // AI import (async: POST queues a batch, GET /imports/{id}
+        // polls, cancel/retry alongside) + import history. Legacy
+        // question AI import needs import_questions; generalized
+        // kinds and history enforce per-kind permission (poll/cancel/
+        // retry also allow the batch owner) inside AiImportController.
         Route::post('/questions/ai-import', [AiImportController::class, 'aiImport'])
             ->middleware(['permission:import_questions', 'throttle:ai-import'])->name('questions.ai-import');
         Route::post('/ai-import/{kind}', [AiImportController::class, 'aiImportKind'])
@@ -520,6 +522,8 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         Route::get('/imports/{id}', [AiImportController::class, 'importsShow'])->whereNumber('id')->name('imports.show');
         Route::post('/imports/{id}/approve', [AiImportController::class, 'importsApprove'])->whereNumber('id')->name('imports.approve');
         Route::post('/imports/{id}/reject', [AiImportController::class, 'importsReject'])->whereNumber('id')->name('imports.reject');
+        Route::post('/imports/{id}/cancel', [AiImportController::class, 'importsCancel'])->whereNumber('id')->name('imports.cancel');
+        Route::post('/imports/{id}/retry', [AiImportController::class, 'importsRetry'])->whereNumber('id')->middleware('throttle:ai-import')->name('imports.retry');
         // Users: create/bulk/force-logout/root admins/presets
         Route::middleware('permission:manage_students')->group(function () {
             Route::post('/users', [AdminOpsController::class, 'usersStore'])->name('users.store');
