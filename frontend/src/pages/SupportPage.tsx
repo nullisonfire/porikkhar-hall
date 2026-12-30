@@ -18,7 +18,7 @@ import { formatDate, num, str, unwrapList, unwrapRecord } from '../lib/adapters'
 import type { Rec } from '../lib/adapters';
 import { backoffMs } from '../lib/logic';
 import type { MessageKey } from '../i18n/messages';
-import { errText, fmt, uploadFile } from './student-shared';
+import { errText, fmt, getMicStream, uploadFile, voiceErrorKey } from './student-shared';
 import type { UploadedFile } from './student-shared';
 
 interface Msg {
@@ -33,7 +33,11 @@ const parseMsg = (m: Rec): Msg => ({
   attachmentId: str(m.attachment_id ?? m.attachmentId),
   attachment: (m.attachment && typeof m.attachment === 'object')
     ? m.attachment as Rec
-    : (m.attachment_url ? { download_url: m.attachment_url } : null),
+    : ((m.attachment_url ?? m.attachmentUrl)
+      ? { download_url: m.attachment_url ?? m.attachmentUrl,
+          content_type: m.attachment_type ?? m.attachmentType ?? '',
+          original_name: m.attachment_name ?? m.attachmentName ?? '' }
+      : null),
   readAt: str(m.read_at ?? m.readAt),
 });
 
@@ -108,8 +112,22 @@ export function SupportPage() {
 
   const merge = useCallback((incoming: Msg[]) => {
     setMessages((cur) => {
-      const seen = new Set(cur.map((m) => m.id));
-      const merged = [...cur, ...incoming.filter((m) => !seen.has(m.id))]
+      const byId = new Map(cur.map((m) => [m.id, m]));
+      for (const m of incoming) {
+        const prev = byId.get(m.id);
+        // Enrich, never drop: a WS frame without attachment metadata
+        // must not shadow the REST copy (preview only after refresh),
+        // and a local object-URL preview survives until signed URL.
+        byId.set(m.id, prev ? {
+          ...prev, ...m,
+          body: m.body || prev.body,
+          attachmentId: m.attachmentId || prev.attachmentId,
+          attachment: (m.attachment && str(m.attachment.download_url))
+            ? m.attachment : (prev.attachment ?? m.attachment),
+          readAt: m.readAt || prev.readAt,
+        } : m);
+      }
+      const merged = [...byId.values()]
         .sort((a, b) => num(a.id) - num(b.id));
       if (merged.length) lastId.current = num(merged[merged.length - 1].id);
       return merged;
@@ -211,7 +229,19 @@ export function SupportPage() {
               const raw = (frame.message && typeof frame.message === 'object')
                 ? frame.message as Rec
                 : (frame.id !== undefined && frame.body !== undefined ? frame : null);
-              if (raw) { merge([parseMsg(raw)]); setTyping(false); void loadConversations().catch(() => undefined); }
+              if (raw) {
+                const parsed = parseMsg(raw);
+                merge([parsed]); setTyping(false);
+                void loadConversations().catch(() => undefined);
+                // WS frames may lack signed attachment metadata; enrich
+                // from REST now instead of waiting for a page refresh.
+                if (parsed.attachmentId
+                  && !(parsed.attachment && str(parsed.attachment.download_url))) {
+                  void api<unknown>(`/support/conversations/${activeId}/messages?since_id=${Math.max(0, num(parsed.id) - 1)}`)
+                    .then((d) => merge(unwrapList(d).items.map(parseMsg)))
+                    .catch(() => undefined);
+                }
+              }
             }
           } catch { /* ignore malformed frames */ }
         };
@@ -245,12 +275,18 @@ export function SupportPage() {
     } catch { /* relay optional */ }
   }, []);
 
-  async function sendMessage(body: string, attachmentId?: number) {
+  async function sendMessage(body: string, attachmentId?: number,
+    local?: { url: string; type: string; name: string }) {
     const res = await api<Rec>(`/support/conversations/${activeId}/messages`, {
       method: 'POST',
       body: { body: body || undefined, attachment_id: attachmentId },
     });
-    merge([parseMsg(unwrapRecord(res, 'message', 'data'))]);
+    const msg = parseMsg(unwrapRecord(res, 'message', 'data'));
+    if (local && !(msg.attachment && str(msg.attachment.download_url))) {
+      msg.attachment = { download_url: local.url, content_type: local.type,
+        original_name: local.name };
+    }
+    merge([msg]);
     void loadConversations().catch(() => undefined);
   }
 
@@ -260,7 +296,9 @@ export function SupportPage() {
     if ((!body && !pendingFile) || !activeId) return;
     setBusy(true);
     try {
-      await sendMessage(body, pendingFile?.id);
+      await sendMessage(body, pendingFile?.id, pendingFile?.localUrl
+        ? { url: pendingFile.localUrl, type: pendingFile.type, name: pendingFile.name }
+        : undefined);
       setDraft(''); setPendingFile(null);
     } catch (err) {
       push(err instanceof ApiError && err.code === 'conversation_closed'
@@ -273,9 +311,10 @@ export function SupportPage() {
       push(t('stu.fileTooBig', { mb: fmt(locale, 10) }), 'danger'); return;
     }
     setFileBusy(true);
+    const localUrl = URL.createObjectURL(file);
     try {
       const up = await uploadFile(file, 'support');
-      setPendingFile(up);
+      setPendingFile({ ...up, localUrl });
       push(t('stu.uploadedOk'));
     } catch (err) {
       push(err instanceof ApiError && err.code === 'storage_not_configured'
@@ -287,14 +326,8 @@ export function SupportPage() {
 
   async function toggleVoice() {
     if (recording) { recorderRef.current?.stop(); return; }
-    if (!window.isSecureContext) {
-      push(t('support.voiceInsecure'), 'warning'); return;
-    }
-    if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      push(t('support.voiceUnsupported'), 'warning'); return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await getMicStream();
       const mime = ['audio/webm', 'audio/ogg', 'audio/mp4']
         .find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -310,7 +343,8 @@ export function SupportPage() {
         setFileBusy(true);
         try {
           const up = await uploadFile(file, 'support');
-          await sendMessage('', up.id);
+          await sendMessage('', up.id,
+            { url: URL.createObjectURL(file), type, name: file.name });
         } catch (err) {
           push(err instanceof ApiError && err.code === 'storage_not_configured'
             ? t('stu.storageOff') : errText(t, err), 'danger');
@@ -322,11 +356,7 @@ export function SupportPage() {
       recordTimer.current = window.setInterval(
         () => setRecordSecs((s) => s + 1), 1000);
     } catch (err) {
-      const name = err instanceof DOMException ? err.name : '';
-      push(t(name === 'NotFoundError' || name === 'OverconstrainedError'
-        ? 'support.voiceNoDevice'
-        : name === 'NotReadableError' ? 'support.voiceBusy'
-          : 'support.voiceDenied'), 'danger');
+      push(t(voiceErrorKey(err)), 'danger');
     }
   }
 
@@ -545,12 +575,21 @@ export function SupportPage() {
                 </div>
               )}
               {pendingFile && (
-                <p className="u-row u-mt-4">
+                <div className="u-stack-2 u-mt-4">
+                  {pendingFile.localUrl && pendingFile.type.startsWith('image/') && (
+                    <SafeImage src={pendingFile.localUrl} alt={pendingFile.name} />
+                  )}
+                  {pendingFile.localUrl && pendingFile.type.startsWith('video/') && (
+                    <video controls src={pendingFile.localUrl} preload="metadata"
+                      className="u-full" aria-label={pendingFile.name} />
+                  )}
+                  <p className="u-row">
                   <Badge tone="success" icon="paperclip">{pendingFile.name}</Badge>
                   <Button variant="ghost" size="sm" onClick={() => setPendingFile(null)}>
                     {t('stu.removeFile')}
                   </Button>
-                </p>
+                  </p>
+                </div>
               )}
               {fileBusy && (
                 <p role="status" className="u-row u-mt-4">

@@ -60,8 +60,12 @@ describe('session + support guards', () => {
     const support = src('../pages/SupportPage.tsx');
     expect(support).toContain('scope=mine');
     expect(support).toContain('Polling fallback runs ALWAYS');
-    expect(support).toContain('voiceInsecure');
-    expect(support).toContain('voiceNoDevice');
+    expect(support).toContain('getMicStream');
+    expect(support).toContain('voiceErrorKey');
+    const shared = src('../pages/student-shared.tsx');
+    expect(shared).toContain('voiceInsecure');
+    expect(shared).toContain('voiceNoDevice');
+    expect(shared).toContain('MicBlockedError');
     expect(support).not.toContain('closed && !isStaff');
     const admin = src('../pages/AdminComms.tsx');
     expect(admin).toContain('chat-token');

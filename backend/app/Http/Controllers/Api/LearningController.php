@@ -19,7 +19,7 @@ use Illuminate\Validation\Rule;
 
 /**
  * Student learning surfaces: dashboard aggregate, wrong-questions +
- * mastery, entitled question-bank browse (never answers), exam-setup
+ * mastery, entitled question-bank browse (answers only via reveal), exam-setup
  * eligible count. Entitlement mirrors ExamService question selection:
  * free questions for everyone; subscription questions only when an
  * active subscription covers the question's level. Staff (admin/root)
@@ -402,6 +402,55 @@ class LearningController extends Controller
         $options = DB::table('question_options')->where('question_id', $id)->orderBy('sort_order')->get();
 
         return response()->json(['question' => $this->serializeBankQuestion($question, $options)]);
+    }
+
+    /**
+     * POST /question-bank/reveal {ids:[...]} — correct answers +
+     * explanations, only for entitled questions, fetched on demand so
+     * list payloads never carry answers. Questions inside the user's
+     * running attempt or an unreleased scheduled/model window are
+     * omitted (no answer oracle mid-exam).
+     */
+    public function questionBankReveal(Request $request): JsonResponse
+    {
+        $v = $request->validate([
+            'ids' => ['required', 'array', 'min:1', 'max:50'],
+            'ids.*' => ['integer', 'min:1'],
+        ]);
+        $uid = (int) $request->user()->id;
+        $ids = array_values(array_unique(array_map('intval', $v['ids'])));
+        $blocked = DB::table('attempt_questions')
+            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+            ->leftJoin('exams', 'exams.id', '=', 'exam_attempts.exam_id')
+            ->where('exam_attempts.user_id', $uid)
+            ->whereIn('attempt_questions.question_id', $ids)
+            ->where(fn ($q) => $q
+                ->where('exam_attempts.status', 'in_progress')
+                ->orWhere(fn ($w) => $w
+                    ->whereIn('exams.mode', ['scheduled', 'model_test'])
+                    ->whereNotNull('exams.ends_at')
+                    ->where('exams.ends_at', '>', now())))
+            ->distinct()->pluck('attempt_questions.question_id')
+            ->map(fn ($id) => (int) $id)->all();
+        $questions = self::entitledQuestions($uid)
+            ->whereIn('questions.id', $ids)
+            ->when($blocked !== [], fn ($q) => $q->whereNotIn('questions.id', $blocked))
+            ->get();
+        $options = DB::table('question_options')
+            ->whereIn('question_id', $questions->pluck('id')->all())
+            ->where('is_correct', true)->get()->groupBy('question_id');
+
+        return response()->json([
+            'data' => $questions->map(fn (Question $q) => [
+                'id' => (int) $q->id,
+                'correct_option_ids' => collect($options->get($q->id, collect()))
+                    ->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
+                'correct_numeric_answer' => $q->numeric_answer !== null
+                    ? (float) $q->numeric_answer : null,
+                'explanation_en' => $q->explanation_en,
+                'explanation_bn' => $q->explanation_bn,
+            ])->all(),
+        ]);
     }
 
     private function serializeBankQuestion(Question $q, $options): array

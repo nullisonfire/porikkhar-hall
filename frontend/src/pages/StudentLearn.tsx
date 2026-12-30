@@ -29,7 +29,7 @@ import type { Rec } from '../lib/adapters';
 import {
   AttemptRow, FavouriteButton, LeaderboardTable, LoginGate,
   QuestionCard, ReportButton, errText, fmt,
-  greetingKey, useSoftFetch,
+  greetingKey, useAnswerReveal, useSoftFetch,
 } from './student-shared';
 
 export function DashboardPage() {
@@ -744,8 +744,7 @@ export function WrongQuestionsPage() {
   const [subjectId, setSubjectId] = useState('');
   const [difficulty, setDifficulty] = useState('');
   const [page, setPage] = useState(1);
-  const [revealAll, setRevealAll] = useState(false);
-  const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  const reveal = useAnswerReveal(true);
   const [drillCount, setDrillCount] = useState(20);
   const [drilling, setDrilling] = useState(false);
   const subjects = useSoftFetch('/catalog/subjects?per_page=50');
@@ -870,9 +869,10 @@ export function WrongQuestionsPage() {
                     <option value="hard">{t('setup.difficulty.hard')}</option>
                   </select>
                 </Field>
-                <Button variant="secondary" icon={revealAll ? 'eyeOff' : 'eye'}
-                  aria-pressed={revealAll} onClick={() => setRevealAll(!revealAll)}>
-                  {revealAll ? t('wrong.hide') : t('wrong.reveal')}
+                <Button variant="secondary" icon={reveal.revealAll ? 'eyeOff' : 'eye'}
+                  aria-pressed={reveal.revealAll}
+                  onClick={() => void reveal.toggleAll(list.items.map((q) => str(q.id)))}>
+                  {reveal.revealAll ? t('qbank.hideAll') : t('qbank.showAll')}
                 </Button>
               </div>
               {list.items.length === 0 ? (
@@ -886,17 +886,14 @@ export function WrongQuestionsPage() {
                 <div className="grid stagger">
                   {list.items.map((q) => {
                     const id = str(q.id);
-                    const show = revealAll || revealed.has(id);
+                    const show = reveal.isRevealed(id);
                     return (
                       <QuestionCard key={id} q={q} reveal={show} footer={(
                         <div className="exam-actions">
                           <Button variant="secondary" size="sm" icon={show ? 'eyeOff' : 'eye'}
-                            onClick={() => setRevealed((cur) => {
-                              const next = new Set(cur);
-                              if (next.has(id)) next.delete(id); else next.add(id);
-                              return next;
-                            })}>
-                            {show ? t('wrong.hide') : t('wrong.reveal')}
+                            aria-pressed={show}
+                            onClick={() => void reveal.toggleOne(id)}>
+                            {show ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
                           </Button>
                           <FavouriteButton questionId={id} />
                           <ReportButton questionId={id} />
@@ -1010,6 +1007,7 @@ export function HistoryPage() {
 export function FavouritesPage() {
   const { t, locale, navigate } = useApp();
   const [toasts, push] = useToasts();
+  const reveal = useAnswerReveal();
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [query, setQuery] = useState('');
   const [difficulty, setDifficulty] = useState('');
@@ -1051,6 +1049,15 @@ export function FavouritesPage() {
               <option value="hard">{t('setup.difficulty.hard')}</option>
             </select>
           </Field>
+          <Button variant="secondary" icon={reveal.revealAll ? 'eyeOff' : 'eye'}
+            aria-pressed={reveal.revealAll} loading={reveal.busy}
+            onClick={async () => {
+              const ok = await reveal.toggleAll(
+                filtered.map((f) => str(f.question_id ?? (f.question as Rec | undefined)?.id ?? f.id)));
+              if (!ok && !reveal.revealAll) push(t('qbank.answerUnavailable'), 'warning');
+            }}>
+            {reveal.revealAll ? t('qbank.hideAll') : t('qbank.showAll')}
+          </Button>
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
           onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="heart" titleKey="stu.head.favourites" bodyKey="fav.emptyBody"
@@ -1065,7 +1072,7 @@ export function FavouritesPage() {
                   const q = (fav.question as Rec | undefined) ?? fav;
                   const qid = str(fav.question_id ?? q.id);
                   return (
-                    <QuestionCard key={str(fav.id ?? qid)} q={q} footer={(
+                    <QuestionCard key={str(fav.id ?? qid)} q={reveal.withAnswer(q)} reveal={reveal.isRevealed(qid)} footer={(
                       <>
                         <Field labelKey="favourites.note">
                           <input value={notes[qid] ?? str(fav.note)}
@@ -1073,6 +1080,15 @@ export function FavouritesPage() {
                             onChange={(e) => setNotes({ ...notes, [qid]: e.target.value })} />
                         </Field>
                         <div className="exam-actions">
+                          <Button variant="secondary" size="sm"
+                            icon={reveal.isRevealed(qid) ? 'eyeOff' : 'eye'}
+                            aria-pressed={reveal.isRevealed(qid)}
+                            onClick={async () => {
+                              const ok = await reveal.toggleOne(qid);
+                              if (!ok) push(t('qbank.answerUnavailable'), 'warning');
+                            }}>
+                            {reveal.isRevealed(qid) ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
+                          </Button>
                           <Button variant="secondary" size="sm" icon="check" onClick={async () => {
                             try {
                               await api('/favourites', {
@@ -1214,6 +1230,8 @@ export function AnalyticsPage() {
 // --- Question bank (entitled browse; payload carries no correct answers) ---
 export function QuestionBankPage() {
   const { t, navigate } = useApp();
+  const [toasts, push] = useToasts();
+  const reveal = useAnswerReveal();
   const [query, setQuery] = useState('');
   const [debounced, setDebounced] = useState('');
   const [difficulty, setDifficulty] = useState('');
@@ -1236,6 +1254,7 @@ export function QuestionBankPage() {
   return (
     <LoginGate>
       <div className="page">
+        <ToastStack items={toasts} />
         <PageHeader titleKey="stu.head.qbank" bodyKey="qbank.body"
           actions={(
             <Button icon="play" onClick={() => navigate('/exam/setup')}>
@@ -1269,6 +1288,14 @@ export function QuestionBankPage() {
               <option value="numeric">{t('status.numeric')}</option>
             </select>
           </Field>
+          <Button variant="secondary" icon={reveal.revealAll ? 'eyeOff' : 'eye'}
+            aria-pressed={reveal.revealAll} loading={reveal.busy}
+            onClick={async () => {
+              const ok = await reveal.toggleAll(list.items.map((q) => str(q.id)));
+              if (!ok && !reveal.revealAll) push(t('qbank.answerUnavailable'), 'warning');
+            }}>
+            {reveal.revealAll ? t('qbank.hideAll') : t('qbank.showAll')}
+          </Button>
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
           onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="bookOpen" titleKey="qbank.emptyTitle" bodyKey="qbank.emptyBody"
@@ -1277,8 +1304,18 @@ export function QuestionBankPage() {
             )} />)}>
           <div className="grid cols-2 cols-2-wide stagger">
             {list.items.map((q) => (
-              <QuestionCard key={str(q.id)} q={q} footer={(
+              <QuestionCard key={str(q.id)} q={reveal.withAnswer(q)}
+                reveal={reveal.isRevealed(str(q.id))} footer={(
                 <div className="exam-actions">
+                  <Button variant="secondary" size="sm"
+                    icon={reveal.isRevealed(str(q.id)) ? 'eyeOff' : 'eye'}
+                    aria-pressed={reveal.isRevealed(str(q.id))}
+                    onClick={async () => {
+                      const ok = await reveal.toggleOne(str(q.id));
+                      if (!ok) push(t('qbank.answerUnavailable'), 'warning');
+                    }}>
+                    {reveal.isRevealed(str(q.id)) ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
+                  </Button>
                   <FavouriteButton questionId={str(q.id)}
                     initial={favouriteIds.has(str(q.id))} />
                   <ReportButton questionId={str(q.id)} />

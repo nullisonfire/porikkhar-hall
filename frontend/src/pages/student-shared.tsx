@@ -17,7 +17,7 @@ import type { IconName } from '../components/icons';
 import { api, ApiError } from '../lib/api';
 import {
   formatDate, localized, num, statusKey, str,
-  unwrapRecord,
+  unwrapList, unwrapRecord,
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
@@ -60,7 +60,45 @@ export function useSoftFetch(path: string | null) {
   return { data, failed, loading, reload };
 }
 
-export interface UploadedFile { id: number; name: string; type: string; url?: string | null }
+export interface UploadedFile { id: number; name: string; type: string; url?: string | null; localUrl?: string }
+
+
+/** Mic click -> browser permission prompt first. Permissions-Policy
+ *  microphone=(self) is set server-side; a policy/iframe block or a
+ *  remembered denial surfaces as NotAllowedError with no prompt, so
+ *  map that to the blocked-site guidance instead of generic denied. */
+export async function getMicStream(): Promise<MediaStream> {
+  if (!window.isSecureContext) {
+    throw Object.assign(new Error('insecure'), { name: 'SecurityError' });
+  }
+  if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    throw Object.assign(new Error('unsupported'), { name: 'NotSupportedError' });
+  }
+  let permState = '';
+  try {
+    permState = (await navigator.permissions?.query(
+      { name: 'microphone' as PermissionName }))?.state ?? '';
+  } catch { /* Safari: query unsupported, getUserMedia still prompts */ }
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'NotAllowedError'
+      && permState === 'denied') {
+      throw Object.assign(new Error('blocked'), { name: 'MicBlockedError' });
+    }
+    throw err;
+  }
+}
+export function voiceErrorKey(err: unknown): MessageKey {
+  const name = err instanceof Error ? err.name : '';
+  return name === 'NotFoundError' || name === 'OverconstrainedError'
+    ? 'support.voiceNoDevice'
+    : name === 'NotReadableError' || name === 'AbortError' ? 'support.voiceBusy'
+      : name === 'SecurityError' ? 'support.voiceInsecure'
+        : name === 'NotSupportedError' ? 'support.voiceUnsupported'
+          : name === 'MicBlockedError' ? 'support.voiceBlocked'
+            : 'support.voiceDenied';
+}
 
 /** Map a direct-to-R2 PUT failure: fetch() throwing TypeError means the
  *  browser blocked it (CORS/network — admin must check bucket CORS),
@@ -345,6 +383,60 @@ export function FavouriteButton({ questionId, initial = false, onChange }: {
   );
 }
 
+
+/** Global + per-question answer reveal. Answers are fetched on demand
+ *  from POST /question-bank/reveal (entitled only) so list payloads
+ *  never carry them; `local` pages (wrong-questions) already carry
+ *  answers legitimately and skip the fetch. Per-question toggle
+ *  overrides the global state for that question only. */
+export function useAnswerReveal(local = false) {
+  const [revealAll, setRevealAll] = useState(false);
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
+  const [answers, setAnswers] = useState<Record<string, Rec>>({});
+  const [unavailable, setUnavailable] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const isRevealed = useCallback((id: string) =>
+    overrides.has(id) ? !!overrides.get(id) : revealAll, [overrides, revealAll]);
+  const fetchAnswers = useCallback(async (ids: string[]): Promise<boolean> => {
+    if (local) return true;
+    const missing = ids.filter((id) => !(id in answers) && !unavailable.has(id));
+    if (missing.length === 0) return ids.some((id) => id in answers);
+    setBusy(true);
+    try {
+      const res = await api<unknown>('/question-bank/reveal', {
+        method: 'POST', body: { ids: missing.map(num) },
+      });
+      const got = unwrapList(res).items;
+      const gotIds = new Set(got.map((r) => str(r.id)));
+      setAnswers((cur) => {
+        const next = { ...cur };
+        for (const r of got) next[str(r.id)] = r;
+        return next;
+      });
+      const miss = missing.filter((id) => !gotIds.has(id));
+      if (miss.length) setUnavailable((cur) => new Set([...cur, ...miss]));
+      return got.length > 0;
+    } catch { return false; } finally { setBusy(false); }
+  }, [local, answers, unavailable]);
+  const toggleAll = useCallback(async (ids: string[]) => {
+    if (revealAll) { setRevealAll(false); setOverrides(new Map()); return true; }
+    const ok = await fetchAnswers(ids);
+    setRevealAll(true); setOverrides(new Map());
+    return ok;
+  }, [revealAll, fetchAnswers]);
+  const toggleOne = useCallback(async (id: string) => {
+    if (isRevealed(id)) {
+      setOverrides((cur) => new Map(cur).set(id, false)); return true;
+    }
+    const ok = await fetchAnswers([id]);
+    setOverrides((cur) => new Map(cur).set(id, true));
+    return ok;
+  }, [isRevealed, fetchAnswers]);
+  const withAnswer = useCallback((q: Rec): Rec =>
+    answers[str(q.id)] ? { ...q, ...answers[str(q.id)] } : q, [answers]);
+  return { revealAll, busy, isRevealed, toggleAll, toggleOne, withAnswer, unavailable };
+}
+
 /** Question card; correct highlighting only when the payload legitimately
  *  carries it (wrong-questions review / graded review). */
 export function QuestionCard({ q, reveal, footer }: {
@@ -382,28 +474,35 @@ export function QuestionCard({ q, reveal, footer }: {
         <SafeImage src={str(q.image_url)} alt={t('exam.imageAlt')} />
       )}
       {options.length > 0 && (
-        <ol className="u-stack-2 u-mt-4">
-          {options.map((o) => {
+        <div className="options-list u-mt-4" role="list">
+          {options.map((o, i) => {
             const isCorrect = !!reveal && (o.is_correct === true || correctIds.has(str(o.id)));
             const isSelected = !!reveal && selectedIds.has(str(o.id));
+            const key = locale === 'bn'
+              ? ['ক', 'খ', 'গ', 'ঘ', 'ঙ', 'চ', 'ছ', 'জ', 'ঝ', 'ঞ'][i] ?? String(i + 1)
+              : 'ABCDEFGHIJ'[i] ?? String(i + 1);
             return (
-              <li key={str(o.id)}
-                className={isCorrect ? 'right' : isSelected ? 'wrong' : undefined}
-                style={isCorrect ? { color: 'var(--success)' }
-                  : isSelected ? { color: 'var(--danger)' } : undefined}>
-                <MathText text={localized(o, 'body', locale)} />
-                {isCorrect && <> <Icon name="checkCircle" size={16} /></>}
-                {isSelected && !isCorrect && <> <Icon name="x" size={16} /></>}
-                {isSelected && (
-                  <span className="u-text-2"> ({t('result.yourAnswer')})</span>
-                )}
-                {isCorrect && !isSelected && selectedIds.size > 0 && (
-                  <span className="u-text-2"> ({t('result.correctAnswer')})</span>
-                )}
-              </li>
+              <div key={str(o.id)} role="listitem"
+                className={`option${isCorrect ? ' practice-correct'
+                  : isSelected ? ' practice-wrong' : ''}`}
+                style={{ cursor: 'default' }}
+                aria-label={isCorrect ? t('result.correctAnswer') : undefined}>
+                <span className="key" aria-hidden="true">{key}</span>
+                <span className="u-grow">
+                  <MathText text={localized(o, 'body', locale)} />
+                  {isSelected && (
+                    <span className="u-text-2"> ({t('result.yourAnswer')})</span>
+                  )}
+                  {isCorrect && !isSelected && selectedIds.size > 0 && (
+                    <span className="u-text-2"> ({t('result.correctAnswer')})</span>
+                  )}
+                </span>
+                {isCorrect && <Icon name="checkCircle" size={19} />}
+                {isSelected && !isCorrect && <Icon name="x" size={19} />}
+              </div>
             );
           })}
-        </ol>
+        </div>
       )}
       {reveal && str(q.type) === 'numeric' && (
         <p className="u-small u-mt-3">

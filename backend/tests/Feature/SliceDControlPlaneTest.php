@@ -345,6 +345,13 @@ class SliceDControlPlaneTest extends TestCase
         $this->assertNoKeysRecursive($bank->json(), ['is_correct', 'explanation_en', 'numeric_answer']);
         $this->actingAs($student)->getJson("/api/question-bank/{$q2->id}")->assertNotFound();
 
+        // Reveal on demand: entitled answer returned, locked omitted.
+        $reveal = $this->actingAs($student)->postJson('/api/question-bank/reveal',
+            ['ids' => [$q1->id, $q2->id]])->assertOk();
+        $this->assertSame([$q1->id], collect($reveal->json('data'))->pluck('id')->all());
+        $correct = collect($o1)->firstWhere('is_correct', true);
+        $this->assertContains($correct->id, $reveal->json('data.0.correct_option_ids'));
+
         $this->actingAs($student)->getJson('/api/exams/eligible-count?subject_id='.$subject->id)
             ->assertOk()->assertJsonPath('eligible_count', 1);
     }

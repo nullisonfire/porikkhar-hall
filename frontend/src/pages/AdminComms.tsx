@@ -17,7 +17,7 @@ import {
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
-import { uploadFile } from './student-shared';
+import { getMicStream, uploadFile, voiceErrorKey } from './student-shared';
 import type { UploadedFile } from './student-shared';
 
 // --- Announcements ----------------------------------------------------------------
@@ -547,14 +547,28 @@ function ConversationView({ conversation, onClose, onChanged }: {
   const logRef = useRef<HTMLDivElement>(null);
   const lastId = useRef(0);
   const merge = (incoming: Rec[]) => setMessages((cur) => {
-    const seen = new Set((cur ?? []).map((m) => str(m.id)));
-    const merged = [...(cur ?? []), ...incoming.filter((m) => !seen.has(str(m.id)))]
+    const byId = new Map((cur ?? []).map((m) => [str(m.id), m]));
+    for (const m of incoming) {
+      const prev = byId.get(str(m.id));
+      const att = (m.attachment && typeof m.attachment === 'object')
+        ? m.attachment as Rec : null;
+      const prevAtt = (prev?.attachment && typeof prev.attachment === 'object')
+        ? prev.attachment as Rec : null;
+      byId.set(str(m.id), prev ? {
+        ...prev, ...m,
+        body: str(m.body) || prev.body,
+        attachment_id: m.attachment_id ?? prev.attachment_id,
+        attachment: (att && str(att.download_url)) ? att : (prevAtt ?? att),
+        attachment_url: str(m.attachment_url) || prev.attachment_url,
+      } : m);
+    }
+    const merged = [...byId.values()]
       .sort((a, b) => num(a.id) - num(b.id));
     if (merged.length) lastId.current = num(merged[merged.length - 1].id);
     return merged;
   });
-  const load = () => {
-    api<unknown>(`/support/conversations/${str(conversation.id)}/messages?since_id=${lastId.current}`)
+  const load = (sinceId?: number) => {
+    api<unknown>(`/support/conversations/${str(conversation.id)}/messages?since_id=${sinceId ?? lastId.current}`)
       .then((d) => merge(unwrapList(d).items))
       .catch(() => setMessages((cur) => cur ?? []));
   };
@@ -597,8 +611,12 @@ function ConversationView({ conversation, onClose, onChanged }: {
               merge([{
                 id: raw.id, sender_id: raw.senderId ?? raw.sender_id,
                 body: raw.body, attachment_id: raw.attachmentId ?? raw.attachment_id,
+                attachment: raw.attachment ?? null,
+                attachment_url: raw.attachmentUrl ?? raw.attachment_url,
                 created_at: raw.createdAt ?? raw.created_at,
               }]);
+              // Enrich attachment metadata from REST immediately.
+              load(Math.max(0, num(raw.id) - 1));
               onChanged();
             }
           } catch { /* ignore malformed frames */ }
@@ -613,12 +631,24 @@ function ConversationView({ conversation, onClose, onChanged }: {
   }, [messages]);
   const send = async () => {
     if (!draft.trim() && !pendingFile) return;
-    const ok = await run(() => api(`/support/conversations/${str(conversation.id)}/messages`,
-      { method: 'POST', body: { body: draft.trim() || undefined, attachment_id: pendingFile?.id } }), 'common.doneOk');
+    const file = pendingFile;
+    const ok = await run(async () => {
+      const res = await api<Rec>(`/support/conversations/${str(conversation.id)}/messages`,
+        { method: 'POST', body: { body: draft.trim() || undefined, attachment_id: file?.id } });
+      const msg = unwrapRecord(res, 'message', 'data');
+      if (file?.localUrl && !str((msg.attachment as Rec | undefined)?.download_url)) {
+        msg.attachment = { download_url: file.localUrl, content_type: file.type,
+          original_name: file.name };
+      }
+      merge([msg]);
+    }, 'common.doneOk');
     if (ok) { setDraft(''); setPendingFile(null); load(); onChanged(); }
   };
   const attach = async (file: File) => {
-    const ok = await run(async () => { setPendingFile(await uploadFile(file, 'support')); }, 'stu.uploadedOk');
+    const localUrl = URL.createObjectURL(file);
+    const ok = await run(async () => {
+      setPendingFile({ ...(await uploadFile(file, 'support')), localUrl });
+    }, 'stu.uploadedOk');
     if (!ok) setPendingFile(null);
   };
   // Voice note for staff too: mic click prompts for permission first;
@@ -626,9 +656,7 @@ function ConversationView({ conversation, onClose, onChanged }: {
   const toggleVoice = async () => {
     if (recording) { recorderRef.current?.stop(); return; }
     const ok = await run(async () => {
-      if (!window.isSecureContext || typeof MediaRecorder === 'undefined'
-        || !navigator.mediaDevices?.getUserMedia) throw new Error(t('support.voiceUnsupported'));
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await getMicStream().catch((e) => { throw new Error(t(voiceErrorKey(e))); });
       const mime = ['audio/webm', 'audio/ogg', 'audio/mp4']
         .find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
@@ -639,9 +667,16 @@ function ConversationView({ conversation, onClose, onChanged }: {
         setRecording(false);
         const type = recorder.mimeType || 'audio/webm';
         const ext = type.includes('ogg') ? 'ogg' : type.includes('mp4') ? 'm4a' : 'webm';
-        const up = await uploadFile(new File(chunks, `voice-note.${ext}`, { type }), 'support');
-        await api(`/support/conversations/${str(conversation.id)}/messages`,
+        const voiceFile = new File(chunks, `voice-note.${ext}`, { type });
+        const up = await uploadFile(voiceFile, 'support');
+        const res = await api<Rec>(`/support/conversations/${str(conversation.id)}/messages`,
           { method: 'POST', body: { attachment_id: up.id } });
+        const msg = unwrapRecord(res, 'message', 'data');
+        if (!str((msg.attachment as Rec | undefined)?.download_url)) {
+          msg.attachment = { download_url: URL.createObjectURL(voiceFile),
+            content_type: type, original_name: voiceFile.name };
+        }
+        merge([msg]);
         load(); onChanged();
       };
       recorderRef.current = recorder;
@@ -757,7 +792,17 @@ function ConversationView({ conversation, onClose, onChanged }: {
           </Button>
           <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim() && !pendingFile}
             onClick={() => void send()}>{t('adm.send')}</Button>
-          {pendingFile && <span className="u-meta">{pendingFile.name}</span>}
+          {pendingFile && (
+            <span className="u-stack-2">
+              {pendingFile.localUrl && pendingFile.type.startsWith('image/') && (
+                <img src={pendingFile.localUrl} alt={pendingFile.name} className="u-full" />
+              )}
+              {pendingFile.localUrl && pendingFile.type.startsWith('video/') && (
+                <video controls src={pendingFile.localUrl} preload="metadata" className="u-full" />
+              )}
+              <span className="u-meta">{pendingFile.name}</span>
+            </span>
+          )}
         </div>
       )}
     </Modal>

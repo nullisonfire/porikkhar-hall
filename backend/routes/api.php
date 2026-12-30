@@ -360,6 +360,8 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         ->middleware('throttle:exam-start')->name('wrong-questions.drill');
     Route::get('/question-bank', [LearningController::class, 'questionBank'])
         ->middleware('feature:question_bank')->name('question-bank.index');
+    Route::post('/question-bank/reveal', [LearningController::class, 'questionBankReveal'])
+        ->middleware('feature:question_bank')->name('question-bank.reveal');
     Route::get('/question-bank/{id}', [LearningController::class, 'questionBankShow'])
         ->whereNumber('id')->middleware('feature:question_bank')->name('question-bank.show');
     Route::get('/exams/eligible-count', [LearningController::class, 'eligibleCount'])->name('exams.eligible-count');
