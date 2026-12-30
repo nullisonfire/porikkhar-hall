@@ -130,16 +130,24 @@ class ExamController extends Controller
                 ->where('is_correct', true)->pluck('id')->map(fn ($i) => (int) $i)->all();
         $type = (string) ($aq->question_type ?? $question?->type ?? 'single_choice');
         $result = \App\Services\ScoringService::evaluate(
-            $type, $correctIds, $selected, $aq->numeric_answer,
+            \App\Models\Question::normalizeType($type), $correctIds, $selected, $aq->numeric_answer,
             $aq->numeric_answer_snapshot ?? $question?->numeric_answer,
+            $aq->numeric_tolerance_snapshot ?? $question?->numeric_tolerance,
         );
+        $parent = $aq->parent_question_id !== null
+            ? Question::query()->find($aq->parent_question_id) : null;
 
         return response()->json([
             'question_id' => (int) $aq->question_id,
+            'parent_id' => $aq->parent_question_id !== null ? (int) $aq->parent_question_id : null,
+            'passage' => \App\Support\StudentQuestionSerializer::passageFromAttempt($aq, $parent),
             'is_correct' => $result['is_correct'],
             'correct_option_ids' => $correctIds,
             'correct_numeric_answer' => ($aq->numeric_answer_snapshot ?? $question?->numeric_answer) !== null
                 ? (float) ($aq->numeric_answer_snapshot ?? $question->numeric_answer) : null,
+            'numeric_tolerance' => ($aq->numeric_tolerance_snapshot ?? $question?->numeric_tolerance) !== null
+                ? (float) ($aq->numeric_tolerance_snapshot ?? $question->numeric_tolerance) : null,
+            'numeric_unit' => $aq->numeric_unit_snapshot ?? $question?->numeric_unit,
             'explanation_en' => $question?->explanation_en,
             'explanation_bn' => $question?->explanation_bn,
         ]);
@@ -414,29 +422,14 @@ class ExamController extends Controller
 
         // Staff with no attempt of their own: the fixed question set
         // (pooled exams have per-attempt sets; pass ?attempt_id= there).
-        $questions = $exam->questions()->with('options')->get()
-            ->map(fn (Question $q): array => [
-                'id' => (int) $q->id,
-                'type' => $q->type,
-                'difficulty' => $q->difficulty,
-                'subject_id' => $q->subject_id !== null ? (int) $q->subject_id : null,
-                'chapter_id' => $q->chapter_id !== null ? (int) $q->chapter_id : null,
-                'body_en' => $q->body_en,
-                'body_bn' => $q->body_bn,
-                'marks' => (float) $q->marks,
-                'negative_marks' => (float) $q->negative_marks,
-                'options' => $q->options->map(fn (QuestionOption $o): array => [
-                    'id' => (int) $o->id, 'body_en' => $o->body_en, 'body_bn' => $o->body_bn,
-                    'is_correct' => (bool) $o->is_correct,
-                ])->values()->all(),
+        // Passage groups expand to their children with the stimulus.
+        $expanded = $this->exams->expandQuestions($exam->questions()->get());
+        $expanded->load('options');
+        $questions = collect(\App\Support\StudentQuestionSerializer::many($expanded, reveal: true))
+            ->map(fn (array $q): array => array_merge($q, [
                 'selected_option_ids' => [],
                 'selected_numeric_answer' => null,
-                'correct_option_ids' => $q->options->where('is_correct', true)
-                    ->pluck('id')->map(fn ($i) => (int) $i)->values()->all(),
-                'correct_numeric_answer' => $q->numeric_answer !== null ? (float) $q->numeric_answer : null,
-                'explanation_en' => $q->explanation_en,
-                'explanation_bn' => $q->explanation_bn,
-            ])->all();
+            ]))->all();
 
         return response()->json([
             'exam' => $detail,
@@ -526,6 +519,17 @@ class ExamController extends Controller
             $ids = Favourite::query()->where('user_id', $request->user()->id)
                 ->orderByDesc('id')->limit(5000)->pluck('question_id')
                 ->map(fn ($id) => (int) $id)->all();
+            // Passage groups favourite as a unit: include children of
+            // favourited parents and parents of favourited children so
+            // favourite state is consistent in exam/result/bank.
+            if ($ids !== []) {
+                $related = Question::query()
+                    ->where(fn ($q) => $q->whereIn('parent_id', $ids)
+                        ->orWhereIn('id', Question::query()->whereIn('id', $ids)
+                            ->whereNotNull('parent_id')->select('parent_id')))
+                    ->pluck('id')->map(fn ($id) => (int) $id)->all();
+                $ids = array_values(array_unique(array_merge($ids, $related)));
+            }
 
             return response()->json(['data' => $ids, 'question_ids' => $ids]);
         }
@@ -542,27 +546,20 @@ class ExamController extends Controller
             ->whereIn('questions.id', $favourites->pluck('question_id')->all())
             ->get()
             ->keyBy('id');
-        $options = QuestionOption::query()
-            ->whereIn('question_id', $favourites->pluck('question_id')->all())
-            ->orderBy('sort_order')
-            ->get()
-            ->groupBy('question_id');
+        // Passage parent favourites nest their children; child
+        // favourites carry parent_id + passage. No answers here —
+        // reveal goes through /question-bank/reveal gating.
+        $serialized = collect(\App\Support\StudentQuestionSerializer::many(
+            $questions->values()))->keyBy('id');
 
         return response()->json([
-            'data' => $favourites->map(function (Favourite $favourite) use ($questions, $options): array {
-                $question = $questions->get($favourite->question_id);
-
-                return [
-                    'id' => (int) $favourite->id,
-                    'question_id' => (int) $favourite->question_id,
-                    'note' => $favourite->note,
-                    'created_at' => $favourite->created_at?->toIso8601String(),
-                    'question' => $question === null ? null : $this->serializeQuestionSafely(
-                        $question,
-                        $options->get($question->id, collect()),
-                    ),
-                ];
-            })->all(),
+            'data' => $favourites->map(fn (Favourite $favourite): array => [
+                'id' => (int) $favourite->id,
+                'question_id' => (int) $favourite->question_id,
+                'note' => $favourite->note,
+                'created_at' => $favourite->created_at?->toIso8601String(),
+                'question' => $serialized->get((int) $favourite->question_id),
+            ])->all(),
             'meta' => [
                 'current_page' => $paginator->currentPage(),
                 'last_page' => $paginator->lastPage(),
@@ -664,27 +661,4 @@ class ExamController extends Controller
         return $attempt;
     }
 
-    /**
-     * @param  \Illuminate\Support\Collection<int, QuestionOption>  $options
-     * @return array<string, mixed>
-     */
-    private function serializeQuestionSafely(Question $question, $options): array
-    {
-        return [
-            'id' => (int) $question->id,
-            'type' => $question->type,
-            'difficulty' => $question->difficulty,
-            'subject_id' => $question->subject_id !== null ? (int) $question->subject_id : null,
-            'chapter_id' => $question->chapter_id !== null ? (int) $question->chapter_id : null,
-            'body_en' => $question->body_en,
-            'body_bn' => $question->body_bn,
-            'marks' => (float) $question->marks,
-            'negative_marks' => (float) $question->negative_marks,
-            'options' => $options->map(fn (QuestionOption $option): array => [
-                'id' => (int) $option->id,
-                'body_en' => $option->body_en,
-                'body_bn' => $option->body_bn,
-            ])->values()->all(),
-        ];
-    }
 }

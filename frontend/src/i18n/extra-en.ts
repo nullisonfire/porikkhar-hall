@@ -114,6 +114,7 @@ export const enExtra: Record<ExtraKey, string> = {
   'status.multiple_choice': 'Multiple choice',
   'status.true_false': 'True/false',
   'status.numeric': 'Numeric',
+  'status.passage': 'Passage-based',
   'status.access': 'Access',
   'status.discount': 'Discount',
   'status.percent': 'Percent',

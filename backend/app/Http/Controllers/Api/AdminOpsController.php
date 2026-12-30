@@ -66,7 +66,7 @@ class AdminOpsController extends Controller {
         return response()->json(['stats'=>[
             'users_total'=>(int)$users->total,'students_total'=>(int)($users->students??0),'users_new_7d'=>(int)($users->new_7d??0),
             'attempts_total'=>(int)$attempts->total,'attempts_graded'=>(int)($attempts->graded??0),'attempts_today'=>(int)($attempts->today??0),
-            'questions_active'=>DB::table('questions')->whereIn('status',\App\Models\Question::LIVE_STATUSES)->count(),
+            'questions_active'=>DB::table('questions')->where('type','!=','passage')->whereIn('status',\App\Models\Question::LIVE_STATUSES)->count(),
             'exams_active'=>DB::table('exams')->where('status','active')->count(),
             'orders_pending'=>DB::table('orders')->whereIn('status',['pending','payment_submitted'])->count(),
             'payments_pending'=>(int)($money->pending_payments??0),'revenue_approved'=>(float)$money->revenue,

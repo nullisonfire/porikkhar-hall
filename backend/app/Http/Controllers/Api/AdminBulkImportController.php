@@ -186,20 +186,104 @@ class AdminBulkImportController extends Controller
         'questions' => [
             'template' => [
                 'defaults' => ['track_id' => 1, 'level_id' => 1, 'subject_id' => 1, 'chapter_id' => 1],
-                'questions' => [[
-                    'body_en' => 'Example question?', 'body_bn' => 'উদাহরণ প্রশ্ন?',
-                    'type' => 'single_choice', 'difficulty' => 'medium',
-                    'access_scope' => 'subscription', 'status' => 'published',
-                    'explanation_en' => 'Example explanation.', 'explanation_bn' => 'উদাহরণ ব্যাখ্যা।',
-                    'marks' => 1, 'negative_marks' => 0,
-                    'options' => [
-                        ['body_en' => 'Correct option', 'body_bn' => 'সঠিক অপশন', 'is_correct' => true],
-                        ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false],
+                'questions' => [
+                    [
+                        'body_en' => 'Example single-choice question?', 'body_bn' => 'উদাহরণ একক-পছন্দ প্রশ্ন?',
+                        'type' => 'single_choice', 'difficulty' => 'medium',
+                        'access_scope' => 'subscription', 'status' => 'published',
+                        'explanation_en' => 'Example explanation.', 'explanation_bn' => 'উদাহরণ ব্যাখ্যা।',
+                        'marks' => 1, 'negative_marks' => 0,
+                        'options' => [
+                            ['body_en' => 'Correct option', 'body_bn' => 'সঠিক অপশন', 'is_correct' => true],
+                            ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false],
+                        ],
                     ],
-                ]],
+                    [
+                        'body_en' => 'Example multiple-choice question (select all that apply)?',
+                        'body_bn' => 'উদাহরণ বহু-পছন্দ প্রশ্ন (প্রযোজ্য সবগুলো বাছুন)?',
+                        'type' => 'multiple_choice', 'difficulty' => 'medium',
+                        'access_scope' => 'subscription', 'status' => 'published',
+                        'explanation_en' => 'Both marked options are correct.',
+                        'explanation_bn' => 'চিহ্নিত দুটি অপশনই সঠিক।',
+                        'marks' => 2, 'negative_marks' => 0,
+                        'options' => [
+                            ['body_en' => 'Correct option A', 'body_bn' => 'সঠিক অপশন ক', 'is_correct' => true],
+                            ['body_en' => 'Correct option B', 'body_bn' => 'সঠিক অপশন খ', 'is_correct' => true],
+                            ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false],
+                        ],
+                    ],
+                    [
+                        'body_en' => 'Example true/false statement.', 'body_bn' => 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
+                        'type' => 'true_false', 'difficulty' => 'easy',
+                        'access_scope' => 'free', 'status' => 'published',
+                        'explanation_en' => 'The statement is true.', 'explanation_bn' => 'বক্তব্যটি সত্য।',
+                        'marks' => 1, 'negative_marks' => 0,
+                        'options' => [
+                            ['body_en' => 'True', 'body_bn' => 'সত্য', 'is_correct' => true],
+                            ['body_en' => 'False', 'body_bn' => 'মিথ্যা', 'is_correct' => false],
+                        ],
+                    ],
+                    [
+                        'body_en' => 'Example numeric question: what is 12.5 + 12.5?',
+                        'body_bn' => 'উদাহরণ সংখ্যাগত প্রশ্ন: ১২.৫ + ১২.৫ = কত?',
+                        'type' => 'numeric', 'difficulty' => 'easy',
+                        'access_scope' => 'free', 'status' => 'published',
+                        'explanation_en' => '12.5 + 12.5 = 25.', 'explanation_bn' => '১২.৫ + ১২.৫ = ২৫।',
+                        'marks' => 1, 'negative_marks' => 0,
+                        'numeric_answer' => 25, 'numeric_tolerance' => 0.5, 'numeric_unit' => 'units',
+                    ],
+                    [
+                        'type' => 'passage', 'difficulty' => 'medium',
+                        'access_scope' => 'subscription', 'status' => 'published',
+                        'passage_title_en' => 'Example passage title',
+                        'passage_title_bn' => 'উদাহরণ উদ্দীপকের শিরোনাম',
+                        'passage_en' => 'Example passage text. Read it carefully: the river rose by 3 metres after the rain, and the village school closed for two days.',
+                        'passage_bn' => 'উদাহরণ উদ্দীপকের লেখা। মন দিয়ে পড়ুন: বৃষ্টির পর নদীর পানি ৩ মিটার বেড়েছিল এবং গ্রামের স্কুল দুই দিন বন্ধ ছিল।',
+                        'body_en' => 'Read the passage and answer the questions.',
+                        'body_bn' => 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।',
+                        'questions' => [
+                            [
+                                'body_en' => 'By how much did the river rise?',
+                                'body_bn' => 'নদীর পানি কতটুকু বেড়েছিল?',
+                                'type' => 'single_choice', 'marks' => 1, 'negative_marks' => 0,
+                                'explanation_en' => 'The passage says 3 metres.',
+                                'explanation_bn' => 'উদ্দীপকে ৩ মিটার বলা হয়েছে।',
+                                'options' => [
+                                    ['body_en' => '3 metres', 'body_bn' => '৩ মিটার', 'is_correct' => true],
+                                    ['body_en' => '2 metres', 'body_bn' => '২ মিটার', 'is_correct' => false],
+                                ],
+                            ],
+                            [
+                                'body_en' => 'Which of these happened after the rain?',
+                                'body_bn' => 'বৃষ্টির পর কোনগুলো ঘটেছিল?',
+                                'type' => 'multiple_choice', 'marks' => 2, 'negative_marks' => 0,
+                                'options' => [
+                                    ['body_en' => 'The river rose', 'body_bn' => 'নদীর পানি বেড়েছিল', 'is_correct' => true],
+                                    ['body_en' => 'The school closed', 'body_bn' => 'স্কুল বন্ধ ছিল', 'is_correct' => true],
+                                    ['body_en' => 'The bridge fell', 'body_bn' => 'সেতু ভেঙে পড়েছিল', 'is_correct' => false],
+                                ],
+                            ],
+                            [
+                                'body_en' => 'The school closed for two days.',
+                                'body_bn' => 'স্কুল দুই দিন বন্ধ ছিল।',
+                                'type' => 'true_false', 'marks' => 1, 'negative_marks' => 0,
+                                'options' => [
+                                    ['body_en' => 'True', 'body_bn' => 'সত্য', 'is_correct' => true],
+                                    ['body_en' => 'False', 'body_bn' => 'মিথ্যা', 'is_correct' => false],
+                                ],
+                            ],
+                            [
+                                'body_en' => 'For how many days was the school closed?',
+                                'body_bn' => 'স্কুল কত দিন বন্ধ ছিল?',
+                                'type' => 'numeric', 'marks' => 1, 'negative_marks' => 0,
+                                'numeric_answer' => 2, 'numeric_tolerance' => 0, 'numeric_unit' => 'days',
+                            ],
+                        ],
+                    ],
+                ],
             ],
-            'notes_en' => 'Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing. "items" is accepted as an alias of "questions".',
-            'notes_bn' => 'defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
+            'notes_en' => 'Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Canonical types: single_choice (exactly one correct option), multiple_choice (one or more correct, exact set scored), true_false (exactly two options), numeric (numeric_answer, optional numeric_tolerance and numeric_unit), passage (passage_en/passage_bn text, optional passage_title_en/bn, body_en/body_bn intro, and nested questions[] children of the other four types, each with its own options/marks/explanation; children inherit subject/chapter/access_scope/status and, unless overridden, difficulty/marks/negative_marks from the parent). Passage children are never served standalone: selecting a passage in an exam includes all its children, and question/eligible counts count children, not the passage parent. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing; child errors point at questions.{index}.questions.{child}.{field}. "items" is accepted as an alias of "questions".',
+            'notes_bn' => 'defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। প্রকার: single_choice (ঠিক একটি সঠিক অপশন), multiple_choice (এক বা একাধিক সঠিক, পুরো সেট মিলতে হবে), true_false (ঠিক দুটি অপশন), numeric (numeric_answer, ঐচ্ছিক numeric_tolerance ও numeric_unit), passage (passage_en/passage_bn লেখা, ঐচ্ছিক passage_title_en/bn, body_en/body_bn ভূমিকা, এবং questions[]-এ অন্য চার প্রকারের শিশু প্রশ্ন, প্রতিটির নিজস্ব অপশন/নম্বর/ব্যাখ্যা; শিশুরা বিষয়/অধ্যায়/access_scope/status এবং না বদলালে difficulty/marks/negative_marks প্যারেন্ট থেকে পায়)। উদ্দীপকের শিশু প্রশ্ন আলাদাভাবে কখনো আসে না: পরীক্ষায় উদ্দীপক নির্বাচিত হলে সব শিশু প্রশ্ন আসে, এবং প্রশ্ন/যোগ্য গণনায় প্যারেন্ট নয়, শিশুদের গণনা হয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন; শিশু প্রশ্নের ত্রুটি questions.{index}.questions.{child}.{field} আকারে আসে। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
         ],
         'exams' => [
             'template' => ['items' => [[
@@ -210,7 +294,7 @@ class AdminBulkImportController extends Controller
                 'leaderboard_enabled' => true, 'attempt_limit' => 1, 'status' => 'draft',
                 'question_ids' => [],
             ]]],
-            'notes_en' => 'Replace track_id/level_id with real ids (or use track_slug/level_slug, or null). mode: practice|adhoc|scheduled|model_test; scheduled/model_test need starts_at and ends_at. Create-only: same title_en + starts_at is skipped. question_ids (existing question ids) are attached as the fixed question set.',
+            'notes_en' => 'Replace track_id/level_id with real ids (or use track_slug/level_slug, or null). mode: practice|adhoc|scheduled|model_test; scheduled/model_test need starts_at and ends_at. Create-only: same title_en + starts_at is skipped. question_ids (existing question ids; a passage id expands to all its children, a child id selects its whole passage group) are attached as the fixed question set. question_count counts answerable questions (passage children), and defaults to the expanded fixed-set size.',
             'notes_bn' => 'track_id/level_id-তে আসল আইডি বসান (অথবা track_slug/level_slug, অথবা null)। mode: practice|adhoc|scheduled|model_test; scheduled/model_test-এ starts_at ও ends_at লাগবে। শুধু তৈরি হয়: একই title_en + starts_at বাদ যাবে। question_ids (বিদ্যমান প্রশ্নের আইডি) নির্দিষ্ট প্রশ্নসেট হিসেবে যুক্ত হয়।',
         ],
         'plans' => [
@@ -990,7 +1074,23 @@ class AdminBulkImportController extends Controller
                     $errors[] = ['index' => $i, 'field' => 'question_ids', 'message' => 'Unknown question id(s): '.implode(', ', $missing).'.'];
                     continue;
                 }
-                $data['question_count'] ??= count($questionIds);
+                // question_count counts answerable questions: a
+                // passage contributes its live children.
+                $roots = Question::query()->whereIn('id', $questionIds)
+                    ->get(['id', 'parent_id', 'type'])
+                    ->map(fn (Question $q) => $q->parent_id !== null ? (int) $q->parent_id : (int) $q->id)
+                    ->unique()->values()->all();
+                $childCounts = Question::query()->whereIn('parent_id', $roots)
+                    ->whereIn('status', Question::LIVE_STATUSES)
+                    ->groupBy('parent_id')->selectRaw('parent_id, COUNT(*) as c')
+                    ->pluck('c', 'parent_id');
+                $rootTypes = Question::query()->whereIn('id', $roots)->pluck('type', 'id');
+                $expanded = 0;
+                foreach ($roots as $rootId) {
+                    $expanded += Question::normalizeType((string) ($rootTypes[$rootId] ?? '')) === 'passage'
+                        ? (int) ($childCounts[$rootId] ?? 0) : 1;
+                }
+                $data['question_count'] ??= max(1, $expanded);
             }
             foreach (['negative_marking', 'leaderboard_enabled'] as $k) {
                 if (isset($data[$k])) {

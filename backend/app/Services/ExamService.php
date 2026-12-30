@@ -216,7 +216,10 @@ class ExamService
             $duration ??= max(1, $questionCount); // default: ~1 minute per question
             $duration = max(1, min($duration, 600));
 
-            $questions = $this->selectQuestions($user, $config, $levelId, $exam, $questionCount);
+            $selected = $this->selectQuestions($user, $config, $levelId, $exam, $questionCount);
+            // Passage parents expand to their answerable children;
+            // question_count counts children, not groups.
+            $questions = $this->expandQuestions($selected);
             if ($questions->isEmpty()) {
                 throw new ApiException(
                     'no_questions_available',
@@ -225,15 +228,20 @@ class ExamService
                     'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।',
                 );
             }
-            if ($exam !== null && $questions->count() < $questionCount) {
-                // Never rank a partial-pool attempt against full ones (S-34).
-                throw new ApiException(
-                    'subscription_required',
-                    403,
-                    'A subscription is required for the full question set of this exam.',
-                    'এই পরীক্ষার পূর্ণ প্রশ্নের জন্য সাবস্ক্রিপশন প্রয়োজন।',
-                    ['available' => $questions->count(), 'required' => $questionCount],
-                );
+            if ($exam !== null) {
+                // Fixed-set exams require the whole expanded set;
+                // pooled exams require question_count answerable
+                // questions. Never rank a partial attempt (S-34).
+                $required = $this->fixedSetSize($exam) ?? $questionCount;
+                if ($questions->count() < $required) {
+                    throw new ApiException(
+                        'subscription_required',
+                        403,
+                        'A subscription is required for the full question set of this exam.',
+                        'এই পরীক্ষার পূর্ণ প্রশ্নের জন্য সাবস্ক্রিপশন প্রয়োজন।',
+                        ['available' => $questions->count(), 'required' => $required],
+                    );
+                }
             }
 
             return $this->createAttempt($user, $questions, $mode, $duration, $exam?->id, [
@@ -268,9 +276,9 @@ class ExamService
 
         return DB::transaction(function () use ($user, $questionIds, $mode, $durationMinutes, $snapshot): ExamAttempt {
             $this->lockUserAndClearExpired((int) $user->id);
-            $questions = Question::query()->whereIn('id', $questionIds)
+            $questions = $this->expandQuestions(Question::query()->whereIn('id', $questionIds)
                 ->whereIn('status', Question::LIVE_STATUSES)->get()
-                ->sortBy(fn (Question $q) => array_search($q->id, $questionIds, true))->values();
+                ->sortBy(fn (Question $q) => array_search($q->id, $questionIds, true))->values());
             if ($questions->isEmpty()) {
                 throw new ApiException('no_questions_available', 422, 'No questions are available for this selection.', 'এই নির্বাচনের জন্য কোনো প্রশ্ন পাওয়া যায়নি।');
             }
@@ -320,11 +328,12 @@ class ExamService
             }
             // Entitlement re-checked: lapsed subscriptions lose paid
             // questions from retry drills too (S-33).
-            $questions = \App\Http\Controllers\Api\LearningController::entitledQuestions((int) $user->id)
-                ->whereIn('questions.id', $wrongIds)
-                ->get()
-                ->sortBy(fn (Question $q) => array_search($q->id, $wrongIds, true))
-                ->values();
+            $questions = $this->expandQuestions(
+                \App\Http\Controllers\Api\LearningController::entitledQuestions((int) $user->id)
+                    ->whereIn('questions.id', $wrongIds)
+                    ->get()
+                    ->sortBy(fn (Question $q) => array_search($q->id, $wrongIds, true))
+                    ->values());
 
             if ($questions->isEmpty()) {
                 throw new ApiException(
@@ -417,7 +426,7 @@ class ExamService
                         ]);
                     }
                     if ($question !== null
-                        && in_array($question->type, ['single_choice', 'true_false'], true)
+                        && in_array(Question::normalizeType($question->type), ['single_choice', 'true_false'], true)
                         && count($selected) > 1) {
                         throw ValidationException::withMessages([
                             "answers.{$index}.selected_option_ids" => 'Only one option can be selected for this question.',
@@ -576,12 +585,16 @@ class ExamService
             ->get();
         $questionIds = $attemptQuestions->pluck('question_id')->all();
         $questions = Question::query()->whereIn('id', $questionIds)->get()->keyBy('id');
+        $parentIds = $attemptQuestions->pluck('parent_question_id')->filter()
+            ->merge($questions->pluck('parent_id')->filter())->unique()->all();
+        $parents = $parentIds === [] ? collect()
+            : Question::query()->whereIn('id', $parentIds)->get()->keyBy('id');
         $optionsByQuestion = QuestionOption::query()
             ->whereIn('question_id', $questionIds)
             ->get()
             ->groupBy('question_id');
 
-        $serializedQuestions = $attemptQuestions->map(function (AttemptQuestion $aq) use ($questions, $optionsByQuestion, $graded): array {
+        $serializedQuestions = $attemptQuestions->map(function (AttemptQuestion $aq) use ($questions, $optionsByQuestion, $graded, $parents): array {
             $question = $questions->get($aq->question_id);
             $options = $optionsByQuestion->get($aq->question_id, collect())->keyBy('id');
             $order = is_array($aq->option_order) ? $aq->option_order : [];
@@ -606,18 +619,30 @@ class ExamService
                 $serializedOptions[] = $serialized;
             }
 
+            $parentId = $aq->parent_question_id ?? $question?->parent_id;
+            $passage = \App\Support\StudentQuestionSerializer::passageFromAttempt(
+                $aq, $parentId !== null ? $parents->get($parentId) : null);
             $data = [
                 'id' => (int) $aq->question_id,
                 'attempt_question_id' => (int) $aq->id,
                 'position' => (int) $aq->position,
-                'type' => $question?->type,
+                'parent_id' => $parentId !== null ? (int) $parentId : null,
+                'type' => Question::normalizeType((string) ($aq->question_type ?? $question?->type ?? 'single_choice')),
                 'difficulty' => $question?->difficulty,
                 'subject_id' => $question?->subject_id !== null ? (int) $question->subject_id : null,
                 'chapter_id' => $question?->chapter_id !== null ? (int) $question->chapter_id : null,
                 'body_en' => $question?->body_en,
                 'body_bn' => $question?->body_bn,
-                'marks' => $question !== null ? (float) $question->marks : null,
-                'negative_marks' => $question !== null ? (float) $question->negative_marks : null,
+                'marks' => (float) ($aq->marks_snapshot ?? $question?->marks ?? 0),
+                'negative_marks' => (float) ($aq->negative_marks_snapshot ?? $question?->negative_marks ?? 0),
+                'numeric_unit' => $aq->numeric_unit_snapshot ?? $question?->numeric_unit,
+                'numeric_tolerance' => ($aq->numeric_tolerance_snapshot ?? $question?->numeric_tolerance) !== null
+                    ? (float) ($aq->numeric_tolerance_snapshot ?? $question->numeric_tolerance) : null,
+                'passage_title_en' => $passage['passage_title_en'] ?? null,
+                'passage_title_bn' => $passage['passage_title_bn'] ?? null,
+                'passage_en' => $passage['passage_en'] ?? null,
+                'passage_bn' => $passage['passage_bn'] ?? null,
+                'passage' => $passage,
                 'options' => $serializedOptions,
                 'selected_option_ids' => array_map('intval', is_array($aq->selected_option_ids) ? $aq->selected_option_ids : []),
                 'selected_numeric_answer' => $aq->numeric_answer !== null ? (float) $aq->numeric_answer : null,
@@ -653,6 +678,15 @@ class ExamService
             'current_index' => (int) ($attempt->current_index ?? 0),
             'server_now' => now()->toIso8601String(),
             'questions' => $serializedQuestions,
+            // Passage groups in first-appearance order; each child in
+            // `questions` also carries its own `passage` object.
+            'passages' => collect($serializedQuestions)
+                ->filter(fn ($q) => ($q['passage'] ?? null) !== null)
+                ->groupBy('parent_id')
+                ->map(fn ($group) => array_merge($group->first()['passage'], [
+                    'question_ids' => $group->pluck('id')->all(),
+                ]))
+                ->values()->all(),
         ];
 
         $data['review_available'] = $reviewAvailable;
@@ -977,7 +1011,11 @@ class ExamService
         $hasAllAccess = $subscriptionLevels->contains(null) || $user->isAdmin();
         $coveredLevels = $subscriptionLevels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
 
+        // Pool candidates are top-level rows only: standalone questions
+        // and passage parents (a group). Children are never selected
+        // standalone; selecting a parent expands to all its children.
         $query = Question::query()
+            ->whereNull('questions.parent_id')
             ->whereIn('questions.status', Question::LIVE_STATUSES)
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
             ->select('questions.*')
@@ -1009,17 +1047,41 @@ class ExamService
             ->where(fn ($q) => $q->whereNull('tracks.id')->orWhere('tracks.is_active', true))
             ->where(fn ($q) => $q->whereNull('questions.chapter_id')->orWhere('chapters.is_active', true));
         if (! empty($config['only_favourites'])) {
-            $query->whereIn('questions.id', \App\Models\Favourite::query()->where('user_id', $user->id)->select('question_id'));
+            // Favouriting a passage or any of its children selects the group.
+            $favouriteIds = \App\Models\Favourite::query()->where('user_id', $user->id)
+                ->pluck('question_id')->map(fn ($id) => (int) $id)->all();
+            $query->where(fn ($q) => $q
+                ->whereIn('questions.id', $favouriteIds === [] ? [0] : $favouriteIds)
+                ->orWhereExists(fn ($sub) => $sub->select(DB::raw(1))
+                    ->from('questions as fav_children')
+                    ->whereColumn('fav_children.parent_id', 'questions.id')
+                    ->whereIn('fav_children.id', $favouriteIds === [] ? [0] : $favouriteIds)));
         }
         if (! empty($config['only_wrong']) || ! empty($config['exclude_mastered'])) {
             $wrongIds = \App\Http\Controllers\Api\LearningController::wrongQuestionIds((int) $user->id);
             if (! empty($config['only_wrong'])) {
-                $query->whereIn('questions.id', $wrongIds === [] ? [0] : $wrongIds);
+                // A wrong child selects its whole passage group.
+                $query->where(fn ($q) => $q
+                    ->whereIn('questions.id', $wrongIds === [] ? [0] : $wrongIds)
+                    ->orWhereExists(fn ($sub) => $sub->select(DB::raw(1))
+                        ->from('questions as wrong_children')
+                        ->whereColumn('wrong_children.parent_id', 'questions.id')
+                        ->whereIn('wrong_children.id', $wrongIds === [] ? [0] : $wrongIds)));
             }
             if (! empty($config['exclude_mastered'])) {
                 $mastered = \App\Http\Controllers\Api\LearningController::masteredQuestionIds((int) $user->id);
                 if ($mastered !== []) {
-                    $query->whereNotIn('questions.id', $mastered);
+                    // Standalone mastered questions drop out; a passage
+                    // drops out only when every live child is mastered.
+                    $query->where(fn ($q) => $q
+                        ->whereNotIn('questions.id', $mastered)
+                        ->where(fn ($w) => $w
+                            ->where('questions.type', '!=', 'passage')
+                            ->orWhereExists(fn ($sub) => $sub->select(DB::raw(1))
+                                ->from('questions as live_children')
+                                ->whereColumn('live_children.parent_id', 'questions.id')
+                                ->whereIn('live_children.status', Question::LIVE_STATUSES)
+                                ->whereNotIn('live_children.id', $mastered))));
                 }
             }
         }
@@ -1036,25 +1098,177 @@ class ExamService
             $query->where('questions.difficulty', $config['difficulty']);
         }
 
+        // Fixed question set (bulk-import question_ids): the attached
+        // rows in position order, still entitlement/live/taxonomy
+        // filtered by the query above. A fixed child id selects its
+        // passage group; a fixed passage expands to its children in
+        // expandQuestions(). Order is shuffled per attempt below for
+        // exam modes (groups stay together, children keep sort_order).
+        $fixedRootIds = $exam !== null ? $this->fixedRootIds($exam) : null;
+        if ($fixedRootIds !== null) {
+            $query->whereIn('questions.id', $fixedRootIds === [] ? [0] : $fixedRootIds);
+            $ids = $query->pluck('questions.id')->map(fn ($id) => (int) $id)->all();
+            $ids = array_values(array_filter(
+                $fixedRootIds, fn (int $id) => in_array($id, $ids, true)));
+            $seed = (string) ($config['seed'] ?? bin2hex(random_bytes(16)));
+            usort($ids, fn (int $a, int $b): int => strcmp(
+                hash('sha256', $seed.':'.$a), hash('sha256', $seed.':'.$b)
+            ));
+            $byId = Question::query()->whereIn('id', $ids)->get()->keyBy('id');
+
+            return collect($ids)->map(fn (int $id) => $byId->get($id))->filter()->values();
+        }
+
         if (($config['randomize'] ?? true) === false && $exam === null) {
             // Deterministic order is a practice-only convenience; exam
             // papers never use it (V-3).
-            return $query->orderBy('questions.id')->limit($questionCount)->get();
+            $ids = $query->orderBy('questions.id')->pluck('questions.id')
+                ->map(fn ($id) => (int) $id)->all();
+        } else {
+            // Per-attempt seeded shuffle over candidate ids.
+            $seed = (string) ($config['seed'] ?? bin2hex(random_bytes(16)));
+            $ids = $query->pluck('questions.id')->map(fn ($id) => (int) $id)->all();
+            usort($ids, fn (int $a, int $b): int => strcmp(
+                hash('sha256', $seed.':'.$a), hash('sha256', $seed.':'.$b)
+            ));
         }
 
-        // Per-attempt seeded shuffle over candidate ids.
-        $seed = (string) ($config['seed'] ?? bin2hex(random_bytes(16)));
-        $ids = $query->pluck('questions.id')->map(fn ($id) => (int) $id)->all();
-        usort($ids, fn (int $a, int $b): int => strcmp(
-            hash('sha256', $seed.':'.$a), hash('sha256', $seed.':'.$b)
-        ));
-        $picked = array_slice($ids, 0, $questionCount);
+        // Greedy fill by answerable count: a passage group contributes
+        // its live children; a group that would overshoot the
+        // remaining count is skipped for a smaller candidate. If no
+        // candidate fits exactly, the attempt may come up short
+        // (exam mode then fails the required-count check).
+        $sizes = $this->groupSizes($ids);
+        $picked = [];
+        $remaining = $questionCount;
+        foreach ($ids as $id) {
+            if ($remaining <= 0) {
+                break;
+            }
+            $size = $sizes[$id] ?? 1;
+            if ($size === 0 || $size > $remaining) {
+                continue;
+            }
+            $picked[] = $id;
+            $remaining -= $size;
+        }
         if ($picked === []) {
             return collect();
         }
         $byId = Question::query()->whereIn('id', $picked)->get()->keyBy('id');
 
         return collect($picked)->map(fn (int $id) => $byId->get($id))->filter()->values();
+    }
+
+    /**
+     * Answerable size per top-level candidate: live children for a
+     * passage (0 when it has none live), 1 for a standalone question.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, int>
+     */
+    private function groupSizes(array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $types = Question::query()->whereIn('id', $ids)->pluck('type', 'id');
+        $childCounts = Question::query()->whereIn('parent_id', $ids)
+            ->whereIn('status', Question::LIVE_STATUSES)
+            ->groupBy('parent_id')->selectRaw('parent_id, COUNT(*) as c')
+            ->pluck('c', 'parent_id');
+        $sizes = [];
+        foreach ($ids as $id) {
+            $sizes[$id] = Question::normalizeType((string) ($types[$id] ?? '')) === 'passage'
+                ? (int) ($childCounts[$id] ?? 0) : 1;
+        }
+
+        return $sizes;
+    }
+
+    /**
+     * Fixed-set root ids for an exam in position order (child ids map
+     * to their passage parent), or null when the exam is pooled.
+     *
+     * @return list<int>|null
+     */
+    private function fixedRootIds(Exam $exam): ?array
+    {
+        $rows = DB::table('exam_questions')->where('exam_id', $exam->id)
+            ->orderBy('position')->orderBy('id')->pluck('question_id')
+            ->map(fn ($id) => (int) $id)->all();
+        if ($rows === []) {
+            return null;
+        }
+        $parents = Question::query()->whereIn('id', $rows)->pluck('parent_id', 'id');
+        $roots = [];
+        foreach ($rows as $id) {
+            $root = isset($parents[$id]) && $parents[$id] !== null ? (int) $parents[$id] : $id;
+            if (! in_array($root, $roots, true)) {
+                $roots[] = $root;
+            }
+        }
+
+        return $roots;
+    }
+
+    /** Expanded answerable size of an exam's fixed set, null if pooled. */
+    private function fixedSetSize(Exam $exam): ?int
+    {
+        $roots = $this->fixedRootIds($exam);
+        if ($roots === null) {
+            return null;
+        }
+
+        return (int) array_sum($this->groupSizes($roots));
+    }
+
+    /**
+     * Expand selected rows to answerable questions: a passage parent
+     * becomes its live children (sort_order), a child becomes its
+     * whole live group, standalone questions pass through. Order of
+     * first appearance is preserved; duplicates are dropped.
+     *
+     * @param  Collection<int, Question>  $questions
+     * @return Collection<int, Question>
+     */
+    public function expandQuestions(Collection $questions): Collection
+    {
+        $rootIds = [];
+        foreach ($questions as $question) {
+            $rootId = $question->parent_id !== null
+                ? (int) $question->parent_id : (int) $question->id;
+            if (! in_array($rootId, $rootIds, true)) {
+                $rootIds[] = $rootId;
+            }
+        }
+        if ($rootIds === []) {
+            return collect();
+        }
+        $roots = Question::query()->whereIn('id', $rootIds)->get()->keyBy('id');
+        $childrenByParent = Question::query()->whereIn('parent_id', $rootIds)
+            ->whereIn('status', Question::LIVE_STATUSES)
+            ->orderBy('sort_order')->orderBy('id')->get()->groupBy('parent_id');
+
+        $expanded = collect();
+        $seen = [];
+        foreach ($rootIds as $rootId) {
+            $root = $roots->get($rootId);
+            if ($root === null) {
+                continue;
+            }
+            $members = $root->isPassage()
+                ? $childrenByParent->get($rootId, collect())
+                : collect([$root]);
+            foreach ($members as $member) {
+                if (! isset($seen[$member->id])) {
+                    $seen[$member->id] = true;
+                    $expanded->push($member);
+                }
+            }
+        }
+
+        return $expanded->values();
     }
 
     /**
@@ -1071,6 +1285,7 @@ class ExamService
         bool $negativeMarking = true,
         $deadlineCap = null,
     ): ExamAttempt {
+        $questions = $this->expandQuestions($questions);
         $now = now();
         $deadline = $now->copy()->addMinutes($durationMinutes);
         if ($deadlineCap !== null && $deadline->greaterThan($deadlineCap)) {
@@ -1092,6 +1307,9 @@ class ExamService
             ->orderBy('sort_order')
             ->get()
             ->groupBy('question_id');
+        $parentIds = $questions->pluck('parent_id')->filter()->unique()->all();
+        $parents = $parentIds === [] ? collect()
+            : Question::query()->whereIn('id', $parentIds)->get()->keyBy('id');
 
         $position = 1;
         foreach ($questions as $question) {
@@ -1107,6 +1325,7 @@ class ExamService
                 ->filter(fn (QuestionOption $o) => (bool) $o->is_correct)
                 ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 
+            $parent = $question->parent_id !== null ? $parents->get($question->parent_id) : null;
             AttemptQuestion::create([
                 'attempt_id' => $attempt->id,
                 'question_id' => $question->id,
@@ -1114,11 +1333,22 @@ class ExamService
                 'option_order' => $optionIds,
                 'selected_option_ids' => [],
                 'flagged' => false,
-                'question_type' => $question->type,
+                'question_type' => Question::normalizeType($question->type),
                 'marks_snapshot' => $question->marks,
                 'negative_marks_snapshot' => $question->negative_marks,
                 'correct_option_ids' => $correctIds,
                 'numeric_answer_snapshot' => $question->numeric_answer,
+                'numeric_tolerance_snapshot' => $question->numeric_tolerance,
+                'numeric_unit_snapshot' => $question->numeric_unit,
+                // Passage snapshot: later stimulus edits never rewrite
+                // a running or graded attempt.
+                'parent_question_id' => $parent !== null ? (int) $parent->id : null,
+                'passage_title_en_snapshot' => $parent?->passage_title_en,
+                'passage_title_bn_snapshot' => $parent?->passage_title_bn,
+                'passage_en_snapshot' => $parent?->passage_en,
+                'passage_bn_snapshot' => $parent?->passage_bn,
+                'passage_body_en_snapshot' => $parent?->body_en,
+                'passage_body_bn_snapshot' => $parent?->body_bn,
             ]);
         }
 

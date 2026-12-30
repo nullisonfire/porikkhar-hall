@@ -168,4 +168,9 @@ export const bnExam = {
   "setup.instructionReview": "প্রশ্নের তালিকা থেকে যেকোনো প্রশ্নে ফিরুন, কঠিনগুলো চিহ্নিত করে রাখুন।",
   "result.history": "পরীক্ষার ইতিহাস",
   "result.reviewHint": "প্রতিটি প্রশ্নে আপনার উত্তর, সঠিক উত্তর ও ব্যাখ্যা।",
+  "exam.passagePosition": "উদ্দীপকের প্রশ্ন {n} / {total}",
+  "exam.passagePaletteGroup": "উদ্দীপক: প্রশ্ন {from}–{to}",
+  "exam.passagePaletteAnswered": "{answered} / {total} উত্তর দেওয়া",
+  "exam.passageExpand": "উদ্দীপক দেখুন",
+  "exam.passageCollapse": "উদ্দীপক লুকান",
 } as const;

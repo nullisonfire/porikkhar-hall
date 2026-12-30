@@ -66,7 +66,10 @@ class CatalogController extends Controller
         // per-user eligible counts still come from eligible-count.
         $chapterCounts = [];
         try {
+            // Counts are answerable questions: passage children count,
+            // the parent group row does not.
             $chapterCounts = \Illuminate\Support\Facades\DB::table('questions')
+                ->where('type', '!=', 'passage')
                 ->whereIn('status', \App\Models\Question::LIVE_STATUSES)
                 ->whereNotNull('chapter_id')
                 ->groupBy('chapter_id')
@@ -75,6 +78,7 @@ class CatalogController extends Controller
                 ->map(fn ($c) => (int) $c)->all();
             // Questions without a chapter still count for their subject.
             $subjectCounts = \Illuminate\Support\Facades\DB::table('questions')
+                ->where('type', '!=', 'passage')
                 ->whereIn('status', \App\Models\Question::LIVE_STATUSES)
                 ->groupBy('subject_id')
                 ->selectRaw('subject_id, COUNT(*) as c')
@@ -302,6 +306,7 @@ class CatalogController extends Controller
     {
         $q = \Illuminate\Support\Facades\DB::table('questions')
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
+            ->where('questions.type', '!=', 'passage')
             ->whereIn('questions.status', \App\Models\Question::LIVE_STATUSES)->where('subjects.is_active', true);
         $scope($q);
 

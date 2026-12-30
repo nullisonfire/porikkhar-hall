@@ -27,10 +27,11 @@ import type { Rec } from '../lib/adapters';
 
 // --- shared helpers ----------------------------------------------------------
 import {
-  AttemptRow, FavouriteButton, LeaderboardTable, LoginGate,
-  QuestionCard, ReportButton, errText, fmt,
+  AttemptRow, FavouriteButton, GroupedQuestionCards, LeaderboardTable,
+  LoginGate, QuestionCard, ReportButton, errText, fmt,
   greetingKey, useAnswerReveal, useSoftFetch,
 } from './student-shared';
+import { questionSearchText, revealIdsFor } from '../lib/passage';
 
 export function DashboardPage() {
   const { t, locale, me, navigate } = useApp();
@@ -673,12 +674,7 @@ export function ScheduledDetailPage({ examId }: { examId: string }) {
                   <ListState loading={review.loading} error={review.error}
                     empty={questions.length === 0} onRetry={review.reload} skeleton="table">
                     <div className="u-stack-4">
-                      {questions.map((q, i) => (
-                        <div key={str(q.id)}>
-                          <p className="u-meta u-mb-2">{fmt(locale, i + 1)}.</p>
-                          <QuestionCard q={q} reveal />
-                        </div>
-                      ))}
+                      <GroupedQuestionCards items={questions} reveal numbered />
                     </div>
                   </ListState>
                 </section>
@@ -884,23 +880,19 @@ export function WrongQuestionsPage() {
                   )} />
               ) : (
                 <div className="grid stagger">
-                  {list.items.map((q) => {
-                    const id = str(q.id);
-                    const show = reveal.isRevealed(id);
-                    return (
-                      <QuestionCard key={id} q={q} reveal={show} footer={(
-                        <div className="exam-actions">
-                          <Button variant="secondary" size="sm" icon={show ? 'eyeOff' : 'eye'}
-                            aria-pressed={show}
-                            onClick={() => void reveal.toggleOne(id)}>
-                            {show ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
-                          </Button>
-                          <FavouriteButton questionId={id} />
-                          <ReportButton questionId={id} />
-                        </div>
-                      )} />
-                    );
-                  })}
+                  <GroupedQuestionCards items={list.items} revealControl={reveal}
+                    renderFooter={(q) => (
+                      <div className="exam-actions">
+                        <FavouriteButton questionId={str(q.id)} />
+                        <ReportButton questionId={str(q.id)} />
+                      </div>
+                    )}
+                    renderChildFooter={(q) => (
+                      <>
+                        <FavouriteButton questionId={str(q.id)} />
+                        <ReportButton questionId={str(q.id)} />
+                      </>
+                    )} />
                 </div>
               )}
               <Pagination page={list.page} pages={list.pages} onPage={setPage} />
@@ -1019,7 +1011,7 @@ export function FavouritesPage() {
     const q = (fav.question as Rec | undefined) ?? fav;
     if (difficulty && str(q.difficulty) !== difficulty) return false;
     if (!query.trim()) return true;
-    return localized(q, 'body', locale).toLowerCase().includes(query.trim().toLowerCase())
+    return questionSearchText(q, locale).includes(query.trim().toLowerCase())
       || str(fav.note).toLowerCase().includes(query.trim().toLowerCase());
   });
   return (
@@ -1072,7 +1064,10 @@ export function FavouritesPage() {
                   const q = (fav.question as Rec | undefined) ?? fav;
                   const qid = str(fav.question_id ?? q.id);
                   return (
-                    <QuestionCard key={str(fav.id ?? qid)} q={reveal.withAnswer(q)} reveal={reveal.isRevealed(qid)} footer={(
+                    <QuestionCard key={str(fav.id ?? qid)} q={reveal.withAnswer(q)}
+                      revealControl={reveal}
+                      onUnavailable={() => push(t('qbank.answerUnavailable'), 'warning')}
+                      footer={(
                       <>
                         <Field labelKey="favourites.note">
                           <input value={notes[qid] ?? str(fav.note)}
@@ -1080,15 +1075,6 @@ export function FavouritesPage() {
                             onChange={(e) => setNotes({ ...notes, [qid]: e.target.value })} />
                         </Field>
                         <div className="exam-actions">
-                          <Button variant="secondary" size="sm"
-                            icon={reveal.isRevealed(qid) ? 'eyeOff' : 'eye'}
-                            aria-pressed={reveal.isRevealed(qid)}
-                            onClick={async () => {
-                              const ok = await reveal.toggleOne(qid);
-                              if (!ok) push(t('qbank.answerUnavailable'), 'warning');
-                            }}>
-                            {reveal.isRevealed(qid) ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
-                          </Button>
                           <Button variant="secondary" size="sm" icon="check" onClick={async () => {
                             try {
                               await api('/favourites', {
@@ -1286,12 +1272,13 @@ export function QuestionBankPage() {
               <option value="multiple_choice">{t('status.multiple_choice')}</option>
               <option value="true_false">{t('status.true_false')}</option>
               <option value="numeric">{t('status.numeric')}</option>
+              <option value="passage">{t('status.passage')}</option>
             </select>
           </Field>
           <Button variant="secondary" icon={reveal.revealAll ? 'eyeOff' : 'eye'}
             aria-pressed={reveal.revealAll} loading={reveal.busy}
             onClick={async () => {
-              const ok = await reveal.toggleAll(list.items.map((q) => str(q.id)));
+              const ok = await reveal.toggleAll(revealIdsFor(list.items));
               if (!ok && !reveal.revealAll) push(t('qbank.answerUnavailable'), 'warning');
             }}>
             {reveal.revealAll ? t('qbank.hideAll') : t('qbank.showAll')}
@@ -1305,17 +1292,10 @@ export function QuestionBankPage() {
           <div className="grid cols-2 cols-2-wide stagger">
             {list.items.map((q) => (
               <QuestionCard key={str(q.id)} q={reveal.withAnswer(q)}
-                reveal={reveal.isRevealed(str(q.id))} footer={(
+                revealControl={reveal}
+                onUnavailable={() => push(t('qbank.answerUnavailable'), 'warning')}
+                footer={(
                 <div className="exam-actions">
-                  <Button variant="secondary" size="sm"
-                    icon={reveal.isRevealed(str(q.id)) ? 'eyeOff' : 'eye'}
-                    aria-pressed={reveal.isRevealed(str(q.id))}
-                    onClick={async () => {
-                      const ok = await reveal.toggleOne(str(q.id));
-                      if (!ok) push(t('qbank.answerUnavailable'), 'warning');
-                    }}>
-                    {reveal.isRevealed(str(q.id)) ? t('qbank.hideAnswer') : t('qbank.showAnswer')}
-                  </Button>
                   <FavouriteButton questionId={str(q.id)}
                     initial={favouriteIds.has(str(q.id))} />
                   <ReportButton questionId={str(q.id)} />

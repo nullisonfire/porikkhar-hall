@@ -57,6 +57,7 @@ const STATUS_KEYS: Record<string, MessageKey> = {
   easy: 'status.easy', medium: 'status.medium', hard: 'status.hard',
   single_choice: 'status.single_choice', multiple_choice: 'status.multiple_choice',
   true_false: 'status.true_false', numeric: 'status.numeric',
+  passage: 'status.passage',
   access: 'status.access', discount: 'status.discount',
   percent: 'status.percent', fixed: 'status.fixed',
   pending_review: 'status.pending_review', committed: 'status.committed',

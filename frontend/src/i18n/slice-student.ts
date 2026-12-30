@@ -347,4 +347,13 @@ export const bnStudent = {
   "scheduled.answersTitle": "সঠিক উত্তর ও ব্যাখ্যা",
   "scheduled.countdown": "{days} দিন {hours} ঘণ্টা {minutes} মিনিট {seconds} সেকেন্ড",
   "scheduled.backToList": "নির্ধারিত পরীক্ষার তালিকা",
+  "passage.label": "উদ্দীপক",
+  "passage.subQuestions": "{count}টি উপ-প্রশ্ন",
+  "passage.totalMarks": "মোট {count} নম্বর",
+  "passage.subQuestion": "উপ-প্রশ্ন {n}",
+  "passage.showAllAnswers": "সব উপ-প্রশ্নের উত্তর দেখুন",
+  "passage.hideAllAnswers": "সব উপ-প্রশ্নের উত্তর লুকান",
+  "passage.numericAnswer": "সঠিক উত্তর: {value}",
+  "passage.numericUnit": "একক: {unit}",
+  "passage.numericTolerance": "সহনীয় পার্থক্য: ±{value}",
 } as const;

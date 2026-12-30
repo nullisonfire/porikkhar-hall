@@ -22,6 +22,11 @@ import {
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { remainingLabel } from '../components/active-attempt';
+import {
+  childrenOf, groupQuestions, groupTotalMarks, isPassage,
+  normalizeQuestionType, passageIntro, passageOf, passageText, passageTitle,
+} from '../lib/passage';
+import type { PassageInfo } from '../lib/passage';
 
 // --- shared helpers ----------------------------------------------------------
 
@@ -388,7 +393,11 @@ export function FavouriteButton({ questionId, initial = false, onChange }: {
  *  from POST /question-bank/reveal (entitled only) so list payloads
  *  never carry them; `local` pages (wrong-questions) already carry
  *  answers legitimately and skip the fetch. Per-question toggle
- *  overrides the global state for that question only. */
+ *  overrides the global state for that question only. A passage parent
+ *  id expands server-side to its children: answers land per child,
+ *  `withAnswer` merges them into the nested children, and a group
+ *  toggle (toggleOne with childIds) shows/hides every sub-question
+ *  while each child keeps its own toggle. */
 export function useAnswerReveal(local = false) {
   const [revealAll, setRevealAll] = useState(false);
   const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
@@ -399,21 +408,33 @@ export function useAnswerReveal(local = false) {
     overrides.has(id) ? !!overrides.get(id) : revealAll, [overrides, revealAll]);
   const fetchAnswers = useCallback(async (ids: string[]): Promise<boolean> => {
     if (local) return true;
-    const missing = ids.filter((id) => !(id in answers) && !unavailable.has(id));
-    if (missing.length === 0) return ids.some((id) => id in answers);
+    const missing = ids.filter((id) => !(id in answers) && !unavailable.has(id)
+      && !Object.values(answers).some((a) => str(a.parent_id) === id));
+    if (missing.length === 0) {
+      return ids.some((id) => id in answers
+        || Object.values(answers).some((a) => str(a.parent_id) === id));
+    }
     setBusy(true);
     try {
       const res = await api<unknown>('/question-bank/reveal', {
         method: 'POST', body: { ids: missing.map(num) },
       });
       const got = unwrapList(res).items;
-      const gotIds = new Set(got.map((r) => str(r.id)));
       setAnswers((cur) => {
         const next = { ...cur };
         for (const r of got) next[str(r.id)] = r;
         return next;
       });
-      const miss = missing.filter((id) => !gotIds.has(id));
+      // A requested passage parent is satisfied by any returned child
+      // carrying its parent_id; only truly unanswered ids are blocked.
+      const satisfied = new Set<string>();
+      for (const r of got) {
+        satisfied.add(str(r.id));
+        if (r.parent_id !== null && r.parent_id !== undefined) {
+          satisfied.add(str(r.parent_id));
+        }
+      }
+      const miss = missing.filter((id) => !satisfied.has(id));
       if (miss.length) setUnavailable((cur) => new Set([...cur, ...miss]));
       return got.length > 0;
     } catch { return false; } finally { setBusy(false); }
@@ -424,24 +445,81 @@ export function useAnswerReveal(local = false) {
     setRevealAll(true); setOverrides(new Map());
     return ok;
   }, [revealAll, fetchAnswers]);
-  const toggleOne = useCallback(async (id: string) => {
-    if (isRevealed(id)) {
-      setOverrides((cur) => new Map(cur).set(id, false)); return true;
+  const toggleOne = useCallback(async (id: string, childIds?: string[]) => {
+    const ids = childIds && childIds.length ? childIds : [id];
+    const allShown = ids.every((cid) => isRevealed(cid));
+    if (allShown) {
+      setOverrides((cur) => {
+        const next = new Map(cur);
+        next.set(id, false);
+        ids.forEach((cid) => next.set(cid, false));
+        return next;
+      });
+      return true;
     }
+    // Parent id expands to children on the reveal endpoint; a plain
+    // question/child id reveals just itself.
     const ok = await fetchAnswers([id]);
-    setOverrides((cur) => new Map(cur).set(id, true));
+    setOverrides((cur) => {
+      const next = new Map(cur);
+      next.set(id, true);
+      ids.forEach((cid) => next.set(cid, true));
+      return next;
+    });
     return ok;
   }, [isRevealed, fetchAnswers]);
-  const withAnswer = useCallback((q: Rec): Rec =>
-    answers[str(q.id)] ? { ...q, ...answers[str(q.id)] } : q, [answers]);
+  const withAnswer = useCallback((q: Rec): Rec => {
+    const merge = (row: Rec): Rec =>
+      answers[str(row.id)] ? { ...row, ...answers[str(row.id)] } : row;
+    if (isPassage(q)) {
+      const kids = childrenOf(q).map(merge);
+      return { ...q, questions: kids, children: kids };
+    }
+    return merge(q);
+  }, [answers]);
   return { revealAll, busy, isRevealed, toggleAll, toggleOne, withAnswer, unavailable };
 }
 
-/** Question card; correct highlighting only when the payload legitimately
- *  carries it (wrong-questions review / graded review). */
-export function QuestionCard({ q, reveal, footer }: {
-  q: Rec; reveal?: boolean; footer?: ReactNode;
+export type AnswerReveal = ReturnType<typeof useAnswerReveal>;
+
+/** Passage stimulus block: label, title, text (line breaks kept) and
+ *  intro line. `collapsible` adds the mobile show/hide toggle (the
+ *  exam runner keeps it always visible on desktop via CSS). */
+export function PassagePanel({ passage, collapsible = false, meta }: {
+  passage: PassageInfo; collapsible?: boolean; meta?: ReactNode;
 }) {
+  const { t, locale } = useApp();
+  const [open, setOpen] = useState(true);
+  const title = passageTitle(passage, locale);
+  const text = passageText(passage, locale);
+  const intro = passageIntro(passage, locale);
+  return (
+    <section className={`passage-panel${open ? '' : ' passage-collapsed'}`}
+      aria-label={t('passage.label')}>
+      <div className="passage-panel-head">
+        <p className="u-row">
+          <Badge tone="accent" icon="bookOpen">{t('passage.label')}</Badge>
+          {meta}
+        </p>
+        {collapsible && (
+          <Button variant="ghost" size="sm" icon={open ? 'chevronUp' : 'chevronDown'}
+            aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+            {open ? t('exam.passageCollapse') : t('exam.passageExpand')}
+          </Button>
+        )}
+      </div>
+      <div className="passage-panel-body">
+        {title && <h3 className="passage-title"><MathText text={title} /></h3>}
+        {text && (
+          <p className="passage-text"><MathText text={text} /></p>
+        )}
+        {intro && <p className="passage-intro"><MathText text={intro} /></p>}
+      </div>
+    </section>
+  );
+}
+
+function AnswerableBody({ q, reveal }: { q: Rec; reveal?: boolean }) {
   const { t, locale } = useApp();
   const options = Array.isArray(q.options) ? q.options as Rec[] : [];
   const correctIds = new Set(
@@ -449,24 +527,9 @@ export function QuestionCard({ q, reveal, footer }: {
   const selectedIds = new Set(
     (Array.isArray(q.selected_option_ids) ? q.selected_option_ids : []).map(String));
   const explanation = localized(q, 'explanation', locale);
+  const numericUnit = str(q.numeric_unit);
   return (
-    <article className="ds-panel">
-      <p className="u-row u-mb-4">
-        {str(q.difficulty) && <StatusBadge value={q.difficulty} />}
-        {q.marks !== undefined && q.marks !== null && (
-          <Badge tone="neutral" icon="target">
-            {marksLabel(t, locale, num(q.marks))}
-          </Badge>
-        )}
-        {num(q.negative_marks) > 0 && (
-          <Badge tone="warning">
-            {t('exam.negativeMarks', { count: fmt(locale, num(q.negative_marks), 2) })}
-          </Badge>
-        )}
-        {str(q.source) && (
-          <Badge><span className="u-break-anywhere">{t('exam.source', { source: str(q.source) })}</span></Badge>
-        )}
-      </p>
+    <>
       <p className="question-text">
         <MathText text={localized(q, 'body', locale)} />
       </p>
@@ -476,13 +539,14 @@ export function QuestionCard({ q, reveal, footer }: {
       {options.length > 0 && (
         <div className="options-list u-mt-4" role="list">
           {options.map((o, i) => {
-            const isCorrect = !!reveal && (o.is_correct === true || correctIds.has(str(o.id)));
+            const isCorrect = !!reveal && (o.is_correct === true || o.is_correct === 1
+              || correctIds.has(str(o.id)));
             const isSelected = !!reveal && selectedIds.has(str(o.id));
             const key = locale === 'bn'
               ? ['ক', 'খ', 'গ', 'ঘ', 'ঙ', 'চ', 'ছ', 'জ', 'ঝ', 'ঞ'][i] ?? String(i + 1)
               : 'ABCDEFGHIJ'[i] ?? String(i + 1);
             return (
-              <div key={str(o.id)} role="listitem"
+              <div key={str(o.id) || i} role="listitem"
                 className={`option${isCorrect ? ' practice-correct'
                   : isSelected ? ' practice-wrong' : ''}`}
                 style={{ cursor: 'default' }}
@@ -504,15 +568,32 @@ export function QuestionCard({ q, reveal, footer }: {
           })}
         </div>
       )}
-      {reveal && str(q.type) === 'numeric' && (
-        <p className="u-small u-mt-3">
-          {q.selected_numeric_answer !== null && q.selected_numeric_answer !== undefined
-            ? t('result.yourNumeric', { value: str(q.selected_numeric_answer) })
-            : t('result.noAnswer')}
-          {q.correct_numeric_answer !== null && q.correct_numeric_answer !== undefined && (
-            <> · {t('result.correctNumeric', { value: str(q.correct_numeric_answer) })}</>
-          )}
-        </p>
+      {normalizeQuestionType(q.type) === 'numeric' && (
+        reveal ? (
+          <p className="u-small u-mt-3">
+            {q.selected_numeric_answer !== null && q.selected_numeric_answer !== undefined
+              ? t('result.yourNumeric', { value: str(q.selected_numeric_answer) })
+              : q.correct_numeric_answer === null
+                || q.correct_numeric_answer === undefined
+                ? t('result.noAnswer') : null}
+            {q.correct_numeric_answer !== null && q.correct_numeric_answer !== undefined && (
+              <>{q.selected_numeric_answer !== null
+                && q.selected_numeric_answer !== undefined ? ' · ' : ''}
+                {t('passage.numericAnswer', {
+                  value: `${str(q.correct_numeric_answer)}${numericUnit ? ` ${numericUnit}` : ''}`,
+                })}
+                {q.numeric_tolerance !== null && q.numeric_tolerance !== undefined
+                  && num(q.numeric_tolerance) > 0 && (
+                  <> · {t('passage.numericTolerance', { value: str(q.numeric_tolerance) })}</>
+                )}
+              </>
+            )}
+          </p>
+        ) : numericUnit ? (
+          <p className="u-small u-text-2 u-mt-3">
+            {t('passage.numericUnit', { unit: numericUnit })}
+          </p>
+        ) : null
       )}
       {reveal && explanation && (
         <>
@@ -523,8 +604,226 @@ export function QuestionCard({ q, reveal, footer }: {
           </p>
         </>
       )}
+    </>
+  );
+}
+
+function QuestionBadges({ q }: { q: Rec }) {
+  const { t, locale } = useApp();
+  const type = normalizeQuestionType(q.type);
+  return (
+    <p className="u-row u-mb-4">
+      <StatusBadge value={type} />
+      {str(q.difficulty) && <StatusBadge value={q.difficulty} />}
+      {q.marks !== undefined && q.marks !== null && !isPassage(q) && (
+        <Badge tone="neutral" icon="target">
+          {marksLabel(t, locale, num(q.marks))}
+        </Badge>
+      )}
+      {num(q.negative_marks) > 0 && (
+        <Badge tone="warning">
+          {t('exam.negativeMarks', { count: fmt(locale, num(q.negative_marks), 2) })}
+        </Badge>
+      )}
+      {str(q.source) && (
+        <Badge><span className="u-break-anywhere">{t('exam.source', { source: str(q.source) })}</span></Badge>
+      )}
+    </p>
+  );
+}
+
+function RevealToggle({ revealControl, id, childIds, group = false, onUnavailable }: {
+  revealControl: AnswerReveal; id: string; childIds?: string[];
+  group?: boolean; onUnavailable?: () => void;
+}) {
+  const { t } = useApp();
+  const shown = childIds && childIds.length
+    ? childIds.every((cid) => revealControl.isRevealed(cid))
+    : revealControl.isRevealed(id);
+  return (
+    <Button variant="secondary" size="sm" icon={shown ? 'eyeOff' : 'eye'}
+      aria-pressed={shown} loading={revealControl.busy}
+      onClick={async () => {
+        const ok = await revealControl.toggleOne(id, childIds);
+        if (!ok && !shown) onUnavailable?.();
+      }}>
+      {group
+        ? t(shown ? 'passage.hideAllAnswers' : 'passage.showAllAnswers')
+        : t(shown ? 'qbank.hideAnswer' : 'qbank.showAnswer')}
+    </Button>
+  );
+}
+
+/** Question card; correct highlighting only when the payload legitimately
+ *  carries it (wrong-questions review / graded review) or the reveal
+ *  hook fetched it. A passage parent renders the stimulus once with
+ *  nested sub-questions (each with its own show-answer when a
+ *  revealControl is passed, plus a group toggle in the footer area);
+ *  a flat passage child shows its stimulus above itself unless the
+ *  caller already grouped it (`hidePassage`). */
+export function QuestionCard({ q, reveal, footer, revealControl, onUnavailable,
+  hidePassage = false, itemLabels, childFooter }: {
+  q: Rec; reveal?: boolean; footer?: ReactNode;
+  revealControl?: AnswerReveal; onUnavailable?: () => void;
+  hidePassage?: boolean;
+  /** Per-child numbering labels (scheduled/result grouping). */
+  itemLabels?: string[];
+  childFooter?: (child: Rec, index: number) => ReactNode;
+}) {
+  const { t, locale } = useApp();
+  if (isPassage(q)) {
+    const kids = childrenOf(q);
+    const passage = passageOf(q);
+    const childIds = kids.map((c) => str(c.id));
+    const totalMarks = q.total_marks !== undefined
+      ? num(q.total_marks)
+      : kids.reduce((sum, c) => sum + num(c.marks), 0);
+    return (
+      <article className="ds-panel passage-card">
+        <QuestionBadges q={q} />
+        {passage && (
+          <PassagePanel passage={passage} meta={(
+            <>
+              <Badge tone="neutral">
+                {t('passage.subQuestions', {
+                  count: fmt(locale, num(q.child_count) || kids.length),
+                })}
+              </Badge>
+              <Badge tone="neutral" icon="target">
+                {t('passage.totalMarks', { count: fmt(locale, totalMarks, 1) })}
+              </Badge>
+            </>
+          )} />
+        )}
+        <div className="passage-children">
+          {kids.map((child, i) => {
+            const childReveal = revealControl
+              ? revealControl.isRevealed(str(child.id)) : reveal;
+            return (
+              <section key={str(child.id) || i} className="passage-child">
+                <p className="u-row u-mb-2">
+                  <strong className="num">
+                    {itemLabels?.[i]
+                      ?? t('passage.subQuestion', { n: fmt(locale, i + 1) })}
+                  </strong>
+                  <StatusBadge value={normalizeQuestionType(child.type)} />
+                  {child.marks !== undefined && child.marks !== null && (
+                    <Badge tone="neutral" icon="target">
+                      {marksLabel(t, locale, num(child.marks))}
+                    </Badge>
+                  )}
+                  {num(child.negative_marks) > 0 && (
+                    <Badge tone="warning">
+                      {t('exam.negativeMarks', {
+                        count: fmt(locale, num(child.negative_marks), 2),
+                      })}
+                    </Badge>
+                  )}
+                </p>
+                <AnswerableBody q={child} reveal={childReveal} />
+                {(revealControl || childFooter) && (
+                  <div className="exam-actions">
+                    {revealControl && (
+                      <RevealToggle revealControl={revealControl}
+                        id={str(child.id)} onUnavailable={onUnavailable} />
+                    )}
+                    {childFooter?.(child, i)}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+        {revealControl && kids.length > 0 && (
+          <div className="exam-actions">
+            <RevealToggle revealControl={revealControl} id={str(q.id)}
+              childIds={childIds} group onUnavailable={onUnavailable} />
+          </div>
+        )}
+        {footer}
+      </article>
+    );
+  }
+  const passage = hidePassage ? null : passageOf(q);
+  const shown = revealControl ? revealControl.isRevealed(str(q.id)) : reveal;
+  return (
+    <article className="ds-panel">
+      <QuestionBadges q={q} />
+      {passage && <PassagePanel passage={passage} />}
+      <AnswerableBody q={q} reveal={shown} />
+      {revealControl && (
+        <div className="exam-actions">
+          <RevealToggle revealControl={revealControl} id={str(q.id)}
+            onUnavailable={onUnavailable} />
+        </div>
+      )}
       {footer}
     </article>
+  );
+}
+
+/** Grouped list rendering for flat payloads (wrong / scheduled review):
+ *  passage children share one stimulus card, standalone questions keep
+ *  their own card. `renderFooter`/`renderChildFooter` keep per-page
+ *  actions (favourite/report) without duplicating grouping logic. */
+export function GroupedQuestionCards({ items, reveal, revealControl,
+  onUnavailable, numbered = false, renderFooter, renderChildFooter }: {
+  items: Rec[]; reveal?: boolean; revealControl?: AnswerReveal;
+  onUnavailable?: () => void; numbered?: boolean;
+  renderFooter?: (q: Rec) => ReactNode;
+  renderChildFooter?: (q: Rec) => ReactNode;
+}) {
+  const { locale } = useApp();
+  const groups = groupQuestions(items);
+  return (
+    <>
+      {groups.map((group) => {
+        if (!group.passage) {
+          const q = group.items[0];
+          return (
+            <div key={group.key}>
+              {numbered && (
+                <p className="u-meta u-mb-2 num">{fmt(locale, group.indexes[0] + 1)}.</p>
+              )}
+              <QuestionCard q={q} reveal={reveal} revealControl={revealControl}
+                onUnavailable={onUnavailable} footer={renderFooter?.(q)} />
+            </div>
+          );
+        }
+        // Rebuild a parent-shaped row so one card renders the stimulus
+        // plus nested children (flat groups have no parent row).
+        const parent: Rec = group.parent ?? {
+          id: group.passage.parentId, type: 'passage',
+          difficulty: group.items[0]?.difficulty,
+          body_en: group.passage.introEn, body_bn: group.passage.introBn,
+          passage_title_en: group.passage.titleEn,
+          passage_title_bn: group.passage.titleBn,
+          passage_en: group.passage.textEn, passage_bn: group.passage.textBn,
+          child_count: group.items.length,
+          total_marks: groupTotalMarks(group),
+          questions: group.items, children: group.items,
+        };
+        const withKids: Rec = group.parent
+          ? { ...parent, questions: group.items, children: group.items }
+          : parent;
+        return (
+          <div key={group.key}>
+            {numbered && (
+              <p className="u-meta u-mb-2 num">
+                {group.indexes.map((i) => fmt(locale, i + 1)).join('–')}.
+              </p>
+            )}
+            <QuestionCard q={withKids} reveal={reveal}
+              revealControl={revealControl} onUnavailable={onUnavailable}
+              itemLabels={numbered
+                ? group.indexes.map((i) => `${fmt(locale, i + 1)}.`) : undefined}
+              childFooter={renderChildFooter
+                ? (child) => renderChildFooter(child) : undefined}
+              footer={renderFooter?.(withKids)} />
+          </div>
+        );
+      })}
+    </>
   );
 }
 

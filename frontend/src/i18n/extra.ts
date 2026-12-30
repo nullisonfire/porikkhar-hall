@@ -114,6 +114,7 @@ export const bnExtra = {
   'status.multiple_choice': 'একাধিক সঠিক উত্তর',
   'status.true_false': 'সত্য/মিথ্যা',
   'status.numeric': 'সংখ্যামূলক',
+  'status.passage': 'উদ্দীপকভিত্তিক',
   'status.access': 'অ্যাক্সেস',
   'status.discount': 'ছাড়',
   'status.percent': 'শতাংশ',

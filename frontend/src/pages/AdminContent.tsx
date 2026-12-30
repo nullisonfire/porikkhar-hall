@@ -9,7 +9,7 @@ import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, EmptyState, Field, MathText, Modal, Skeleton, StatusBadge, Switch, TabPanel, Tabs,
+  Button, EmptyState, Field, MathText, Modal, Skeleton, StatusBadge, TabPanel, Tabs,
 } from '../components/ui';
 import {
   BoolBadge, CascadePicker, DateCell, DetailModal, FormModal, NumCell, Picker, ScrollRegion,
@@ -19,6 +19,11 @@ import {
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
 import { BulkImportButton, SampleJsonButton, aiErrorText } from '../components/bulk-import';
+import { QuestionEditor } from './QuestionEditor';
+import {
+  childrenOf, isPassage, normalizeQuestionType, passageOf, passageText,
+  passageTitle,
+} from '../lib/passage';
 import {
   buildQuestionImportBody, cascadeFromQuestion, questionImportErrors,
 } from '../lib/question-import';
@@ -317,8 +322,6 @@ export function TaxonomySection() {
 }
 
 // --- Questions ------------------------------------------------------------------
-interface QOption { body_bn: string; body_en: string; is_correct: boolean }
-
 /** Which import defaults will apply: the picked track/level/subject/
  *  chapter by name, or "from JSON" where nothing is picked (the item's
  *  own ids — or pasted defaults — decide, server-validated). */
@@ -343,205 +346,6 @@ function ImportDefaultsLine({ cascade }: { cascade: CascadeValue }) {
     <p className="u-text-2 u-small" role="status">
       {t('adm.q.importDefaults', { defaults: parts.join(' · ') })}
     </p>
-  );
-}
-
-function QuestionEditor({ open, initial, onClose, onSaved }: {
-  open: boolean; initial: Rec | null; onClose: () => void; onSaved: () => void;
-}) {
-  const { t, locale } = useApp();
-  const { variant } = useConsole();
-  const { run, busy } = useAction();
-  const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
-  const [form, setForm] = useState<Record<string, string>>({});
-  const [options, setOptions] = useState<QOption[]>([]);
-  const [preview, setPreview] = useState(false);
-  const subjectOptions = useOptions('subjects');
-  const levelOptions = useOptions('levels');
-  useEffect(() => {
-    if (!open) return;
-    const r = initial ?? {};
-    // Prefill track/level too (serializer fields; the effect below
-    // derives them from options when an older payload omits them).
-    setCascade(cascadeFromQuestion(r, subjectOptions, levelOptions));
-    setForm({
-      body_bn: str(r.body_bn), body_en: str(r.body_en),
-      explanation_bn: str(r.explanation_bn), explanation_en: str(r.explanation_en),
-      type: str(r.type) || 'single_choice', difficulty: str(r.difficulty) || 'medium',
-      access_scope: str(r.access_scope) || 'subscription', status: str(r.status) || 'draft',
-      marks: str(r.marks) || '1', negative_marks: str(r.negative_marks) || '0',
-      source: str(r.source), tags: Array.isArray(r.tags) ? r.tags.join(', ') : str(r.tags),
-      image_url: str(r.image_url),
-    });
-    const opts = Array.isArray(r.options) ? (r.options as Rec[]) : [];
-    setOptions(opts.length
-      ? opts.map((o) => ({ body_bn: str(o.body_bn), body_en: str(o.body_en), is_correct: o.is_correct === true || o.is_correct === 1 }))
-      : Array.from({ length: 4 }, (_, i) => ({ body_bn: '', body_en: '', is_correct: i === 0 })));
-    setPreview(false);
-    // Options may not have loaded yet; the fill-in effect below re-runs
-    // cascadeFromQuestion when they arrive.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initial]);
-  // Async options: fill only still-blank track/level (never overwrite a
-  // user pick) while the subject is still the question's own.
-  useEffect(() => {
-    if (!open || !initial) return;
-    const derived = cascadeFromQuestion(initial, subjectOptions, levelOptions);
-    if (!derived.track_id && !derived.level_id) return;
-    setCascade((cur) => (cur.subject_id !== derived.subject_id
-      || (cur.track_id && cur.level_id)
-      ? cur
-      : {
-        ...cur,
-        track_id: cur.track_id || derived.track_id,
-        level_id: cur.level_id || derived.level_id,
-      }));
-  }, [open, initial, subjectOptions, levelOptions]);
-  if (!open) return null;
-  const set = (k: string, v: string) => setForm((cur) => ({ ...cur, [k]: v }));
-  const save = async () => {
-    const payload: Rec = {
-      subject_id: Number(cascade.subject_id),
-      chapter_id: cascade.chapter_id ? Number(cascade.chapter_id) : null,
-      type: form.type, difficulty: form.difficulty, access_scope: form.access_scope,
-      status: form.status, body_bn: form.body_bn || null, body_en: form.body_en || null,
-      explanation_bn: form.explanation_bn || null, explanation_en: form.explanation_en || null,
-      marks: Number(form.marks) || 1, negative_marks: Number(form.negative_marks) || 0,
-      source: form.source || null,
-      tags: form.tags ? form.tags.split(',').map((s) => s.trim()).filter(Boolean) : null,
-      image_url: form.image_url || null,
-      options: options.map((o, i) => ({ ...o, sort_order: i })),
-    };
-    const ok = await run(() => initial?.id
-      ? api(`/admin/questions/${str(initial.id)}`, { method: 'PUT', body: payload })
-      : api('/admin/questions', { method: 'POST', body: payload }), 'common.savedOk');
-    if (ok) { onClose(); onSaved(); }
-  };
-  const previewBody = locale === 'bn' ? form.body_bn || form.body_en : form.body_en || form.body_bn;
-  return (
-    <Modal open={open} onClose={onClose} wide
-      titleKey={initial?.id ? 'admin.editItem' : 'admin.newItem'}>
-      <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
-        <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
-        <div className="grid cols-2">
-          <Field labelKey="admin.questionBodyBn">
-            <textarea value={form.body_bn ?? ''} onChange={(e) => set('body_bn', e.target.value)} rows={3} />
-          </Field>
-          <Field labelKey="admin.questionBodyEn">
-            <textarea value={form.body_en ?? ''} onChange={(e) => set('body_en', e.target.value)} rows={3} />
-          </Field>
-        </div>
-        <h3 className="ds-panel-title u-mb-4">{t('admin.options')}</h3>
-        {options.map((o, i) => (
-          <div key={i} className="u-row u-mb-4">
-            <label className="u-stack-2 u-grow">
-              <span className="u-meta">{t('admin.optionBn', { n: i + 1 })}</span>
-              <input className="input" value={o.body_bn} onChange={(e) => setOptions((cur) =>
-                cur.map((x, j) => (j === i ? { ...x, body_bn: e.target.value } : x)))} />
-            </label>
-            <label className="u-stack-2 u-grow">
-              <span className="u-meta">{t('admin.optionEn', { n: i + 1 })}</span>
-              <input className="input" value={o.body_en} onChange={(e) => setOptions((cur) =>
-                cur.map((x, j) => (j === i ? { ...x, body_en: e.target.value } : x)))} />
-            </label>
-            <label className="perm-item">
-              <input type="radio" name="correct-option" checked={o.is_correct}
-                onChange={() => setOptions((cur) => cur.map((x, j) => ({ ...x, is_correct: j === i })))} />
-              {t('adm.q.correct')}
-            </label>
-            {options.length > 2 && (
-              <Button variant="ghost" size="sm" icon="trash" aria-label={t('adm.q.removeOption')}
-                onClick={() => setOptions((cur) => cur.filter((_, j) => j !== i))} />
-            )}
-          </div>
-        ))}
-        {options.length < 10 && (
-          <Button variant="secondary" size="sm" icon="plus"
-            onClick={() => setOptions((cur) => [...cur, { body_bn: '', body_en: '', is_correct: false }])}>
-            {t('adm.q.addOption')}
-          </Button>
-        )}
-        <div className="grid cols-3 u-mt-3">
-          <Field labelKey="admin.questionType">
-            <select value={form.type} onChange={(e) => set('type', e.target.value)}>
-              {['single_choice', 'multiple_choice', 'true_false'].map((v) => (
-                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
-              ))}
-            </select>
-          </Field>
-          <Field labelKey="adm.q.difficulty">
-            <select value={form.difficulty} onChange={(e) => set('difficulty', e.target.value)}>
-              {['easy', 'medium', 'hard'].map((v) => (
-                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
-              ))}
-            </select>
-          </Field>
-          <Field labelKey="admin.accessScope">
-            <select value={form.access_scope} onChange={(e) => set('access_scope', e.target.value)}>
-              {['free', 'subscription'].map((v) => (
-                <option key={v} value={v}>{t(`status.${v}` as MessageKey)}</option>
-              ))}
-            </select>
-          </Field>
-          <Field labelKey="adm.q.status">
-            <select value={form.status} onChange={(e) => set('status', e.target.value)}>
-              {statusOptions(['draft', 'active', 'published', 'inactive', 'archived']).map((o) => (
-                <option key={o.value} value={o.value}>{o.labelKey ? t(o.labelKey) : o.label}</option>
-              ))}
-            </select>
-          </Field>
-          <Field labelKey="admin.marks">
-            <input type="number" step="any" min="0" value={form.marks}
-              onChange={(e) => set('marks', e.target.value)} />
-          </Field>
-          <Field labelKey="admin.negativeMarks">
-            <input type="number" step="any" min="0" value={form.negative_marks}
-              onChange={(e) => set('negative_marks', e.target.value)} />
-          </Field>
-          <Field labelKey="adm.q.source">
-            <input value={form.source} onChange={(e) => set('source', e.target.value)} />
-          </Field>
-          <Field labelKey="adm.q.tags">
-            <input value={form.tags} onChange={(e) => set('tags', e.target.value)} />
-          </Field>
-          <Field labelKey="adm.q.imageUrl">
-            <input value={form.image_url} onChange={(e) => set('image_url', e.target.value)} />
-          </Field>
-        </div>
-        <div className="grid cols-2">
-          <Field labelKey="admin.explanationBn">
-            <textarea value={form.explanation_bn ?? ''} rows={2}
-              onChange={(e) => set('explanation_bn', e.target.value)} />
-          </Field>
-          <Field labelKey="admin.explanationEn">
-            <textarea value={form.explanation_en ?? ''} rows={2}
-              onChange={(e) => set('explanation_en', e.target.value)} />
-          </Field>
-        </div>
-        <div className="u-row u-mt-2 u-mb-4">
-          <Switch checked={preview} onChange={setPreview} label={t('adm.studentPreview')} />
-          <span>{t('adm.studentPreview')}</span>
-        </div>
-        {preview && (
-          <div className="ds-panel u-mb-4">
-            <p className="question-text"><MathText text={previewBody} /></p>
-            {form.image_url ? <img src={form.image_url} alt={t('adm.preview')} /> : null}
-            <div className="options-list">
-              {options.map((o, i) => (
-                <div key={i} className="option" aria-disabled="true">
-                  <MathText text={(locale === 'bn' ? o.body_bn || o.body_en : o.body_en || o.body_bn)} />
-                  {o.is_correct && <Badge tone="success" icon="check">{t('adm.q.correct')}</Badge>}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="u-row u-mt-6">
-          <Button variant={variant} type="submit" loading={busy} icon="check">{t('common.save')}</Button>
-          <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
-        </div>
-      </form>
-    </Modal>
   );
 }
 
@@ -601,6 +405,12 @@ function QuestionBank() {
             { value: 'hard', labelKey: 'status.hard' }] },
           { param: 'access_scope', labelKey: 'admin.accessScope', options: [
             { value: 'free', labelKey: 'status.free' }, { value: 'subscription', labelKey: 'status.subscription' }] },
+          { param: 'type', labelKey: 'admin.questionType', options: [
+            { value: 'single_choice', labelKey: 'status.single_choice' },
+            { value: 'multiple_choice', labelKey: 'status.multiple_choice' },
+            { value: 'true_false', labelKey: 'status.true_false' },
+            { value: 'numeric', labelKey: 'status.numeric' },
+            { value: 'passage', labelKey: 'status.passage' }] },
           { param: 'track_id', labelKey: 'adm.track',
             options: tracks.map((s) => ({ value: str(s.id), label: localized(s, 'name', locale) })) },
           { param: 'level_id', labelKey: 'adm.level',
@@ -610,18 +420,39 @@ function QuestionBank() {
         ]}
         toolbar={<Button variant={variant} size="sm" icon="plus" onClick={() => setCreating(true)}>{t('admin.newItem')}</Button>}
         columns={[
-          { key: 'body', labelKey: 'admin.question', render: (r) => (
-            <span><MathText text={localized(r, 'body', locale).slice(0, 140)} />
-              <Subline>{taxonomyLine(r)}</Subline>
-              {hasUsageData(r) && (
-                <Subline>{hasUsage(r)
-                  ? t('adm.tax.usage', { usage: formatUsage(r, locale, t) })
-                  : t('adm.tax.noUsage')}</Subline>
-              )}</span>) },
+          { key: 'body', labelKey: 'admin.question', render: (r) => {
+            const passage = isPassage(r) ? passageOf(r) : null;
+            const headline = passage
+              ? passageTitle(passage, locale) || passageText(passage, locale)
+              : localized(r, 'body', locale);
+            return (
+              <span><MathText text={headline.slice(0, 140)} />
+                <Subline>{taxonomyLine(r)}</Subline>
+                {passage && (
+                  <Subline>
+                    {t('adm.q.childCount', {
+                      count: formatNumber(locale,
+                        num(r.child_count) || childrenOf(r).length),
+                    })}
+                    {' · '}
+                    {t('adm.q.totalMarks', {
+                      count: formatNumber(locale, num(r.total_marks)),
+                    })}
+                  </Subline>
+                )}
+                {hasUsageData(r) && (
+                  <Subline>{hasUsage(r)
+                    ? t('adm.tax.usage', { usage: formatUsage(r, locale, t) })
+                    : t('adm.tax.noUsage')}</Subline>
+                )}</span>);
+          } },
+          { key: 'type', labelKey: 'admin.questionType',
+            render: (r) => <StatusBadge value={normalizeQuestionType(r.type)} /> },
           { key: 'difficulty', labelKey: 'adm.q.difficulty', render: (r) => <StatusBadge value={r.difficulty} /> },
           { key: 'access_scope', labelKey: 'admin.accessScope', render: (r) => <StatusBadge value={r.access_scope} /> },
           { key: 'status', labelKey: 'common.status' },
-          { key: 'marks', labelKey: 'admin.marks', render: (r) => <NumCell value={r.marks} /> },
+          { key: 'marks', labelKey: 'admin.marks',
+            render: (r) => <NumCell value={isPassage(r) ? r.total_marks : r.marks} /> },
           { key: 'source', labelKey: 'adm.q.source' },
         ]}
         bulk={[
@@ -671,6 +502,7 @@ function JsonImport() {
   }
   const [preview, setPreview] = useState<Preview | null>(null);
   const [committed, setCommitted] = useState<number | null>(null);
+  const [committedChildren, setCommittedChildren] = useState(0);
   const [busy, setBusy] = useState<'preview' | 'commit' | null>(null);
   // Any text or cascade (incl. track/level) change stales the preview.
   const fingerprint = `${text.length}:${cascade.track_id}:${cascade.level_id}:${
@@ -703,15 +535,25 @@ function JsonImport() {
   const clientCounts = (items: Rec[]) => {
     const typeCounts = new Map<string, number>();
     let optionTotal = 0;
-    items.forEach((item) => {
+    const countItem = (item: Rec) => {
       optionTotal += Array.isArray(item.options) ? item.options.length : 0;
-      const type = str(item.type) || 'single_choice';
+      const type = normalizeQuestionType(item.type);
       typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
-    });
+      childrenOf(item).forEach(countItem);
+    };
+    items.forEach(countItem);
+    const firstPassage = items.length && isPassage(items[0])
+      ? passageOf(items[0]) : null;
     return {
       options: optionTotal,
-      types: [...typeCounts.entries()].map(([k, v]) => `${k}: ${v}`).join(', '),
-      first: items.length ? localized(items[0], 'body', locale).slice(0, 120) : '',
+      types: [...typeCounts.entries()]
+        .map(([k, v]) => `${t(`status.${k}` as MessageKey)}: ${formatNumber(locale, v)}`)
+        .join(', '),
+      first: items.length
+        ? (firstPassage
+          ? passageTitle(firstPassage, locale) || passageText(firstPassage, locale)
+          : localized(items[0], 'body', locale)).slice(0, 120)
+        : '',
     };
   };
   const dryRun = async () => {
@@ -764,6 +606,7 @@ function JsonImport() {
         body: buildQuestionImportBody(cascade, parsed.items, parsed.defaults),
       });
       setCommitted(Number(res.imported ?? parsed.items.length));
+      setCommittedChildren(Number(res.children_imported ?? 0) || 0);
       setPreview(null);
       toast(t('common.doneOk'));
     } catch (e) {
@@ -811,6 +654,9 @@ function JsonImport() {
       {committed !== null && (
         <div className="alert ok u-mt-3" role="status">
           <strong>{t('adm.q.importValid', { count: committed })}</strong>
+          {committedChildren > 0 && (
+            <span> {t('adm.q.importChildren', { count: committedChildren })}</span>
+          )}
         </div>
       )}
       {preview && (
@@ -889,10 +735,26 @@ function ImportBatchDetail({ batch, onClose, onDone }: {
                       return next;
                     })} />
                   <span>
-                    <MathText text={localized(d, 'body', locale)} />
+                    <span className="u-row">
+                      <StatusBadge value={normalizeQuestionType(d.type)} />
+                      <MathText text={isPassage(d) && passageOf(d)
+                        ? passageTitle(passageOf(d)!, locale)
+                          || passageText(passageOf(d)!, locale)
+                        : localized(d, 'body', locale)} />
+                    </span>
                     <Subline>
-                      {(Array.isArray(d.options) ? d.options as Rec[] : [])
-                        .map((o) => `${o.is_correct ? '✓ ' : ''}${localized(o, 'body', locale)}`).join(' · ')}
+                      {isPassage(d)
+                        ? [
+                          t('adm.q.draftChildren', {
+                            count: formatNumber(locale, childrenOf(d).length),
+                          }),
+                          ...childrenOf(d).map((c) =>
+                            `${t(`status.${normalizeQuestionType(c.type)}` as MessageKey)}: ${localized(c, 'body', locale)}`),
+                        ].join(' · ')
+                        : normalizeQuestionType(d.type) === 'numeric'
+                          ? `${t('adm.q.numericAnswer')}: ${str(d.numeric_answer)}${str(d.numeric_unit) ? ` ${str(d.numeric_unit)}` : ''}`
+                          : (Array.isArray(d.options) ? d.options as Rec[] : [])
+                            .map((o) => `${o.is_correct ? '✓ ' : ''}${localized(o, 'body', locale)}`).join(' · ')}
                     </Subline>
                   </span>
                 </label>
@@ -1173,7 +1035,18 @@ export function ReportsSection() {
         columns={[
           { key: 'question', labelKey: 'admin.question', render: (r) => {
             const q = (r.question ?? {}) as Rec;
-            return <MathText text={localized(q, 'body', locale).slice(0, 120)} />;
+            const passage = passageOf(q);
+            return (
+              <span>
+                {str(q.type) && (
+                  <StatusBadge value={normalizeQuestionType(q.type)} />
+                )}{' '}
+                <MathText text={localized(q, 'body', locale).slice(0, 120)} />
+                {passage && passageTitle(passage, locale) && (
+                  <Subline>{passageTitle(passage, locale)}</Subline>
+                )}
+              </span>
+            );
           } },
           { key: 'reason', labelKey: 'admin.reportReason' },
           { key: 'user', labelKey: 'admin.reportedBy', render: (r) => {

@@ -64,17 +64,107 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     case 'levels': return { items: [taxItem({ track_id: 1, is_free: false })] };
     case 'subjects': return { items: [taxItem({ level_id: 1 })] };
     case 'chapters': return { items: [taxItem({ subject_id: 1 })] };
+    // Mirrors the server template: one example per canonical type,
+    // including a passage with mixed-type sub-questions.
     case 'questions': return {
       defaults: { track_id: 1, level_id: 1, subject_id: 1, chapter_id: 1 },
-      questions: [{
-      subject_id: 1, chapter_id: 1,
-      body_bn: 'প্রশ্ন (বাংলা)?', body_en: 'Question (English)?',
-      type: 'single_choice', difficulty: 'medium', marks: 1,
-      options: [
-        { body_bn: 'বিকল্প ১', body_en: 'Option 1', is_correct: true },
-        { body_bn: 'বিকল্প ২', body_en: 'Option 2', is_correct: false },
+      questions: [
+        {
+          body_bn: 'উদাহরণ একক-পছন্দ প্রশ্ন?', body_en: 'Example single-choice question?',
+          type: 'single_choice', difficulty: 'medium',
+          access_scope: 'subscription', status: 'published',
+          explanation_bn: 'উদাহরণ ব্যাখ্যা।', explanation_en: 'Example explanation.',
+          marks: 1, negative_marks: 0,
+          options: [
+            { body_bn: 'সঠিক অপশন', body_en: 'Correct option', is_correct: true },
+            { body_bn: 'ভুল অপশন', body_en: 'Wrong option', is_correct: false },
+          ],
+        },
+        {
+          body_bn: 'উদাহরণ বহু-পছন্দ প্রশ্ন (প্রযোজ্য সবগুলো বাছুন)?',
+          body_en: 'Example multiple-choice question (select all that apply)?',
+          type: 'multiple_choice', difficulty: 'medium',
+          access_scope: 'subscription', status: 'published',
+          explanation_bn: 'চিহ্নিত দুটি অপশনই সঠিক।',
+          explanation_en: 'Both marked options are correct.',
+          marks: 2, negative_marks: 0,
+          options: [
+            { body_bn: 'সঠিক অপশন ক', body_en: 'Correct option A', is_correct: true },
+            { body_bn: 'সঠিক অপশন খ', body_en: 'Correct option B', is_correct: true },
+            { body_bn: 'ভুল অপশন', body_en: 'Wrong option', is_correct: false },
+          ],
+        },
+        {
+          body_bn: 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
+          body_en: 'Example true/false statement.',
+          type: 'true_false', difficulty: 'easy',
+          access_scope: 'free', status: 'published',
+          explanation_bn: 'বক্তব্যটি সত্য।', explanation_en: 'The statement is true.',
+          marks: 1, negative_marks: 0,
+          options: [
+            { body_bn: 'সত্য', body_en: 'True', is_correct: true },
+            { body_bn: 'মিথ্যা', body_en: 'False', is_correct: false },
+          ],
+        },
+        {
+          body_bn: 'উদাহরণ সংখ্যাগত প্রশ্ন: ১২.৫ + ১২.৫ = কত?',
+          body_en: 'Example numeric question: what is 12.5 + 12.5?',
+          type: 'numeric', difficulty: 'easy',
+          access_scope: 'free', status: 'published',
+          explanation_bn: '১২.৫ + ১২.৫ = ২৫।', explanation_en: '12.5 + 12.5 = 25.',
+          marks: 1, negative_marks: 0,
+          numeric_answer: 25, numeric_tolerance: 0.5, numeric_unit: 'units',
+        },
+        {
+          type: 'passage', difficulty: 'medium',
+          access_scope: 'subscription', status: 'published',
+          passage_title_bn: 'উদাহরণ উদ্দীপকের শিরোনাম',
+          passage_title_en: 'Example passage title',
+          passage_bn: 'উদাহরণ উদ্দীপকের লেখা। মন দিয়ে পড়ুন: বৃষ্টির পর নদীর পানি ৩ মিটার বেড়েছিল এবং গ্রামের স্কুল দুই দিন বন্ধ ছিল।',
+          passage_en: 'Example passage text. Read it carefully: the river rose by 3 metres after the rain, and the village school closed for two days.',
+          body_bn: 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।',
+          body_en: 'Read the passage and answer the questions.',
+          questions: [
+            {
+              body_bn: 'নদীর পানি কতটুকু বেড়েছিল?',
+              body_en: 'By how much did the river rise?',
+              type: 'single_choice', marks: 1, negative_marks: 0,
+              explanation_bn: 'উদ্দীপকে ৩ মিটার বলা হয়েছে।',
+              explanation_en: 'The passage says 3 metres.',
+              options: [
+                { body_bn: '৩ মিটার', body_en: '3 metres', is_correct: true },
+                { body_bn: '২ মিটার', body_en: '2 metres', is_correct: false },
+              ],
+            },
+            {
+              body_bn: 'বৃষ্টির পর কোনগুলো ঘটেছিল?',
+              body_en: 'Which of these happened after the rain?',
+              type: 'multiple_choice', marks: 2, negative_marks: 0,
+              options: [
+                { body_bn: 'নদীর পানি বেড়েছিল', body_en: 'The river rose', is_correct: true },
+                { body_bn: 'স্কুল বন্ধ ছিল', body_en: 'The school closed', is_correct: true },
+                { body_bn: 'সেতু ভেঙে পড়েছিল', body_en: 'The bridge fell', is_correct: false },
+              ],
+            },
+            {
+              body_bn: 'স্কুল দুই দিন বন্ধ ছিল।',
+              body_en: 'The school closed for two days.',
+              type: 'true_false', marks: 1, negative_marks: 0,
+              options: [
+                { body_bn: 'সত্য', body_en: 'True', is_correct: true },
+                { body_bn: 'মিথ্যা', body_en: 'False', is_correct: false },
+              ],
+            },
+            {
+              body_bn: 'স্কুল কত দিন বন্ধ ছিল?',
+              body_en: 'For how many days was the school closed?',
+              type: 'numeric', marks: 1, negative_marks: 0,
+              numeric_answer: 2, numeric_tolerance: 0, numeric_unit: 'days',
+            },
+          ],
+        },
       ],
-    }] };
+    };
     case 'exams': return { items: [{
       title_bn: 'পরীক্ষার নাম', title_en: 'Exam title', mode: 'scheduled',
       track_id: 1, level_id: 1,

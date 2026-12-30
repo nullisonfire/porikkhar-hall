@@ -68,6 +68,17 @@ describe('kinds + AI gating', () => {
       const text = JSON.stringify(fallbackTemplate(kind));
       expect(parseImportText(text).ok).toBe(true);
     }
+    // Questions fallback mirrors the server template: all five
+    // canonical types, passage with mixed-type sub-questions.
+    const questions = (fallbackTemplate('questions') as {
+      questions: { type: string; questions?: { type: string }[] }[];
+    }).questions;
+    expect(questions.map((q) => q.type)).toEqual([
+      'single_choice', 'multiple_choice', 'true_false', 'numeric', 'passage',
+    ]);
+    expect(questions[4].questions?.map((c) => c.type)).toEqual([
+      'single_choice', 'multiple_choice', 'true_false', 'numeric',
+    ]);
     const tax = fallbackTemplate('taxonomy') as {
       tracks: { levels: { subjects: { chapters: unknown[] }[] }[] }[];
     };

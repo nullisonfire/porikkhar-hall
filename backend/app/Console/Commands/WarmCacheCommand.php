@@ -16,7 +16,7 @@ class WarmCacheCommand extends Command {
             'tracks' => DB::table('tracks')->where('is_active', true)->count(),
             'levels' => DB::table('levels')->where('is_active', true)->count(),
             'subjects' => DB::table('subjects')->where('is_active', true)->count(),
-            'questions' => DB::table('questions')->whereIn('status', \App\Models\Question::LIVE_STATUSES)->count(),
+            'questions' => DB::table('questions')->where('type', '!=', 'passage')->whereIn('status', \App\Models\Question::LIVE_STATUSES)->count(),
         ], 3600);
         $settings->set('ops.scheduler_last_run_at', now()->toIso8601String());
         $this->info('Cache warmed.');

@@ -347,4 +347,13 @@ export const enStudent: Record<keyof typeof bnStudent, string> = {
   "scheduled.answersTitle": "Correct answers & explanations",
   "scheduled.countdown": "{days}d {hours}h {minutes}m {seconds}s",
   "scheduled.backToList": "Scheduled exams",
+  "passage.label": "Passage",
+  "passage.subQuestions": "{count} sub-questions",
+  "passage.totalMarks": "{count} marks in total",
+  "passage.subQuestion": "Sub-question {n}",
+  "passage.showAllAnswers": "Show all sub-question answers",
+  "passage.hideAllAnswers": "Hide all sub-question answers",
+  "passage.numericAnswer": "Correct answer: {value}",
+  "passage.numericUnit": "Unit: {unit}",
+  "passage.numericTolerance": "Tolerance: ±{value}",
 };

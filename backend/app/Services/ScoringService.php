@@ -17,7 +17,9 @@ use Illuminate\Support\Facades\DB;
  *    correct option.
  *  - multiple_choice: exact set match — no partial credit, extra or missing
  *    selections are wrong.
- *  - numeric: |answer - numeric_answer| <= 0.001.
+ *  - numeric: |answer - numeric_answer| <= tolerance, where the
+ *    question's numeric_tolerance (snapshotted at attempt start) wins
+ *    when set; otherwise max(0.001, 0.1% of the expected answer).
  *  - Correct: +marks. Wrong: -negative_marks. Skipped (no answer): 0.
  *    The total is the raw sum and may go below zero.
  *  - Marks/negative_marks are read from the question row at grading time.
@@ -39,6 +41,7 @@ class ScoringService
         ?array $selectedOptionIds,
         float|int|string|null $numericAnswer,
         float|int|string|null $expectedNumericAnswer,
+        float|int|string|null $numericTolerance = null,
     ): array {
         if ($type === 'numeric') {
             if ($numericAnswer === null || $numericAnswer === '') {
@@ -49,7 +52,9 @@ class ScoringService
                 return ['answered' => true, 'is_correct' => false];
             }
 
-            $tolerance = max(self::NUMERIC_TOLERANCE, abs((float) $expectedNumericAnswer) * 0.001);
+            $tolerance = $numericTolerance !== null && $numericTolerance !== ''
+                ? abs((float) $numericTolerance)
+                : max(self::NUMERIC_TOLERANCE, abs((float) $expectedNumericAnswer) * 0.001);
             $correct = abs((float) $numericAnswer - (float) $expectedNumericAnswer) <= $tolerance;
 
             return ['answered' => true, 'is_correct' => $correct];
@@ -121,7 +126,13 @@ class ScoringService
                 if (! ($locked->negative_marking ?? true)) {
                     $negative = 0.0;
                 }
-                $type = (string) ($attemptQuestion->question_type ?? $question->type);
+                $type = \App\Models\Question::normalizeType((string) ($attemptQuestion->question_type ?? $question->type));
+                if ($type === 'passage') {
+                    // Passage parents are stimulus only, never answerable.
+                    $skipped++;
+                    $attemptQuestion->forceFill(['is_correct' => null, 'awarded_marks' => 0])->save();
+                    continue;
+                }
                 $expectedNumeric = $attemptQuestion->numeric_answer_snapshot ?? $question->numeric_answer ?? null;
                 if ($type === 'numeric' && $expectedNumeric === null) {
                     // Misconfigured numeric: excluded from max, never punished.
@@ -148,6 +159,7 @@ class ScoringService
                     is_array($selected) ? $selected : null,
                     $attemptQuestion->numeric_answer,
                     $expectedNumeric,
+                    $attemptQuestion->numeric_tolerance_snapshot ?? $question->numeric_tolerance ?? null,
                 );
 
                 if (! $result['answered']) {

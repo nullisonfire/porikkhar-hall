@@ -19,7 +19,32 @@ class Question extends Model
      *  status = 'active', or published imports silently vanish. */
     public const LIVE_STATUSES = ['active', 'published'];
 
-    protected $fillable = ['chapter_id', 'subject_id', 'type', 'difficulty', 'access_scope', 'status', 'body_en', 'body_bn', 'explanation_en', 'explanation_bn', 'marks', 'negative_marks', 'numeric_answer', 'created_by', 'image_attachment_id', 'image_url', 'source', 'tags'];
+    /** Canonical question types. Aliases below are accepted on input
+     *  and normalized to these before storage. */
+    public const TYPES = ['single_choice', 'multiple_choice', 'true_false', 'numeric', 'passage'];
+
+    /** Types a passage child (or any answerable question) may have. */
+    public const CHILD_TYPES = ['single_choice', 'multiple_choice', 'true_false', 'numeric'];
+
+    public const TYPE_ALIASES = [
+        'mcq' => 'single_choice',
+        'single' => 'single_choice',
+        'multiple' => 'multiple_choice',
+    ];
+
+    public static function normalizeType(?string $type): string
+    {
+        $type = strtolower(trim((string) $type));
+
+        return self::TYPE_ALIASES[$type] ?? ($type !== '' ? $type : 'single_choice');
+    }
+
+    public function isPassage(): bool
+    {
+        return $this->type === 'passage';
+    }
+
+    protected $fillable = ['parent_id', 'sort_order', 'passage_title_en', 'passage_title_bn', 'passage_en', 'passage_bn', 'numeric_tolerance', 'numeric_unit', 'chapter_id', 'subject_id', 'type', 'difficulty', 'access_scope', 'status', 'body_en', 'body_bn', 'explanation_en', 'explanation_bn', 'marks', 'negative_marks', 'numeric_answer', 'created_by', 'image_attachment_id', 'image_url', 'source', 'tags'];
 
     protected function casts(): array
     {
@@ -27,8 +52,23 @@ class Question extends Model
             'marks' => 'decimal:2',
             'negative_marks' => 'decimal:2',
             'numeric_answer' => 'decimal:4',
+            'numeric_tolerance' => 'decimal:4',
+            'parent_id' => 'integer',
+            'sort_order' => 'integer',
             'tags' => 'array',
         ];
+    }
+
+    public function parent(): BelongsTo
+    {
+        return $this->belongsTo(Question::class, 'parent_id');
+    }
+
+    /** Passage children in display order (empty for non-passages). */
+    public function children(): HasMany
+    {
+        return $this->hasMany(Question::class, 'parent_id')
+            ->orderBy('sort_order')->orderBy('id');
     }
 
     public function chapter(): BelongsTo

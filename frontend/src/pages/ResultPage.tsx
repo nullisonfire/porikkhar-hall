@@ -16,8 +16,11 @@ import { Icon } from '../components/icons';
 import { formatDate, localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import {
-  copyText, errText, FavouriteButton, fmt, ReportButton, seedFavourites, useSoftFetch,
+  copyText, errText, FavouriteButton, fmt, PassagePanel, ReportButton,
+  seedFavourites, useSoftFetch,
 } from './student-shared';
+import { passageOf } from '../lib/passage';
+import type { PassageInfo } from '../lib/passage';
 
 function useCountUp(target: number, durationMs = 900): number {
   const reduced = () => prefersReducedMotion()
@@ -45,6 +48,8 @@ interface ReviewQ {
   selected: string[]; correct: string[]; explanation: string;
   awarded: number | null; isCorrect: boolean | null;
   numericSelected: string; numericCorrect: string;
+  parentId: string; passage: PassageInfo | null;
+  numericUnit: string; numericTolerance: string;
 }
 interface Result {
   id: string; status: string; mode: string; score: number; total: number;
@@ -82,6 +87,10 @@ function parseResult(raw: Rec, locale: 'bn' | 'en'): Result {
         || q.selected_numeric_answer === undefined ? '' : str(q.selected_numeric_answer),
       numericCorrect: q.correct_numeric_answer === null
         || q.correct_numeric_answer === undefined ? '' : str(q.correct_numeric_answer),
+      parentId: str(q.parent_id), passage: passageOf(q),
+      numericUnit: str(q.numeric_unit),
+      numericTolerance: q.numeric_tolerance === null
+        || q.numeric_tolerance === undefined ? '' : str(q.numeric_tolerance),
     })),
   };
 }
@@ -104,6 +113,7 @@ const demoResult = (): Result => ({
     explanation: 'ডেমো ব্যাখ্যা — আসল পরীক্ষায় সার্ভার থেকে আসবে।',
     awarded: n === 3 ? 0 : 1, isCorrect: n !== 3,
     numericSelected: '', numericCorrect: '',
+    parentId: '', passage: null, numericUnit: '', numericTolerance: '',
   })),
 });
 
@@ -231,6 +241,24 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
   const bySubject = breakdown('subjectId', subjectName);
   const byChapter = breakdown('chapterId', chapterName);
   const filtered = result.review.filter((q) => filter === 'all' || outcome(q) === filter);
+  interface ReviewGroup {
+    key: string; passage: PassageInfo | null; items: ReviewQ[];
+  }
+  const reviewGroups: ReviewGroup[] = [];
+  const groupByParent = new Map<string, ReviewGroup>();
+  for (const q of filtered) {
+    if (q.parentId && q.passage) {
+      const existing = groupByParent.get(q.parentId);
+      if (existing) { existing.items.push(q); continue; }
+      const group: ReviewGroup = {
+        key: `passage-${q.parentId}`, passage: q.passage, items: [q],
+      };
+      groupByParent.set(q.parentId, group);
+      reviewGroups.push(group);
+    } else {
+      reviewGroups.push({ key: `q-${q.id}`, passage: null, items: [q] });
+    }
+  }
   const summaryText = t('result.shareText', {
     score: fmt(locale, result.score, 1), total: fmt(locale, result.total, 1),
     pct: fmt(locale, pct), correct: fmt(locale, result.correct),
@@ -404,7 +432,18 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </div>
         {filtered.length === 0
           ? <p className="u-text-2" role="status">{t('result.filterEmpty')}</p>
-          : filtered.map((q) => {
+          : reviewGroups.map((group) => (
+            <div key={group.key} className={group.passage ? 'result-passage-group' : undefined}>
+              {group.passage && (
+                <PassagePanel passage={group.passage} meta={(
+                  <Badge tone="neutral">
+                    {t('passage.subQuestions', {
+                      count: fmt(locale, group.items.length),
+                    })}
+                  </Badge>
+                )} />
+              )}
+              {group.items.map((q) => {
             const oc = outcome(q);
             const originalIndex = result.review.indexOf(q);
             return (
@@ -434,7 +473,12 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                     </p>
                     {q.numericCorrect && oc !== 'correct' && (
                       <p className="right">
-                        {t('result.correctNumeric', { value: q.numericCorrect })}
+                        {t('result.correctNumeric', {
+                          value: `${q.numericCorrect}${q.numericUnit ? ` ${q.numericUnit}` : ''}`,
+                        })}
+                        {q.numericTolerance && num(q.numericTolerance) > 0 && (
+                          <> · {t('passage.numericTolerance', { value: q.numericTolerance })}</>
+                        )}
                       </p>
                     )}
                   </>
@@ -476,8 +520,10 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
                   </div>
                 )}
               </article>
-            );
-          })}
+              );
+              })}
+            </div>
+          ))}
       </section>
       )}
     </div>

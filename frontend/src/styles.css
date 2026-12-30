@@ -1706,3 +1706,72 @@ html[data-motion="reduced"] .announce-ticker-copy[aria-hidden="true"] { display:
   font-size: 1.25rem; line-height: 1.6; overflow-wrap: anywhere;
 }
 .font-preview-meta { font-size: var(--text-meta); color: var(--text-2); }
+
+/* Passage (stimulus) questions: bank/wrong/favourites cards, grouped
+   review, exam runner side panel, palette groups, admin editor. */
+.passage-panel {
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: var(--s4); margin-bottom: var(--s4);
+}
+.passage-panel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s3); flex-wrap: wrap;
+}
+.passage-title { font-size: 1rem; font-weight: 600; margin-top: var(--s3); }
+.passage-text {
+  margin-top: var(--s3); line-height: 1.8; white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.passage-intro { margin-top: var(--s3); color: var(--text-2); font-weight: 500; }
+.passage-children { display: grid; gap: var(--s4); }
+.passage-child {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--s4); background: var(--surface);
+}
+.result-passage-group { margin-top: var(--s4); }
+.result-passage-group .passage-panel { margin-bottom: 0; }
+.palette-groups { display: grid; gap: var(--s3); margin-top: var(--s3); }
+.palette-groups .palette { margin-top: 0; }
+.palette-group {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--s3); display: grid; gap: var(--s3);
+}
+.palette-group-head {
+  display: flex; align-items: center; gap: var(--s2); width: 100%;
+  font: inherit; font-size: .875rem; font-weight: 600; text-align: start;
+  background: none; border: 0; color: var(--text); cursor: pointer;
+  padding: 4px 2px; min-height: 36px;
+}
+.palette-group-head:hover { color: var(--accent-text); }
+/* Exam runner: passage beside the question on desktop (sticky while
+   answering sub-questions), stacked + collapsible above it on mobile. */
+.exam-question-layout { display: grid; gap: var(--s4); align-items: start; }
+.exam-question-layout .passage-panel { margin-bottom: 0; }
+@media (min-width: 1024px) {
+  .exam-shell:has(.exam-question-layout.has-passage) { max-width: 1180px; }
+  .exam-question-layout.has-passage {
+    grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr);
+  }
+  .exam-question-layout.has-passage .passage-panel {
+    position: sticky; top: 76px; max-height: calc(100dvh - 96px);
+    overflow-y: auto;
+  }
+  /* Desktop: stimulus always visible, collapse toggle is mobile-only. */
+  .exam-question-layout .passage-panel-head .btn { display: none; }
+  .exam-question-layout .passage-collapsed .passage-panel-body { display: block; }
+}
+@media (max-width: 1023px) {
+  .passage-collapsed .passage-panel-body { display: none; }
+}
+/* Admin question editor sub-question panels. */
+.qeditor-child {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--s4); margin-bottom: var(--s4); background: var(--surface);
+}
+.qeditor-child-head {
+  display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap;
+  margin-bottom: var(--s3);
+}
+.qeditor-errors { margin-bottom: var(--s4); }
+.qeditor-errors ul { margin: var(--s2) 0 0; padding-inline-start: 1.2em; }
+.grid > .passage-card, .grid > div:has(> .passage-card) { grid-column: 1 / -1; }

@@ -15,13 +15,20 @@ import {
 import { Icon } from '../components/icons';
 import { localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
-import { errText, FavouriteButton, fmt, marksLabel, ReportButton, seedFavourites, useSoftFetch } from './student-shared';
+import {
+  errText, FavouriteButton, fmt, marksLabel, PassagePanel, ReportButton,
+  seedFavourites, useSoftFetch,
+} from './student-shared';
+import { passageOf, passageTitle } from '../lib/passage';
+import type { PassageInfo } from '../lib/passage';
 
 type SaveState = 'saved' | 'saving' | 'offline';
 
 interface RunnerQuestion {
   id: string; type: string; difficulty: string; marks: number;
   negative: number; text: string; imageUrl: string; source: string;
+  /** Passage grouping: flat children carry parent_id + stimulus. */
+  parentId: string; passage: PassageInfo | null; numericUnit: string;
   options: { id: string; text: string; imageUrl: string }[];
 }
 interface RunnerAttempt {
@@ -32,6 +39,19 @@ interface RunnerAttempt {
 }
 
 function parseAttempt(raw: Rec, locale: 'bn' | 'en'): RunnerAttempt {
+  // passages[] groups are the fallback stimulus source when a child
+  // row omits its own passage object.
+  const passageByParent = new Map<string, PassageInfo>();
+  for (const entry of (Array.isArray(raw.passages) ? raw.passages as Rec[] : [])) {
+    const info = passageOf({
+      type: 'passage', id: entry.parent_id,
+      passage_title_en: entry.title_en ?? entry.passage_title_en,
+      passage_title_bn: entry.title_bn ?? entry.passage_title_bn,
+      passage_en: entry.passage_en, passage_bn: entry.passage_bn,
+      body_en: entry.body_en, body_bn: entry.body_bn,
+    });
+    if (info) passageByParent.set(info.parentId, info);
+  }
   const questions = (Array.isArray(raw.questions) ? raw.questions as Rec[] : []).map((q) => ({
     id: str(q.id),
     type: str(q.type) || 'single_choice',
@@ -41,6 +61,9 @@ function parseAttempt(raw: Rec, locale: 'bn' | 'en'): RunnerAttempt {
     text: localized(q, 'body', locale),
     imageUrl: str(q.image_url),
     source: str(q.source),
+    parentId: str(q.parent_id),
+    passage: passageOf(q) ?? passageByParent.get(str(q.parent_id)) ?? null,
+    numericUnit: str(q.numeric_unit),
     options: (Array.isArray(q.options) ? q.options as Rec[] : []).map((o) => ({
       id: str(o.id), text: localized(o, 'body', locale), imageUrl: str(o.image_url),
     })),
@@ -71,7 +94,8 @@ const demoAttempt = (): RunnerAttempt => ({
   currentIndex: 0,
   questions: [1, 2, 3].map((n) => ({
     id: `demo-q${n}`, type: 'single_choice', difficulty: 'easy', marks: 1,
-    negative: 0.25, source: '', imageUrl: '',
+    negative: 0.25, source: '', imageUrl: '', parentId: '', passage: null,
+    numericUnit: '',
     text: `ডেমো প্রশ্ন ${n}: x^2 + H_2O — সঠিক উত্তরটি বেছে নিন। (Demo question ${n})`,
     options: ['ক', 'খ', 'গ', 'ঘ'].map((label, i) => ({
       id: `demo-q${n}-o${i}`, text: `বিকল্প ${label} / Option ${label}`, imageUrl: '',
@@ -378,7 +402,47 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
   const saveLabel = saveState === 'saved' ? t('exam.saved')
     : saveState === 'saving' ? t('exam.saving') : t('exam.offlineSave');
   const selected = answers[question.id] ?? [];
+  const groupSiblings = question.parentId
+    ? attempt.questions.filter((q) => q.parentId === question.parentId)
+    : [];
+  const groupPosition = groupSiblings.findIndex((q) => q.id === question.id);
   const fontScale = [0.92, 1, 1.18][fontStep];
+  const isDone = (q: RunnerQuestion) =>
+    (answers[q.id]?.length ?? 0) > 0 || (numeric[q.id] ?? '') !== '';
+  // Palette segments: consecutive passage children stay under one
+  // labelled group; standalone questions keep the flat grid.
+  interface PaletteSegment {
+    key: string; parentId: string; title: string;
+    items: { q: RunnerQuestion; i: number }[];
+  }
+  const paletteSegments: PaletteSegment[] = [];
+  attempt.questions.forEach((q, i) => {
+    const last = paletteSegments[paletteSegments.length - 1];
+    if (last && last.parentId === q.parentId) {
+      // Consecutive passage children share a group; consecutive
+      // standalone questions share one flat grid segment.
+      last.items.push({ q, i });
+    } else {
+      paletteSegments.push({
+        key: q.parentId ? `passage-${q.parentId}-${i}` : `q-${q.id}`,
+        parentId: q.parentId,
+        title: q.passage ? passageTitle(q.passage, locale) : '',
+        items: [{ q, i }],
+      });
+    }
+  });
+  const paletteButton = (q: RunnerQuestion, i: number) => {
+    const done = isDone(q);
+    return (
+      <button key={q.id} type="button" onClick={() => go(i)}
+        className={`${done ? 'answered' : ''}${i === index ? ' current' : ''}`}
+        aria-current={i === index ? 'true' : undefined}
+        aria-label={`${t('exam.question', { n: fmt(locale, i + 1) })} — ${done ? t('exam.answered') : t('exam.unanswered')}${flagged.has(q.id) ? `, ${t('exam.flagged')}` : ''}`}>
+        {fmt(locale, i + 1)}
+        {flagged.has(q.id) && <span className="flag-dot" aria-hidden="true" />}
+      </button>
+    );
+  };
   const palette = (
     <>
       <p className="u-small u-text-2 num" role="status">
@@ -388,19 +452,41 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
         })}
         {flagged.size > 0 && ` · ${t('exam.flagged')}: ${fmt(locale, flagged.size)}`}
       </p>
-      <div className="palette">
-        {attempt.questions.map((q, i) => {
-          const done = (answers[q.id]?.length ?? 0) > 0 || (numeric[q.id] ?? '') !== '';
-          return (
-            <button key={q.id} type="button" onClick={() => go(i)}
-              className={`${done ? 'answered' : ''}${i === index ? ' current' : ''}`}
-              aria-current={i === index ? 'true' : undefined}
-              aria-label={`${t('exam.question', { n: fmt(locale, i + 1) })} — ${done ? t('exam.answered') : t('exam.unanswered')}${flagged.has(q.id) ? `, ${t('exam.flagged')}` : ''}`}>
-              {fmt(locale, i + 1)}
-              {flagged.has(q.id) && <span className="flag-dot" aria-hidden="true" />}
+      <div className="palette-groups">
+        {paletteSegments.map((segment) => segment.parentId ? (
+          <div key={segment.key} className="palette-group">
+            <button type="button" className="palette-group-head"
+              onClick={() => go(segment.items[0].i)}
+              aria-label={t('exam.passagePaletteGroup', {
+                from: fmt(locale, segment.items[0].i + 1),
+                to: fmt(locale, segment.items[segment.items.length - 1].i + 1),
+              })}>
+              <Icon name="bookOpen" size={15} />
+              <span className="u-grow u-min-w-0">
+                {segment.title || t('passage.label')}
+                {' · '}
+                {t('exam.passagePaletteGroup', {
+                  from: fmt(locale, segment.items[0].i + 1),
+                  to: fmt(locale, segment.items[segment.items.length - 1].i + 1),
+                })}
+              </span>
+              <span className="num u-text-2">
+                {t('exam.passagePaletteAnswered', {
+                  answered: fmt(locale,
+                    segment.items.filter(({ q }) => isDone(q)).length),
+                  total: fmt(locale, segment.items.length),
+                })}
+              </span>
             </button>
-          );
-        })}
+            <div className="palette">
+              {segment.items.map(({ q, i }) => paletteButton(q, i))}
+            </div>
+          </div>
+        ) : (
+          <div key={segment.key} className="palette">
+            {segment.items.map(({ q, i }) => paletteButton(q, i))}
+          </div>
+        ))}
       </div>
       <div className="legend">
         <span><Icon name="checkCircle" size={15} /> {t('exam.answered')}</span>
@@ -480,7 +566,19 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
         </div>
       </div>
 
-      <section className="ds-panel u-mt-4">
+      <div className={`exam-question-layout u-mt-4${question.passage ? ' has-passage' : ''}`}>
+      {question.passage && (
+        <PassagePanel key={question.parentId} passage={question.passage}
+          collapsible meta={groupSiblings.length > 0 ? (
+            <Badge tone="neutral">
+              {t('exam.passagePosition', {
+                n: fmt(locale, groupPosition + 1),
+                total: fmt(locale, groupSiblings.length),
+              })}
+            </Badge>
+          ) : undefined} />
+      )}
+      <section className="ds-panel exam-question-card">
         <p className="u-row u-small u-text-2">
           <strong>
             {t('exam.question', { n: fmt(locale, index + 1) })}
@@ -499,6 +597,14 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
           {question.source && <Badge>{t('exam.source', { source: question.source })}</Badge>}
           {question.type === 'multiple_choice' && <Badge tone="info">{t('exam.multiHint')}</Badge>}
           {question.type === 'true_false' && <Badge tone="info">{t('exam.trueFalseHint')}</Badge>}
+          {groupSiblings.length > 0 && (
+            <Badge tone="accent" icon="bookOpen">
+              {t('exam.passagePosition', {
+                n: fmt(locale, groupPosition + 1),
+                total: fmt(locale, groupSiblings.length),
+              })}
+            </Badge>
+          )}
         </p>
         <fieldset className="options">
           <legend className="question-text" id="exam-question-legend"><MathText text={question.text} /></legend>
@@ -510,7 +616,10 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
           )}
           {question.type === 'numeric' ? (
             <label className="field">
-              <span>{t('exam.numericLabel')}</span>
+              <span>{t('exam.numericLabel')}
+                {question.numericUnit
+                  ? ` (${t('passage.numericUnit', { unit: question.numericUnit })})`
+                  : ''}</span>
               <input type="number" step="any" inputMode="decimal"
                 value={numeric[question.id] ?? ''}
                 placeholder={t('exam.numericHint')}
@@ -640,6 +749,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
           <span className="u-meta exam-shortcuts" title={t('exam.shortcutsTitle')}>{t('exam.shortcutsBody')}</span>
         </div>
       </section>
+      </div>
 
       <section className="ds-panel exam-hideable exam-palette-inline u-mt-4" aria-label={t('exam.palette')}>
         <div className="ds-panel-head">

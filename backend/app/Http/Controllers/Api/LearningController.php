@@ -277,20 +277,9 @@ class LearningController extends Controller
 
         // Review shape: the student already answered these in a graded
         // attempt, so correct options + explanation are safe to show.
-        $data = collect($p->items())->map(function (Question $q): array {
-            return [
-                'id' => (int) $q->id, 'subject_id' => (int) $q->subject_id,
-                'chapter_id' => $q->chapter_id !== null ? (int) $q->chapter_id : null,
-                'type' => $q->type, 'difficulty' => $q->difficulty,
-                'body_en' => $q->body_en, 'body_bn' => $q->body_bn,
-                'explanation_en' => $q->explanation_en, 'explanation_bn' => $q->explanation_bn,
-                'options' => $q->options->map(fn ($o) => [
-                    'id' => (int) $o->id, 'body_en' => $o->body_en, 'body_bn' => $o->body_bn,
-                    'is_correct' => (bool) $o->is_correct,
-                ])->all(),
-                'correct_option_ids' => $q->options->where('is_correct', true)->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
-            ];
-        })->all();
+        // Passage children carry parent_id + passage for grouping.
+        $data = \App\Support\StudentQuestionSerializer::many(
+            collect($p->items()), reveal: true);
 
         return response()->json([
             'data' => $data,
@@ -370,23 +359,40 @@ class LearningController extends Controller
             'type' => ['nullable', 'string', 'max:32'],
             'q' => ['nullable', 'string', 'max:120'],
         ]);
+        // Top-level rows only: a passage arrives once with its
+        // children nested under questions[]/children[].
         $query = self::entitledQuestions((int) $request->user()->id)
+            ->whereNull('questions.parent_id')
             ->when($request->filled('subject_id'), fn ($q) => $q->where('questions.subject_id', (int) $request->query('subject_id')))
             ->when($request->filled('chapter_id'), fn ($q) => $q->where('questions.chapter_id', (int) $request->query('chapter_id')))
             ->when($request->filled('level_id'), fn ($q) => $q->where('subjects.level_id', (int) $request->query('level_id')))
             ->when($request->filled('difficulty'), fn ($q) => $q->where('questions.difficulty', $request->query('difficulty')))
-            ->when($request->filled('type'), fn ($q) => $q->where('questions.type', $request->query('type')))
+            ->when($request->filled('type'), function ($q) use ($request) {
+                // A child-type filter also matches passages containing
+                // such a child; type=passage matches groups only.
+                $type = Question::normalizeType((string) $request->query('type'));
+                $q->where(fn ($w) => $w->where('questions.type', $type)
+                    ->orWhereExists(fn ($sub) => $sub->select(DB::raw(1))
+                        ->from('questions as bank_children')
+                        ->whereColumn('bank_children.parent_id', 'questions.id')
+                        ->where('bank_children.type', $type)));
+            })
             ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w
                 ->whereRaw("questions.body_en LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
-                ->orWhereRaw("questions.body_bn LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])))
+                ->orWhereRaw("questions.body_bn LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
+                ->orWhereRaw("questions.passage_en LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
+                ->orWhereRaw("questions.passage_bn LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
+                ->orWhereExists(fn ($sub) => $sub->select(DB::raw(1))
+                    ->from('questions as search_children')
+                    ->whereColumn('search_children.parent_id', 'questions.id')
+                    ->where(fn ($c) => $c
+                        ->whereRaw("search_children.body_en LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
+                        ->orWhereRaw("search_children.body_bn LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])))))
             ->orderBy('questions.id');
         $p = $query->paginate($this->perPage($request));
-        $options = DB::table('question_options')
-            ->whereIn('question_id', collect($p->items())->pluck('id')->all())
-            ->orderBy('sort_order')->get()->groupBy('question_id');
 
         return response()->json([
-            'data' => collect($p->items())->map(fn (Question $q) => $this->serializeBankQuestion($q, $options->get($q->id, collect())))->all(),
+            'data' => \App\Support\StudentQuestionSerializer::many(collect($p->items())),
             'meta' => $this->meta($p),
         ]);
     }
@@ -399,9 +405,9 @@ class LearningController extends Controller
         if ($question === null) {
             $this->notFound('Question not found.', 'প্রশ্নটি পাওয়া যায়নি।');
         }
-        $options = DB::table('question_options')->where('question_id', $id)->orderBy('sort_order')->get();
-
-        return response()->json(['question' => $this->serializeBankQuestion($question, $options)]);
+        return response()->json([
+            'question' => \App\Support\StudentQuestionSerializer::many(collect([$question]))[0],
+        ]);
     }
 
     /**
@@ -419,6 +425,11 @@ class LearningController extends Controller
         ]);
         $uid = (int) $request->user()->id;
         $ids = array_values(array_unique(array_map('intval', $v['ids'])));
+        // A passage parent id reveals its children (each entry carries
+        // parent_id + passage); gating below applies per child.
+        $childIds = Question::query()->whereIn('parent_id', $ids)->pluck('id')
+            ->map(fn ($id) => (int) $id)->all();
+        $ids = array_values(array_unique(array_merge($ids, $childIds)));
         $blocked = DB::table('attempt_questions')
             ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
             ->leftJoin('exams', 'exams.id', '=', 'exam_attempts.exam_id')
@@ -434,38 +445,34 @@ class LearningController extends Controller
             ->map(fn ($id) => (int) $id)->all();
         $questions = self::entitledQuestions($uid)
             ->whereIn('questions.id', $ids)
+            ->where('questions.type', '!=', 'passage')
             ->when($blocked !== [], fn ($q) => $q->whereNotIn('questions.id', $blocked))
             ->get();
         $options = DB::table('question_options')
             ->whereIn('question_id', $questions->pluck('id')->all())
             ->where('is_correct', true)->get()->groupBy('question_id');
+        $parents = Question::query()
+            ->whereIn('id', $questions->pluck('parent_id')->filter()->unique()->all())
+            ->get()->keyBy('id');
 
         return response()->json([
             'data' => $questions->map(fn (Question $q) => [
                 'id' => (int) $q->id,
+                'parent_id' => $q->parent_id !== null ? (int) $q->parent_id : null,
+                'type' => Question::normalizeType($q->type),
+                'passage' => \App\Support\StudentQuestionSerializer::passagePayload(
+                    $q->parent_id !== null ? $parents->get($q->parent_id) : null),
                 'correct_option_ids' => collect($options->get($q->id, collect()))
                     ->pluck('id')->map(fn ($id) => (int) $id)->values()->all(),
                 'correct_numeric_answer' => $q->numeric_answer !== null
                     ? (float) $q->numeric_answer : null,
+                'numeric_tolerance' => $q->numeric_tolerance !== null
+                    ? (float) $q->numeric_tolerance : null,
+                'numeric_unit' => $q->numeric_unit,
                 'explanation_en' => $q->explanation_en,
                 'explanation_bn' => $q->explanation_bn,
             ])->all(),
         ]);
-    }
-
-    private function serializeBankQuestion(Question $q, $options): array
-    {
-        return [
-            'id' => (int) $q->id, 'subject_id' => (int) $q->subject_id,
-            'chapter_id' => $q->chapter_id !== null ? (int) $q->chapter_id : null,
-            'type' => $q->type, 'difficulty' => $q->difficulty,
-            'access_scope' => $q->access_scope,
-            'body_en' => $q->body_en, 'body_bn' => $q->body_bn,
-            'marks' => (float) $q->marks,
-            'options' => collect($options)->map(fn ($o) => [
-                'id' => (int) $o->id, 'body_en' => $o->body_en, 'body_bn' => $o->body_bn,
-            ])->all(),
-        ];
     }
 
     // ---- Exam setup eligible count ---------------------------------------------------
@@ -486,6 +493,9 @@ class LearningController extends Controller
         ]);
         $uid = (int) $request->user()->id;
         $applyFilters = function (Builder $query) use ($request, $uid): Builder {
+            // Eligible/locked counts count answerable questions:
+            // passage children count, the parent group row does not.
+            $query->where('questions.type', '!=', 'passage');
             $query
                 ->when($request->filled('level_id'), fn ($q) => $q->where('subjects.level_id', (int) $request->query('level_id')))
                 ->when($request->filled('subject_id'), fn ($q) => $q->where('questions.subject_id', (int) $request->query('subject_id')))
@@ -497,7 +507,11 @@ class LearningController extends Controller
                 $query->whereIn('questions.id', $this->wrongQuestionIdCollection($uid));
             }
             if ($request->boolean('only_favourites')) {
-                $query->whereIn('questions.id', DB::table('favourites')->where('user_id', $uid)->select('question_id'));
+                $favouriteIds = DB::table('favourites')->where('user_id', $uid)
+                    ->pluck('question_id')->map(fn ($id) => (int) $id)->all();
+                $query->where(fn ($q) => $q
+                    ->whereIn('questions.id', $favouriteIds === [] ? [0] : $favouriteIds)
+                    ->orWhereIn('questions.parent_id', $favouriteIds === [] ? [0] : $favouriteIds));
             }
             if ($request->boolean('exclude_mastered')) {
                 $mastered = DB::table('attempt_questions')

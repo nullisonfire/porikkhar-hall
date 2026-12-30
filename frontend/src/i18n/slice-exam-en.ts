@@ -168,4 +168,9 @@ export const enExam: Record<keyof typeof bnExam, string> = {
   "setup.instructionReview": "Jump to any question from the palette and flag the hard ones for review.",
   "result.history": "Exam history",
   "result.reviewHint": "Your answer, the correct answer and the explanation for every question.",
+  "exam.passagePosition": "Passage question {n} of {total}",
+  "exam.passagePaletteGroup": "Passage: questions {from}–{to}",
+  "exam.passagePaletteAnswered": "{answered} of {total} answered",
+  "exam.passageExpand": "Show passage",
+  "exam.passageCollapse": "Hide passage",
 };

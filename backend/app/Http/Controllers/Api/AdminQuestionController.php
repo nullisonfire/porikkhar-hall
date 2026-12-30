@@ -27,7 +27,10 @@ use Throwable;
  */
 class AdminQuestionController extends Controller
 {
-    private const TYPES = ['single_choice', 'multiple_choice', 'true_false', 'mcq', 'single', 'multiple', 'numeric'];
+    /** Canonical types plus legacy aliases (normalized on write). */
+    private const TYPES = ['single_choice', 'multiple_choice', 'true_false', 'numeric', 'passage', 'mcq', 'single', 'multiple'];
+
+    private const CHILD_TYPES = ['single_choice', 'multiple_choice', 'true_false', 'numeric', 'mcq', 'single', 'multiple'];
 
     private const DIFFICULTIES = ['easy', 'medium', 'hard'];
 
@@ -49,10 +52,19 @@ class AdminQuestionController extends Controller
             'access_scope' => ['sometimes', 'string', 'max:50'],
             'status' => ['sometimes', 'string', 'max:50'],
             'search' => ['sometimes', 'nullable', 'string', 'max:200'],
+            'parent_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'include_children' => ['sometimes', 'boolean'],
         ]);
 
-        $query = Question::query()->with(['options', 'subject.level.track', 'chapter'])
+        $query = Question::query()->with(['options', 'children.options', 'subject.level.track', 'chapter'])
             ->select('questions.*');
+        // Passage children are nested under their parent, never listed
+        // as standalone rows (unless explicitly requested).
+        if ($request->filled('parent_id')) {
+            $query->where('questions.parent_id', (int) $request->query('parent_id'));
+        } elseif (! $request->boolean('include_children')) {
+            $query->whereNull('questions.parent_id');
+        }
 
         // Track/level live on the subject ancestry, not the question row.
         if ($request->filled('track_id') || $request->filled('level_id')) {
@@ -68,13 +80,21 @@ class AdminQuestionController extends Controller
 
         foreach (['subject_id', 'chapter_id', 'type', 'difficulty', 'access_scope', 'status'] as $filter) {
             if ($request->filled($filter) && $this->hasColumn((new Question)->getTable(), $filter)) {
-                $query->where('questions.'.$filter, $request->query($filter));
+                $value = $filter === 'type'
+                    ? Question::normalizeType((string) $request->query($filter))
+                    : $request->query($filter);
+                $query->where('questions.'.$filter, $value);
             }
         }
 
         if ($request->filled('search')) {
             $term = '%'.str_replace(['%', '_'], ['\%', '\_'], (string) $request->query('search')).'%';
-            $query->where(fn ($q) => $q->where('questions.body_en', 'like', $term)->orWhere('questions.body_bn', 'like', $term));
+            $query->where(fn ($q) => $q->where('questions.body_en', 'like', $term)
+                ->orWhere('questions.body_bn', 'like', $term)
+                ->orWhere('questions.passage_en', 'like', $term)
+                ->orWhere('questions.passage_bn', 'like', $term)
+                ->orWhere('questions.passage_title_en', 'like', $term)
+                ->orWhere('questions.passage_title_bn', 'like', $term));
         }
 
         $perPage = min(100, max(1, (int) $request->query('per_page', 50)));
@@ -107,12 +127,12 @@ class AdminQuestionController extends Controller
 
         AuditLogger::log($request, 'questions.created', Question::class, $question->getKey());
 
-        return response()->json(['data' => $this->serialize($question->load(['options', 'subject.level.track', 'chapter']))], 201);
+        return response()->json(['data' => $this->serialize($question->load(['options', 'children.options', 'subject.level.track', 'chapter']))], 201);
     }
 
     public function show(Request $request, int $id): JsonResponse
     {
-        $question = Question::query()->with(['options', 'subject.level.track', 'chapter'])->findOrFail($id);
+        $question = Question::query()->with(['options', 'children.options', 'parent', 'subject.level.track', 'chapter'])->findOrFail($id);
 
         return response()->json(['data' => $this->serialize($question)]);
     }
@@ -126,16 +146,32 @@ class AdminQuestionController extends Controller
             $question->forceFill($this->writableQuestion($data, creating: false))->save();
             $this->claimImage($data, $question);
 
-            if (array_key_exists('options', $data) && is_array($data['options'])) {
+            if ($question->isPassage()) {
+                // A passage parent has no options of its own.
+                QuestionOption::query()->where('question_id', $question->getKey())->delete();
+                if (array_key_exists('questions', $data) && is_array($data['questions'])) {
+                    $this->syncChildren($question, $data['questions']);
+                } else {
+                    $this->propagateToChildren($question, $data);
+                }
+            } elseif (array_key_exists('options', $data) && is_array($data['options'])) {
                 // Full option replacement keeps correctness unambiguous.
                 QuestionOption::query()->where('question_id', $question->getKey())->delete();
                 $this->createOptions($question, $data['options']);
+            }
+
+            // Group coherence: a status change on any member (parent
+            // or child) moves the whole passage group together.
+            if (array_key_exists('status', $data)) {
+                $groupIds = $this->groupIds($question->refresh());
+                Question::query()->whereIn('id', $groupIds)
+                    ->update(['status' => $data['status']]);
             }
         });
 
         AuditLogger::log($request, 'questions.updated', Question::class, $question->getKey());
 
-        return response()->json(['data' => $this->serialize($question->refresh()->load(['options', 'subject.level.track', 'chapter']))]);
+        return response()->json(['data' => $this->serialize($question->refresh()->load(['options', 'children.options', 'parent', 'subject.level.track', 'chapter']))]);
     }
 
     /**
@@ -153,6 +189,12 @@ class AdminQuestionController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $question = Question::query()->findOrFail($id);
+        // Deleting any member of a passage group acts on the whole
+        // group: children never survive their stimulus (or vice versa).
+        if ($question->parent_id !== null) {
+            $question = Question::query()->findOrFail($question->parent_id);
+            $id = (int) $question->getKey();
+        }
         $usage = $this->usage($id);
 
         if ($request->boolean('force')) {
@@ -160,14 +202,16 @@ class AdminQuestionController extends Controller
         }
 
         if ($usage['attempts'] > 0) {
-            $question->forceFill(['status' => 'archived'])->save();
+            Question::query()->whereIn('id', $this->groupIds($question))
+                ->update(['status' => 'archived']);
+            $question->refresh();
             AuditLogger::log($request, 'questions.archived', Question::class, $id,
                 ['usage' => $usage, 'counts' => $usage]);
 
             return response()->json([
                 'status' => 'ok', 'archived' => true, 'deleted' => false, 'forced' => false,
                 'usage' => $usage, 'counts' => $usage,
-                'data' => array_merge($this->serialize($question->refresh()->load(['options', 'subject.level.track', 'chapter'])),
+                'data' => array_merge($this->serialize($question->refresh()->load(['options', 'children.options', 'subject.level.track', 'chapter'])),
                     ['usage' => $usage, 'counts' => $usage]),
                 'message_en' => 'Question was attempted, so it was archived instead of deleted.',
                 'message_bn' => 'প্রশ্নটি ব্যবহৃত হওয়ায় মুছে না ফেলে আর্কাইভ করা হয়েছে।',
@@ -210,7 +254,8 @@ class AdminQuestionController extends Controller
         DB::transaction(function () use ($request, $question, $id, $usage): void {
             // Re-check inside the transaction: an attempt may have landed
             // between the usage count above and now.
-            if (DB::table('attempt_questions')->where('question_id', $id)->exists()) {
+            if (DB::table('attempt_questions')
+                ->whereIn('question_id', $this->groupIds($question))->exists()) {
                 throw $this->forceBlocked($this->usage($id));
             }
             $this->hardDelete($question);
@@ -238,13 +283,27 @@ class AdminQuestionController extends Controller
         );
     }
 
-    /** @return array{attempts: int, favourites: int, reports: int} */
+    /** Ids of the whole passage group (parent + children), or just itself. */
+    private function groupIds(Question $question): array
+    {
+        $rootId = $question->parent_id !== null ? (int) $question->parent_id : (int) $question->getKey();
+        $childIds = Question::query()->where('parent_id', $rootId)->pluck('id')
+            ->map(fn ($id) => (int) $id)->all();
+
+        return array_values(array_unique(array_merge([$rootId], $childIds)));
+    }
+
+    /** @return array{attempts: int, favourites: int, reports: int, children: int} */
     private function usage(int $id): array
     {
+        $question = Question::query()->find($id);
+        $ids = $question !== null ? $this->groupIds($question) : [$id];
+
         return [
-            'attempts' => DB::table('attempt_questions')->where('question_id', $id)->count(),
-            'favourites' => DB::table('favourites')->where('question_id', $id)->count(),
-            'reports' => DB::table('question_reports')->where('question_id', $id)->count(),
+            'attempts' => DB::table('attempt_questions')->whereIn('question_id', $ids)->count(),
+            'favourites' => DB::table('favourites')->whereIn('question_id', $ids)->count(),
+            'reports' => DB::table('question_reports')->whereIn('question_id', $ids)->count(),
+            'children' => max(0, count($ids) - 1),
         ];
     }
 
@@ -257,10 +316,14 @@ class AdminQuestionController extends Controller
      */
     private function hardDelete(Question $question): void
     {
-        $id = $question->getKey();
-        QuestionOption::query()->where('question_id', $id)->delete();
-        DB::table('favourites')->where('question_id', $id)->delete();
-        DB::table('question_reports')->where('question_id', $id)->delete();
+        // Whole group: children first (parent FK is cascadeOnDelete,
+        // explicit deletes keep this correct with FK enforcement off).
+        $ids = $this->groupIds($question);
+        QuestionOption::query()->whereIn('question_id', $ids)->delete();
+        DB::table('favourites')->whereIn('question_id', $ids)->delete();
+        DB::table('question_reports')->whereIn('question_id', $ids)->delete();
+        DB::table('exam_questions')->whereIn('question_id', $ids)->delete();
+        Question::query()->whereIn('id', array_diff($ids, [(int) $question->getKey()]))->delete();
         $question->delete();
     }
 
@@ -309,8 +372,12 @@ class AdminQuestionController extends Controller
         AuditLogger::log($request, 'questions.imported', Question::class, null,
             ['count' => count($ids), 'defaults' => $plan['defaults'], 'reactivated' => $reactivated]);
 
+        $childrenImported = collect($validated)
+            ->sum(fn ($data) => is_array($data['questions'] ?? null) ? count($data['questions']) : 0);
+
         return response()->json([
             'imported' => count($ids),
+            'children_imported' => $childrenImported,
             'ids' => $ids,
             'import_batch_id' => (int) $batch->id,
             'preview' => false,
@@ -613,7 +680,15 @@ class AdminQuestionController extends Controller
             'ids.*' => ['integer', 'min:1'],
             'status' => ['required', Rule::in(self::STATUSES)],
         ]);
-        $updated = Question::query()->whereIn('id', $v['ids'])->update(['status' => $v['status']]);
+        // Passage groups move together: expand ids to parent+children.
+        $roots = Question::query()->whereIn('id', $v['ids'])
+            ->get(['id', 'parent_id'])
+            ->map(fn (Question $q) => $q->parent_id !== null ? (int) $q->parent_id : (int) $q->id)
+            ->unique()->all();
+        $groupIds = Question::query()
+            ->where(fn ($q) => $q->whereIn('id', $roots)->orWhereIn('parent_id', $roots))
+            ->pluck('id')->all();
+        $updated = Question::query()->whereIn('id', $groupIds)->update(['status' => $v['status']]);
         AuditLogger::log($request, 'questions.bulk_status', Question::class, null,
             ['status' => $v['status'], 'updated' => $updated]);
 
@@ -724,15 +799,46 @@ class AdminQuestionController extends Controller
         return $input;
     }
 
-    /** @param array<string, mixed> $input @return array<string, mixed> */
+    /**
+     * Validate one question payload (create / update / import item).
+     *
+     * Passage shape: type=passage, passage_en/passage_bn (at least one),
+     * optional passage_title_en/bn, body_en/body_bn = intro/instruction,
+     * and nested questions[] children — each an answerable question
+     * (single_choice/multiple_choice/true_false/numeric) with its own
+     * options/marks/explanation. Children inherit subject/chapter and,
+     * unless overridden, difficulty/access_scope/status/marks/
+     * negative_marks from the parent. Child errors are keyed
+     * questions.{childIndex}.{field} so import preview can point at
+     * the exact child. Legacy type aliases (mcq/single/multiple) are
+     * accepted and normalized to the canonical types.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
     private function validateQuestion(array $input, bool $creating = true, ?Question $existing = null): array
     {
         $input = $this->resolveCascadeSlugs($input, $creating);
         $req = $creating ? 'required' : 'sometimes';
         // Merged type (V-8): PATCH type alone is judged with stored fields.
-        $mergedType = (string) ($input['type'] ?? $existing?->type ?? 'single_choice');
+        $mergedType = Question::normalizeType((string) ($input['type'] ?? $existing?->type ?? 'single_choice'));
+        $isPassage = $mergedType === 'passage';
+        $existingChildren = ($existing !== null && $existing->isPassage())
+            ? $existing->children()->get()->keyBy('id') : collect();
 
-        $validator = Validator::make($input, [
+        $optionRules = fn (string $prefix): array => [
+            "{$prefix}options" => ['sometimes', 'array', 'max:10'],
+            "{$prefix}options.*.body_en" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.body_bn" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.text_en" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.text_bn" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.body" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.text" => ['sometimes', 'nullable', 'string', 'max:5000'],
+            "{$prefix}options.*.is_correct" => ["required_with:{$prefix}options", 'boolean'],
+            "{$prefix}options.*.sort_order" => ['sometimes', 'integer', 'min:0', 'max:100000'],
+        ];
+
+        $validator = Validator::make($input, array_merge([
             // track_id/level_id are check-only cascade picks: validated
             // against the subject ancestry, never stored on the question.
             'track_id' => ['sometimes', 'nullable', 'integer', 'min:1', Rule::exists('tracks', 'id')],
@@ -743,7 +849,7 @@ class AdminQuestionController extends Controller
             'subject_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
             'chapter_id' => ['sometimes', 'nullable', 'integer', 'min:1', Rule::exists('chapters', 'id')],
             'chapter_slug' => ['sometimes', 'nullable', 'string', 'max:255'],
-            'type' => [$creating ? 'sometimes' : 'sometimes', Rule::in(self::TYPES)],
+            'type' => ['sometimes', Rule::in(self::TYPES)],
             'difficulty' => ['sometimes', Rule::in(self::DIFFICULTIES)],
             'access_scope' => ['sometimes', Rule::in(self::ACCESS_SCOPES)],
             'status' => ['sometimes', Rule::in(self::STATUSES)],
@@ -752,34 +858,133 @@ class AdminQuestionController extends Controller
             'explanation_en' => ['sometimes', 'nullable', 'string', 'max:20000'],
             'explanation_bn' => ['sometimes', 'nullable', 'string', 'max:20000'],
             'marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
+            'negative_marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
             'numeric_answer' => ['sometimes', 'nullable', 'numeric'],
+            'numeric_tolerance' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:1000000'],
+            'numeric_unit' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'passage_title_en' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'passage_title_bn' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'passage_en' => ['sometimes', 'nullable', 'string', 'max:50000'],
+            'passage_bn' => ['sometimes', 'nullable', 'string', 'max:50000'],
+            'sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
             'image_attachment_id' => ['sometimes', 'nullable', 'integer', 'min:1', 'exists:attachments,id'],
             'image_url' => ['sometimes', 'nullable', 'string', 'max:2048', 'regex:/^(https:\/\/|\/)[^\s]*$/'],
             'source' => ['sometimes', 'nullable', 'string', 'max:255'],
             'tags' => ['sometimes', 'nullable', 'array', 'max:20'],
             'tags.*' => ['string', 'max:64'],
-            'negative_marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
-            // Choice questions need at least 2 options (V-8: 0-option MCQ
-            // entered the bank before); true_false exactly 2 (below).
-            'options' => [$mergedType === 'numeric' ? 'sometimes' : $req, 'array',
-                'min:'.($mergedType === 'numeric' ? 0 : 2), 'max:10'],
-            'options.*.body_en' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.body_bn' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.text_en' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.text_bn' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.body' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.text' => ['sometimes', 'nullable', 'string', 'max:5000'],
-            'options.*.is_correct' => ['required_with:options', 'boolean'],
-            'options.*.sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
-        ]);
+            // Nested passage children.
+            'questions' => ['sometimes', 'array', 'max:50'],
+            'questions.*.id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'questions.*.type' => ['sometimes', Rule::in(self::CHILD_TYPES)],
+            'questions.*.difficulty' => ['sometimes', Rule::in(self::DIFFICULTIES)],
+            'questions.*.access_scope' => ['sometimes', Rule::in(self::ACCESS_SCOPES)],
+            'questions.*.status' => ['sometimes', Rule::in(self::STATUSES)],
+            'questions.*.subject_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'questions.*.chapter_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'questions.*.body_en' => ['sometimes', 'nullable', 'string', 'max:20000'],
+            'questions.*.body_bn' => ['sometimes', 'nullable', 'string', 'max:20000'],
+            'questions.*.explanation_en' => ['sometimes', 'nullable', 'string', 'max:20000'],
+            'questions.*.explanation_bn' => ['sometimes', 'nullable', 'string', 'max:20000'],
+            'questions.*.marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
+            'questions.*.negative_marks' => ['sometimes', 'numeric', 'min:0', 'max:1000'],
+            'questions.*.numeric_answer' => ['sometimes', 'nullable', 'numeric'],
+            'questions.*.numeric_tolerance' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:1000000'],
+            'questions.*.numeric_unit' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'questions.*.sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
+            'questions.*.image_url' => ['sometimes', 'nullable', 'string', 'max:2048', 'regex:/^(https:\/\/|\/)[^\s]*$/'],
+            'questions.*.source' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'questions.*.tags' => ['sometimes', 'nullable', 'array', 'max:20'],
+            'questions.*.tags.*' => ['string', 'max:64'],
+        ], $optionRules(''), $optionRules('questions.*.')));
 
-        $validator->after(function ($validator) use ($input, $creating, $existing, $mergedType) {
-            if ($creating) {
-                $hasBody = collect(['body_en', 'body_bn'])
-                    ->contains(fn ($k) => isset($input[$k]) && trim((string) $input[$k]) !== '');
-                if (! $hasBody) {
-                    $validator->errors()->add('body_en', 'A question body (English or Bangla) is required.');
+        $validator->after(function ($validator) use ($input, $creating, $existing, $mergedType, $isPassage, $existingChildren) {
+            $errors = $validator->errors();
+
+            if (array_key_exists('parent_id', $input) && $input['parent_id'] !== null) {
+                $errors->add('parent_id', 'parent_id is not accepted directly; nest children under a passage questions[] array.');
+            }
+            // Type transitions that would orphan a group are refused.
+            if ($existing !== null && $existing->isPassage() && ! $isPassage
+                && $existingChildren->isNotEmpty()) {
+                $errors->add('type', 'A passage with child questions cannot change type; delete the passage group first.');
+            }
+            if ($existing !== null && $existing->parent_id !== null && $isPassage) {
+                $errors->add('type', 'A passage child cannot itself be a passage.');
+            }
+
+            if ($isPassage) {
+                $mergedPassageEn = array_key_exists('passage_en', $input) ? $input['passage_en'] : $existing?->passage_en;
+                $mergedPassageBn = array_key_exists('passage_bn', $input) ? $input['passage_bn'] : $existing?->passage_bn;
+                if (trim((string) $mergedPassageEn) === '' && trim((string) $mergedPassageBn) === '') {
+                    $errors->add('passage_en', 'A passage needs passage text (passage_en or passage_bn).');
                 }
+                if (! empty($input['options']) && is_array($input['options'])) {
+                    $errors->add('options', 'A passage parent has no options; put options on its child questions.');
+                }
+                $children = $input['questions'] ?? null;
+                if ($creating && (! is_array($children) || $children === [])) {
+                    $errors->add('questions', 'A passage needs at least one child question in questions[].');
+                }
+                if (! $creating && $existing !== null && ! $existing->isPassage()
+                    && (! is_array($children) || $children === [])) {
+                    $errors->add('questions', 'Converting to a passage needs at least one child question in questions[].');
+                }
+                if (is_array($children)) {
+                    if ($children === [] && ! $creating) {
+                        $errors->add('questions', 'A passage needs at least one child question; questions[] cannot be empty.');
+                    }
+                    $mergedSubject = $input['subject_id'] ?? $existing?->subject_id;
+                    $mergedChapter = array_key_exists('chapter_id', $input)
+                        ? $input['chapter_id'] : $existing?->chapter_id;
+                    $seenChildIds = [];
+                    foreach (array_values($children) as $i => $child) {
+                        if (! is_array($child) || array_is_list($child)) {
+                            $errors->add("questions.{$i}", 'Each child question must be an object.');
+                            continue;
+                        }
+                        if (! empty($child['questions'])) {
+                            $errors->add("questions.{$i}.questions", 'Passage children cannot contain nested questions.');
+                        }
+                        if (! empty($child['id'])) {
+                            $childId = (int) $child['id'];
+                            if (isset($seenChildIds[$childId])) {
+                                $errors->add("questions.{$i}.id", 'Duplicate child question id.');
+                            }
+                            $seenChildIds[$childId] = true;
+                            if (! $existingChildren->has($childId)) {
+                                $errors->add("questions.{$i}.id", 'Child question id does not belong to this passage.');
+                            }
+                        }
+                        // Children live in the parent's cascade.
+                        if (! empty($child['subject_id']) && $mergedSubject !== null
+                            && (int) $child['subject_id'] !== (int) $mergedSubject) {
+                            $errors->add("questions.{$i}.subject_id", 'Child subject must match the passage subject.');
+                        }
+                        if (! empty($child['chapter_id']) && $mergedChapter !== null
+                            && (int) $child['chapter_id'] !== (int) $mergedChapter) {
+                            $errors->add("questions.{$i}.chapter_id", 'Child chapter must match the passage chapter.');
+                        }
+                        $existingChild = ! empty($child['id'])
+                            ? $existingChildren->get((int) $child['id']) : null;
+                        $this->validateAnswerableShape(
+                            $validator, $child, "questions.{$i}.",
+                            Question::normalizeType((string) ($child['type'] ?? $existingChild?->type ?? 'single_choice')),
+                            $existingChild,
+                        );
+                    }
+                }
+            } else {
+                if (! empty($input['questions'])) {
+                    $errors->add('questions', 'questions[] children are only allowed on type=passage.');
+                }
+                if ($creating) {
+                    $hasBody = collect(['body_en', 'body_bn'])
+                        ->contains(fn ($k) => isset($input[$k]) && trim((string) $input[$k]) !== '');
+                    if (! $hasBody) {
+                        $errors->add('body_en', 'A question body (English or Bangla) is required.');
+                    }
+                }
+                $this->validateAnswerableShape($validator, $input, '', $mergedType, $existing, topLevel: true, creating: $creating);
             }
 
             // Chapter must belong to the subject — merged coherence
@@ -791,7 +996,7 @@ class AdminQuestionController extends Controller
             if (! empty($mergedChapter) && ! empty($mergedSubject)) {
                 $chapterSubject = DB::table('chapters')->where('id', $mergedChapter)->value('subject_id');
                 if ($chapterSubject !== null && (int) $chapterSubject !== (int) $mergedSubject) {
-                    $validator->errors()->add('chapter_id', 'Chapter does not belong to the subject.');
+                    $errors->add('chapter_id', 'Chapter does not belong to the subject.');
                 }
             }
             // Full cascade coherence: a supplied track/level pick must
@@ -803,31 +1008,14 @@ class AdminQuestionController extends Controller
                 $checkSubject = QuestionCascade::positiveInt($mergedSubject);
                 $checkChapter = QuestionCascade::positiveInt($mergedChapter);
                 foreach (QuestionCascade::check($cascadeTrack, $cascadeLevel, $checkSubject, $checkChapter) as $field => $message) {
-                    // Existence is the exists: rule's job, and the
-                    // chapter/subject pair is reported just above.
                     if (str_contains($message, 'does not exist')
                         || $message === 'Chapter does not belong to the subject.') {
                         continue;
                     }
-                    if (! $validator->errors()->has($field)) {
-                        $validator->errors()->add($field, $message);
+                    if (! $errors->has($field)) {
+                        $errors->add($field, $message);
                     }
                 }
-            }
-            // Numeric needs an answer in merged state (PATCH-to-numeric too).
-            $mergedNumeric = array_key_exists('numeric_answer', $input)
-                ? $input['numeric_answer'] : $existing?->numeric_answer;
-            if ($mergedType === 'numeric' && ($mergedNumeric === null || $mergedNumeric === '')) {
-                $validator->errors()->add('numeric_answer', 'Numeric questions need numeric_answer.');
-            }
-            // Choice type needs >=2 options in merged state.
-            if ($mergedType !== 'numeric' && ! array_key_exists('options', $input) && $existing !== null
-                && $existing->options()->count() < 2) {
-                $validator->errors()->add('options', 'Choice questions need at least two options.');
-            }
-            if ($mergedType === 'true_false' && isset($input['options'])
-                && is_array($input['options']) && count($input['options']) !== 2) {
-                $validator->errors()->add('options', 'True/false questions need exactly two options.');
             }
             // Image attachment scope (V-7/V-8): own (or content-manager),
             // question_image purpose, verified, unused or already this
@@ -842,33 +1030,155 @@ class AdminQuestionController extends Controller
                     || ($existing !== null && $att->linked_to === 'question:'.$existing->id));
                 if ($att === null || $att->purpose !== 'question_image'
                     || $att->status !== 'verified' || ! $ownOrManager || ! $unusedOrMine) {
-                    $validator->errors()->add('image_attachment_id', 'Image must be your verified question image and not already used elsewhere.');
-                }
-            }
-
-            $options = $input['options'] ?? null;
-            if (is_array($options) && $options !== []) {
-                foreach ($options as $i => $option) {
-                    $hasText = is_array($option) && collect(['body_en', 'body_bn', 'text_en', 'text_bn', 'body', 'text'])
-                        ->contains(fn ($k) => isset($option[$k]) && trim((string) $option[$k]) !== '');
-                    if (! $hasText) {
-                        $validator->errors()->add("options.{$i}.body_en", 'Each option needs text (English or Bangla).');
-                    }
-                }
-
-                $correct = collect($options)->filter(fn ($o) => is_array($o) && filter_var($o['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN))->count();
-                $type = $mergedType;
-
-                if ($correct === 0) {
-                    $validator->errors()->add('options', 'At least one option must be correct.');
-                }
-                if (in_array($type, ['single_choice', 'mcq', 'single', 'true_false'], true) && $correct > 1) {
-                    $validator->errors()->add('options', 'A single-choice question must have exactly one correct option.');
+                    $errors->add('image_attachment_id', 'Image must be your verified question image and not already used elsewhere.');
                 }
             }
         });
 
-        return $validator->validate();
+        $data = $validator->validate();
+
+        return $this->normalizeValidated($data, $input, $creating, $existing, $mergedType, $existingChildren);
+    }
+
+    /**
+     * Answerable-shape checks shared by a standalone question and each
+     * passage child: body present, numeric answer, option count and
+     * correct-option rules for the (canonical) type. $prefix is '' or
+     * "questions.{i}." so errors point at the exact child.
+     *
+     * @param  array<string, mixed>  $item
+     */
+    private function validateAnswerableShape($validator, array $item, string $prefix, string $type, ?Question $existing = null, bool $topLevel = false, bool $creating = true): void
+    {
+        $errors = $validator->errors();
+
+        if ($prefix !== '' || $creating) {
+            $hasBody = collect(['body_en', 'body_bn'])
+                ->contains(fn ($k) => isset($item[$k]) && trim((string) $item[$k]) !== '')
+                || ($existing !== null && trim((string) $existing->body_en) !== '');
+            if (! $hasBody) {
+                $errors->add("{$prefix}body_en", 'A question body (English or Bangla) is required.');
+            }
+        }
+
+        $mergedNumeric = array_key_exists('numeric_answer', $item)
+            ? $item['numeric_answer'] : $existing?->numeric_answer;
+        if ($type === 'numeric' && ($mergedNumeric === null || $mergedNumeric === '')) {
+            $errors->add("{$prefix}numeric_answer", 'Numeric questions need numeric_answer.');
+        }
+
+        $options = $item['options'] ?? null;
+        if ($type === 'numeric') {
+            return;
+        }
+        if (! is_array($options) || $options === []) {
+            // Merged state: an update may keep stored options.
+            if ($existing === null || $existing->options()->count() < 2) {
+                $errors->add("{$prefix}options", 'Choice questions need at least two options.');
+            }
+
+            return;
+        }
+        if (count($options) < 2) {
+            $errors->add("{$prefix}options", 'Choice questions need at least two options.');
+        }
+        if ($type === 'true_false' && count($options) !== 2) {
+            $errors->add("{$prefix}options", 'True/false questions need exactly two options.');
+        }
+        foreach (array_values($options) as $i => $option) {
+            $hasText = is_array($option) && collect(['body_en', 'body_bn', 'text_en', 'text_bn', 'body', 'text'])
+                ->contains(fn ($k) => isset($option[$k]) && trim((string) $option[$k]) !== '');
+            if (! $hasText) {
+                $errors->add("{$prefix}options.{$i}.body_en", 'Each option needs text (English or Bangla).');
+            }
+        }
+        $correct = collect($options)
+            ->filter(fn ($o) => is_array($o) && filter_var($o['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN))
+            ->count();
+        if ($correct === 0) {
+            $errors->add("{$prefix}options", 'At least one option must be correct.');
+        }
+        if (in_array($type, ['single_choice', 'true_false'], true) && $correct > 1) {
+            $errors->add("{$prefix}options", 'A single-choice question must have exactly one correct option.');
+        }
+    }
+
+    /**
+     * Canonicalize validated data: alias types, passage intro fallback,
+     * and child cascade defaults (subject/chapter/difficulty/access/
+     * status/marks/negative inherit from the parent unless overridden;
+     * an existing child being updated keeps its own stored values).
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function normalizeValidated(array $data, array $input, bool $creating, ?Question $existing, string $mergedType, $existingChildren): array
+    {
+        if (array_key_exists('type', $data) || $creating) {
+            $data['type'] = $mergedType;
+        }
+        if ($mergedType !== 'passage') {
+            unset($data['questions']);
+
+            return $data;
+        }
+
+        // Parent is stimulus only: no own answer, marks default 0
+        // (a supplied parent marks value is the per-child default).
+        $data['numeric_answer'] = null;
+        $data['numeric_tolerance'] = null;
+        $data['numeric_unit'] = null;
+        unset($data['options']);
+        if ($creating && trim((string) ($data['body_en'] ?? '')) === ''
+            && trim((string) ($data['body_bn'] ?? '')) === '') {
+            $data['body_en'] = $data['passage_title_en']
+                ?? 'Read the passage and answer the questions.';
+            $data['body_bn'] = $data['passage_title_bn']
+                ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
+        }
+
+        if (isset($data['questions']) && is_array($data['questions'])) {
+            $parentSubject = $data['subject_id'] ?? $existing?->subject_id;
+            $parentChapter = array_key_exists('chapter_id', $data)
+                ? $data['chapter_id'] : $existing?->chapter_id;
+            $parentMarks = isset($data['marks']) && (float) $data['marks'] > 0
+                ? $data['marks'] : null;
+            $children = [];
+            foreach (array_values($data['questions']) as $i => $child) {
+                $existingChild = ! empty($child['id'])
+                    ? $existingChildren->get((int) $child['id']) : null;
+                $child['type'] = Question::normalizeType(
+                    (string) ($child['type'] ?? $existingChild?->type ?? 'single_choice'));
+                $child['subject_id'] = $parentSubject;
+                $child['chapter_id'] = $parentChapter;
+                $child['difficulty'] ??= $existingChild?->difficulty ?? $data['difficulty'] ?? $existing?->difficulty ?? 'medium';
+                // Access scope is a group property (entitlement is
+                // checked on the parent), as is status when the
+                // parent payload sets it.
+                $child['access_scope'] = $data['access_scope'] ?? $existing?->access_scope
+                    ?? $child['access_scope'] ?? 'free';
+                $child['status'] = $data['status'] ?? $child['status']
+                    ?? $existingChild?->status ?? $existing?->status ?? 'draft';
+                $child['marks'] ??= $existingChild !== null ? (float) $existingChild->marks
+                    : ($parentMarks ?? 1);
+                $child['negative_marks'] ??= $existingChild !== null ? (float) $existingChild->negative_marks
+                    : ($data['negative_marks'] ?? $existing?->negative_marks ?? 0);
+                $child['sort_order'] ??= $existingChild?->sort_order ?? $i;
+                if ($child['type'] !== 'numeric') {
+                    $child['numeric_answer'] = $child['numeric_answer'] ?? $existingChild?->numeric_answer;
+                }
+                $children[] = $child;
+            }
+            $data['questions'] = $children;
+        }
+        // A supplied parent marks value was only the per-child
+        // default; the parent row itself carries no marks.
+        if (array_key_exists('marks', $data) || $creating) {
+            $data['marks'] = 0;
+        }
+
+        return $data;
     }
 
     /** Atomically claim the question image for this question (V-7). */
@@ -947,25 +1257,116 @@ class AdminQuestionController extends Controller
             $attributes['created_by'] = auth()->id();
         }
         $question->forceFill($attributes)->save();
-        $this->createOptions($question, $data['options'] ?? []);
+        if ($question->isPassage()) {
+            foreach (array_values($data['questions'] ?? []) as $i => $child) {
+                $this->createChild($question, $child, $i);
+            }
+        } else {
+            $this->createOptions($question, $data['options'] ?? []);
+        }
 
         return $question;
+    }
+
+    /** @param array<string, mixed> $child */
+    private function createChild(Question $parent, array $child, int $index): Question
+    {
+        unset($child['id']);
+        $child['parent_id'] = (int) $parent->getKey();
+        $child['sort_order'] ??= $index;
+        $model = new Question;
+        $attributes = $this->writableQuestion($child);
+        if (auth()->id() !== null) {
+            $attributes['created_by'] = auth()->id();
+        }
+        $model->forceFill($attributes)->save();
+        $this->createOptions($model, $child['options'] ?? []);
+
+        return $model;
+    }
+
+    /**
+     * Replace a passage's children from an update payload. Children
+     * matched by id update in place (options replaced when supplied);
+     * new children are created; omitted children are deleted — or
+     * archived when students already attempted them, so result history
+     * (attempt_questions restrictOnDelete) is never destroyed. An
+     * archived omitted child leaves the live group.
+     *
+     * @param  list<array<string, mixed>>  $children
+     */
+    private function syncChildren(Question $parent, array $children): void
+    {
+        $existing = $parent->children()->get()->keyBy('id');
+        $keptIds = [];
+        foreach (array_values($children) as $i => $child) {
+            $childId = ! empty($child['id']) ? (int) $child['id'] : null;
+            if ($childId !== null && $existing->has($childId)) {
+                $model = $existing->get($childId);
+                $keptIds[] = $childId;
+                unset($child['id']);
+                $child['parent_id'] = (int) $parent->getKey();
+                $child['sort_order'] ??= $i;
+                $model->forceFill($this->writableQuestion($child, creating: false))->save();
+                if (array_key_exists('options', $child) && is_array($child['options'])) {
+                    QuestionOption::query()->where('question_id', $childId)->delete();
+                    $this->createOptions($model, $child['options']);
+                }
+            } else {
+                $keptIds[] = (int) $this->createChild($parent, $child, $i)->getKey();
+            }
+        }
+        foreach ($existing as $childId => $model) {
+            if (in_array((int) $childId, $keptIds, true)) {
+                continue;
+            }
+            if (DB::table('attempt_questions')->where('question_id', $childId)->exists()) {
+                $model->forceFill(['status' => 'archived'])->save();
+            } else {
+                QuestionOption::query()->where('question_id', $childId)->delete();
+                DB::table('favourites')->where('question_id', $childId)->delete();
+                DB::table('question_reports')->where('question_id', $childId)->delete();
+                DB::table('exam_questions')->where('question_id', $childId)->delete();
+                $model->delete();
+            }
+        }
+    }
+
+    /**
+     * Passage update without questions[]: cascade fields the payload
+     * changed (subject/chapter/difficulty/access_scope) propagate to
+     * children so the group never splits across taxonomy or scopes.
+     * Status propagation is handled by the caller for every member.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function propagateToChildren(Question $parent, array $data): void
+    {
+        $updates = array_intersect_key($data, array_flip(
+            ['subject_id', 'chapter_id', 'difficulty', 'access_scope']));
+        if ($updates !== []) {
+            Question::query()->where('parent_id', $parent->getKey())->update($updates);
+        }
     }
 
     /** @param array<string, mixed> $data @return array<string, mixed> */
     private function writableQuestion(array $data, bool $creating = true): array
     {
-        unset($data['options'], $data['track_id'], $data['level_id'],
+        unset($data['options'], $data['questions'], $data['track_id'], $data['level_id'],
             $data['track_slug'], $data['level_slug'],
             $data['subject_slug'], $data['chapter_slug']);
+        if (isset($data['type'])) {
+            $data['type'] = Question::normalizeType((string) $data['type']);
+        }
         if ($creating) {
             // Defaults on create only: PATCH must never reset fields (S-40).
+            // A passage parent itself carries no marks.
             $data += [
                 'type' => 'single_choice',
                 'difficulty' => 'medium',
                 'access_scope' => 'free',
                 'status' => 'draft',
-                'marks' => 1,
+                'marks' => ($data['type'] ?? null) === 'passage' ? 0 : 1,
                 'negative_marks' => 0,
             ];
         }
@@ -1039,6 +1440,36 @@ class AdminQuestionController extends Controller
             ->map(fn (QuestionOption $o) => $o->attributesToArray())
             ->values()
             ->all();
+        $data['type'] = Question::normalizeType((string) $question->type);
+        $data['parent_id'] = $question->parent_id !== null ? (int) $question->parent_id : null;
+
+        if ($question->isPassage()) {
+            $children = $question->relationLoaded('children')
+                ? $question->children
+                : $question->children()->with('options')->get();
+            $serializedChildren = $children
+                ->map(fn (Question $child) => $this->serialize($child))
+                ->values()->all();
+            $data['questions'] = $serializedChildren;
+            $data['children'] = $serializedChildren;
+            $data['child_count'] = count($serializedChildren);
+            $data['total_marks'] = round(
+                collect($serializedChildren)->sum(fn ($c) => (float) ($c['marks'] ?? 0)), 2);
+            $data['passage'] = \App\Support\StudentQuestionSerializer::passagePayload($question);
+        } elseif ($question->parent_id !== null) {
+            $parent = $question->relationLoaded('parent')
+                ? $question->parent
+                : $question->parent()->first();
+            $data['passage'] = \App\Support\StudentQuestionSerializer::passagePayload($parent);
+            if ($parent !== null) {
+                $data['passage_title_en'] = $parent->passage_title_en;
+                $data['passage_title_bn'] = $parent->passage_title_bn;
+                $data['passage_en'] = $parent->passage_en;
+                $data['passage_bn'] = $parent->passage_bn;
+            }
+        } else {
+            $data['passage'] = null;
+        }
 
         return $data;
     }
