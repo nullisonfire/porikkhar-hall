@@ -28,9 +28,32 @@ class CatalogController extends Controller
         return $this->listing($request, Track::query(), maxPerPage: 200);
     }
 
-    /** GET /catalog/tree — active tracks>levels>subjects>chapters, one payload. */
-    public function tree(): JsonResponse
+    /**
+     * GET /catalog/tree — active tracks>levels>subjects>chapters, one payload.
+     * Level nodes carry per-user `unlocked`: free level, staff, or an
+     * active subscription covering the level (level_id null = all
+     * levels) — the same entitlement LearningController applies to
+     * subscription questions, so catalog gates can never disagree with
+     * the exam pool. Signed-in responses are private/no-store: a
+     * shared cache must never serve one user's unlocked flags to
+     * another (or a guest's locked flags to a subscriber).
+     */
+    public function tree(Request $request): JsonResponse
     {
+        $user = $request->user();
+        $coveredAll = false;
+        $coveredLevels = [];
+        if ($user !== null) {
+            if (in_array($user->role, ['admin', 'root'], true)) {
+                $coveredAll = true;
+            } else {
+                $levelIds = \App\Models\Subscription::query()
+                    ->where('user_id', $user->id)->active()->pluck('level_id');
+                $coveredAll = $levelIds->contains(null);
+                $coveredLevels = $levelIds->filter(fn ($id) => $id !== null)
+                    ->map(fn ($id) => (int) $id)->all();
+            }
+        }
         $tracks = Track::query()->where('is_active', true)->orderBy('sort_order')->orderBy('id')
             ->with(['levels' => fn ($q) => $q->where('is_active', true)->orderBy('sort_order')->orderBy('id')
                 ->with(['subjects' => fn ($q2) => $q2->where('is_active', true)->orderBy('sort_order')->orderBy('id')
@@ -60,7 +83,7 @@ class CatalogController extends Controller
         } catch (Throwable) {
             $subjectCounts = [];
         }
-        $node = function ($m, ?string $childKey = null, $children = null, ?int $questionsCount = null) use ($chapterCounts): array {
+        $node = function ($m, ?string $childKey = null, $children = null, ?int $questionsCount = null) use ($chapterCounts, $coveredAll, $coveredLevels): array {
             $data = ['id' => (int) $m->id, 'name_en' => $m->name_en, 'name_bn' => $m->name_bn,
                 'slug' => $m->slug ?? null, 'sort_order' => (int) ($m->sort_order ?? 0)];
             $data['questions_count'] = $questionsCount
@@ -69,7 +92,11 @@ class CatalogController extends Controller
             foreach (['track_id','level_id','subject_id'] as $fk) {
                 if (isset($m->$fk)) $data[$fk] = (int) $m->$fk;
             }
-            if (isset($m->is_free)) $data['is_free'] = (bool) $m->is_free;
+            if (isset($m->is_free)) {
+                $data['is_free'] = (bool) $m->is_free;
+                $data['unlocked'] = $data['is_free'] || $coveredAll
+                    || in_array((int) $m->id, $coveredLevels, true);
+            }
             if ($childKey !== null) $data[$childKey] = $children;
             return $data;
         };
@@ -85,7 +112,8 @@ class CatalogController extends Controller
             ))->all(),
             $track->levels->sum($levelCount),
         ))->all();
-        return response()->json(['data' => $data])->header('Cache-Control', 'public, max-age=300');
+        return response()->json(['data' => $data])->header('Cache-Control',
+            $user !== null ? 'private, no-store' : 'public, max-age=300');
     }
 
     public function levels(Request $request): JsonResponse

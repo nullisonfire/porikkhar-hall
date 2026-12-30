@@ -422,6 +422,7 @@ export const enExtra: Record<ExtraKey, string> = {
   'catalog.chaptersCount': '{count} chapters',
   'catalog.questionsCount': '{count} questions',
   'catalog.locked': 'Plan required',
+  'catalog.unlocked': 'Unlocked',
   'catalog.unlock': 'See plans to unlock',
   'catalog.levelDetail': 'Subjects in this level',
   'catalog.subjectDetail': 'Chapters',

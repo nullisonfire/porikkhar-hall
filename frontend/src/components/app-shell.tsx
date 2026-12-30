@@ -194,11 +194,12 @@ function usePlanChip(): { label: string; href: string } | null {
       .then((d) => {
         if (!live) return;
         const items = unwrapList(d).items as Rec[];
+        const expiry = (s: Rec) => s.expires_at ?? s.ends_at;
         const activeSub = items.find((s) => ['active', 'approved'].includes(str(s.status))
-          && (!s.ends_at || new Date(str(s.ends_at)).getTime() > Date.now()));
-        if (activeSub?.ends_at) {
+          && (!expiry(s) || new Date(str(expiry(s))).getTime() > Date.now()));
+        if (activeSub && expiry(activeSub)) {
           const date = new Intl.DateTimeFormat(locale === 'bn' ? 'bn-BD' : 'en-GB',
-            { dateStyle: 'medium' }).format(new Date(str(activeSub.ends_at)));
+            { dateStyle: 'medium' }).format(new Date(str(expiry(activeSub))));
           setLabel(t('shell.planUntil', { date }));
         } else setLabel(t('shell.planFree'));
       })

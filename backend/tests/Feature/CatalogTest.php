@@ -108,4 +108,46 @@ class CatalogTest extends TestCase
         $this->assertContains('Hello', $titles);
         $this->assertNotContains('Future', $titles);
     }
+
+    public function test_tree_level_unlocked_reflects_subscription_entitlement(): void
+    {
+        $paid = $this->makeCatalog();
+        $paid['level']->update(['is_free' => false]);
+        $free = $this->makeCatalog();
+        $unlockedFor = function () use ($paid, $free) {
+            $levels = collect($this->getJson('/api/catalog/tree')->json('data'))
+                ->flatMap(fn ($t) => $t['levels'])->keyBy('id');
+            return [(bool) $levels[$paid['level']->id]['unlocked'],
+                (bool) $levels[$free['level']->id]['unlocked']];
+        };
+
+        // Guest: paid locked, free unlocked, public cache.
+        $this->assertSame([false, true], $unlockedFor());
+        $this->assertStringContainsString('public',
+            (string) $this->getJson('/api/catalog/tree')->headers->get('Cache-Control'));
+
+        // No plan / wrong level / expired: still locked.
+        $student = $this->makeUser();
+        $this->actingAs($student);
+        $this->assertSame([false, true], $unlockedFor());
+        $this->giveSubscription($student, $free['level']->id);
+        $this->assertSame([false, true], $unlockedFor());
+        $expired = $this->giveSubscription($student, $paid['level']->id);
+        $expired->update(['expires_at' => now()->subDay()]);
+        $this->assertSame([false, true], $unlockedFor());
+
+        // Covering active plan unlocks; response must not be shared-cached.
+        $expired->update(['expires_at' => now()->addDays(30)]);
+        $this->assertSame([true, true], $unlockedFor());
+        $this->assertStringContainsString('private',
+            (string) $this->getJson('/api/catalog/tree')->headers->get('Cache-Control'));
+
+        // All-levels plan (level_id null) and staff unlock everything.
+        $allLevels = $this->makeUser();
+        $this->giveSubscription($allLevels, null);
+        $this->actingAs($allLevels);
+        $this->assertSame([true, true], $unlockedFor());
+        $this->actingAs($this->makeUser('root'));
+        $this->assertSame([true, true], $unlockedFor());
+    }
 }

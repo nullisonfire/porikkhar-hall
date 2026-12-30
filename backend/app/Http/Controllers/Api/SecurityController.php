@@ -92,12 +92,16 @@ class SecurityController extends Controller
         'sessions_revoked_by_admin' => ['All sessions signed out by admin', 'অ্যাডমিন সব সেশন বন্ধ করেছেন'],
         'sessions_revoked_global' => ['All sessions signed out (emergency)', 'সব সেশন বন্ধ (জরুরি)'],
         'ip_restriction_created' => ['IP restriction created', 'IP সীমাবদ্ধতা তৈরি'],
+        'permission_denied' => ['Permission denied', 'অনুমতি প্রত্যাখ্যাত'],
+        'ip_blocked' => ['Blocked IP attempt', 'বন্ধ IP থেকে চেষ্টা'],
+        'payment_sender_mismatch' => ['Payment sender mismatch', 'পেমেন্ট প্রেরকের অমিল'],
     ];
 
     private function serializeEvent(SecurityEvent $e): array
     {
-        [$labelEn, $labelBn] = self::EVENT_LABELS[$e->type]
-            ?? [\Illuminate\Support\Str::headline(str_replace('_', ' ', (string) $e->type)), (string) $e->type];
+        // Unknown codes: humanized label both locales, never raw snake_case.
+        $human = \Illuminate\Support\Str::headline(str_replace('_', ' ', (string) $e->type));
+        [$labelEn, $labelBn] = self::EVENT_LABELS[$e->type] ?? [$human, $human];
 
         return [
             'id' => (int) $e->id, 'type' => $e->type, 'code' => $e->type,

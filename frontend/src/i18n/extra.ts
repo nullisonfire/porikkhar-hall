@@ -422,6 +422,7 @@ export const bnExtra = {
   'catalog.chaptersCount': '{count}টি অধ্যায়',
   'catalog.questionsCount': '{count}টি প্রশ্ন',
   'catalog.locked': 'প্ল্যান প্রয়োজন',
+  'catalog.unlocked': 'আনলক করা',
   'catalog.unlock': 'আনলক করতে প্ল্যান দেখুন',
   'catalog.levelDetail': 'স্তরের বিষয়সমূহ',
   'catalog.subjectDetail': 'অধ্যায়সমূহ',

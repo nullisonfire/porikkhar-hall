@@ -928,12 +928,12 @@ class ExamService
             ->join('subjects', 'subjects.id', '=', 'questions.subject_id')
             ->select('questions.*')
             ->where(function ($q) use ($hasAllAccess, $coveredLevels): void {
-                $q->where('questions.access_scope', 'free');
+                $q->whereIn('questions.access_scope', ['free', 'public']);
                 if ($hasAllAccess) {
-                    $q->orWhere('questions.access_scope', 'subscription');
+                    $q->orWhereIn('questions.access_scope', ['subscription', 'premium', 'paid']);
                 } elseif ($coveredLevels !== []) {
                     $q->orWhere(function ($sub) use ($coveredLevels): void {
-                        $sub->where('questions.access_scope', 'subscription')
+                        $sub->whereIn('questions.access_scope', ['subscription', 'premium', 'paid'])
                             ->whereIn('subjects.level_id', $coveredLevels);
                     });
                 }

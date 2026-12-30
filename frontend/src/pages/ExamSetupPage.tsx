@@ -209,7 +209,9 @@ export function ExamSetupPage() {
                 <h2 className="ds-panel-title">{t('setup.scopeTitle')}</h2>
                 {level && (level.is_free === true
                   ? <Badge tone="success" icon="checkCircle">{t('setup.freeLevel')}</Badge>
-                  : <Badge tone="warning" icon="crown">{t('setup.premiumLevel')}</Badge>)}
+                  : level.unlocked === true
+                    ? <Badge tone="success" icon="unlock">{t('catalog.unlocked')}</Badge>
+                    : <Badge tone="warning" icon="crown">{t('setup.premiumLevel')}</Badge>)}
               </div>
               <Field labelKey="setup.track">
                 <select value={str(track?.id)} required
@@ -225,7 +227,9 @@ export function ExamSetupPage() {
                   {levels.map((x) => (
                     <option key={str(x.id)} value={str(x.id)}>
                       {localized(x, 'name', locale)}{x.is_free === true
-                        ? ` · ${t('common.free')}` : ` · ${t('setup.premiumLevel')}`}
+                        ? ` · ${t('common.free')}`
+                        : x.unlocked === true
+                          ? ` · ${t('catalog.unlocked')}` : ` · ${t('setup.premiumLevel')}`}
                     </option>
                   ))}
                 </select>
@@ -440,7 +444,7 @@ export function ExamSetupPage() {
               {subject ? ` · ${localized(subject, 'name', locale)}` : ''}
               {' — '}
               {t('setup.summaryLine', {
-                count: fmt(locale, count), minutes: fmt(locale, duration),
+                count: fmt(locale, eligible !== null ? Math.min(count, eligible) : count), minutes: fmt(locale, duration),
                 mode: t(mode === 'practice' ? 'exam.modePractice' : 'exam.modeExam'),
               })}
             </p>

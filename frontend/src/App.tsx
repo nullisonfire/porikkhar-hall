@@ -179,7 +179,7 @@ function routeTitleKey(pathname: string): MessageKey {
 }
 
 function Shell() {
-  const { t, me, path, online, locale, site, siteName, navigate } = useApp();
+  const { t, me, authLoading, path, online, locale, site, siteName, navigate } = useApp();
   const pathname = path.split('?')[0].replace(/\/+$/, '') || '/';
   useMotionPreference();
   const [unread, setUnread] = useState(0);
@@ -303,7 +303,7 @@ function Shell() {
       navigate(authLandingPath(me?.user.role, path.split('?')[1] ?? ''), true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shouldAuthRedirect]);
+  }, [shouldAuthRedirect, pathname, me]);
 
   // Splash until first /site resolves: no flash of frontend that then
   // swaps to the maintenance screen. refreshSite marks loaded on error.
@@ -335,7 +335,7 @@ function Shell() {
       </>
     );
   }
-  if (shouldAuthRedirect) {
+  if (shouldAuthRedirect || (isAuth && authLoading)) {
     return (
       <main id="main" className="wrap" tabIndex={-1}>
         <Skeleton rows={4} />

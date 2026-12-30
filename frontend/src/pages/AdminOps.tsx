@@ -762,8 +762,8 @@ const SITE_JSON_EXAMPLES: Record<string, string> = {
 };
 
 export function SiteSettingsSection() {
-  const { t, locale, refreshSite } = useApp();
-  const { variant, toast } = useConsole();
+  const { t, locale, refreshSite, navigate } = useApp();
+  const { variant, toast, isRoot } = useConsole();
   const { run, busy } = useAction();
   const [rows, setRows] = useState<Rec[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -810,6 +810,14 @@ export function SiteSettingsSection() {
   const groups = [...new Set(rows.map((r) => str(r.group) || str(r.key).split('.')[0]))];
   return (
     <div>
+      {isRoot && (
+        <p className="u-row u-mb-4">
+          <Button variant="secondary" icon="type"
+            onClick={() => navigate('/root/appearance')}>
+            {t('adm.sec.appearance')}
+          </Button>
+        </p>
+      )}
       <p className="u-text-2 u-small u-mb-2">{t('adm.site.hint')}</p>
       <p className="u-text-2 u-small u-mb-4">{t('adm.site.roundTripHint')}</p>
       {groups.map((group) => {

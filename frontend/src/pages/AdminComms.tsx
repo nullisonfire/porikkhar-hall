@@ -17,6 +17,8 @@ import {
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
+import { uploadFile } from './student-shared';
+import type { UploadedFile } from './student-shared';
 
 // --- Announcements ----------------------------------------------------------------
 export function AnnouncementsSection() {
@@ -531,6 +533,9 @@ function ConversationView({ conversation, onClose, onChanged }: {
   const { run, busy } = useAction();
   const [messages, setMessages] = useState<Rec[] | null>(null);
   const [draft, setDraft] = useState('');
+  const [pendingFile, setPendingFile] = useState<UploadedFile | null>(null);
+  const [recording, setRecording] = useState(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
   const [showCanned, setShowCanned] = useState(false);
   const [note, setNote] = useState(str(conversation.internal_note));
   const saveNote = async () => {
@@ -607,10 +612,43 @@ function ConversationView({ conversation, onClose, onChanged }: {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [messages]);
   const send = async () => {
-    if (!draft.trim()) return;
+    if (!draft.trim() && !pendingFile) return;
     const ok = await run(() => api(`/support/conversations/${str(conversation.id)}/messages`,
-      { method: 'POST', body: { body: draft.trim() } }), 'common.doneOk');
-    if (ok) { setDraft(''); load(); onChanged(); }
+      { method: 'POST', body: { body: draft.trim() || undefined, attachment_id: pendingFile?.id } }), 'common.doneOk');
+    if (ok) { setDraft(''); setPendingFile(null); load(); onChanged(); }
+  };
+  const attach = async (file: File) => {
+    const ok = await run(async () => { setPendingFile(await uploadFile(file, 'support')); }, 'stu.uploadedOk');
+    if (!ok) setPendingFile(null);
+  };
+  // Voice note for staff too: mic click prompts for permission first;
+  // denial/unsupported surfaces through the action toast.
+  const toggleVoice = async () => {
+    if (recording) { recorderRef.current?.stop(); return; }
+    const ok = await run(async () => {
+      if (!window.isSecureContext || typeof MediaRecorder === 'undefined'
+        || !navigator.mediaDevices?.getUserMedia) throw new Error(t('support.voiceUnsupported'));
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = ['audio/webm', 'audio/ogg', 'audio/mp4']
+        .find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        setRecording(false);
+        const type = recorder.mimeType || 'audio/webm';
+        const ext = type.includes('ogg') ? 'ogg' : type.includes('mp4') ? 'm4a' : 'webm';
+        const up = await uploadFile(new File(chunks, `voice-note.${ext}`, { type }), 'support');
+        await api(`/support/conversations/${str(conversation.id)}/messages`,
+          { method: 'POST', body: { attachment_id: up.id } });
+        load(); onChanged();
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+    }, 'support.voiceStart');
+    if (!ok) setRecording(false);
   };
   const act = async (action: 'assign' | 'close' | 'reopen', body: Rec = {}) => {
     const ok = await run(() => api(
@@ -705,11 +743,21 @@ function ConversationView({ conversation, onClose, onChanged }: {
             aria-label={t('adm.reply')}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') void send(); }} />
+          <label className="btn secondary icon-only" aria-label={t('support.attach')}>
+            <Icon name="paperclip" size={18} />
+            <input type="file" hidden onChange={(e) => {
+              const f = e.target.files?.[0]; if (f) void attach(f); e.target.value = '';
+            }} />
+          </label>
+          <Button variant="secondary" icon={recording ? 'x' : 'mic'}
+            aria-label={recording ? t('support.voiceStop') : t('support.voiceStart')}
+            onClick={() => void toggleVoice()} />
           <Button variant="secondary" icon="message" onClick={() => setShowCanned((v) => !v)}>
             {t('adm.support.canned')}
           </Button>
-          <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim()}
+          <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim() && !pendingFile}
             onClick={() => void send()}>{t('adm.send')}</Button>
+          {pendingFile && <span className="u-meta">{pendingFile.name}</span>}
         </div>
       )}
     </Modal>

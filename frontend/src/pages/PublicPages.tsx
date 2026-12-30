@@ -24,17 +24,21 @@ import type { MessageKey } from '../i18n/messages';
 // --- Catalog tree (GET /catalog/tree, cached per session) -------------------
 export interface TreeNode {
   id: number; name_bn: string; name_en: string; slug?: string | null;
-  is_free?: boolean; question_count?: number;
+  is_free?: boolean; unlocked?: boolean; question_count?: number;
   levels?: TreeNode[]; subjects?: TreeNode[]; chapters?: TreeNode[];
 }
 let treeCache: TreeNode[] | null = null;
+let treeCacheOwner: string | null = null;
 export function useCatalogTree() {
-  const [tracks, setTracks] = useState<TreeNode[] | null>(treeCache);
+  const { me } = useApp();
+  const owner = me ? String(me.user.id) : 'guest';
+  const [tracks, setTracks] = useState<TreeNode[] | null>(
+    treeCacheOwner === owner ? treeCache : null);
   const [error, setError] = useState<unknown>(null);
   const load = () => {
     setError(null);
     api<{ data: TreeNode[] }>('/catalog/tree')
-      .then((d) => { treeCache = d.data ?? []; setTracks(treeCache); })
+      .then((d) => { treeCache = d.data ?? []; treeCacheOwner = owner; setTracks(treeCache); })
       .catch((e: unknown) => {
         // Older backend without /tree: assemble from the three listings.
         Promise.all([
@@ -44,6 +48,7 @@ export function useCatalogTree() {
         ]).then(([tr, lv, sb]) => {
           const levels = unwrapList(lv).items as Rec[];
           const subjects = unwrapList(sb).items as Rec[];
+          treeCacheOwner = owner;
           treeCache = (unwrapList(tr).items as Rec[]).map((track) => ({
             ...(track as unknown as TreeNode),
             levels: levels.filter((l) => num(l.track_id) === num(track.id)).map((level) => ({
@@ -56,7 +61,10 @@ export function useCatalogTree() {
         }).catch(() => setError(e));
       });
   };
-  useEffect(() => { if (!treeCache) load(); }, []);
+  // Entitlement is per-user: refetch when the signed-in user changes
+  // (login, logout, plan purchase refresh) instead of serving the
+  // previous owner's locked/unlocked flags all session.
+  useEffect(() => { if (treeCacheOwner !== owner) load(); }, [owner]);
   return { tracks, error, reload: load };
 }
 
@@ -496,9 +504,11 @@ export function CatalogPage() {
   if (error) return <div className="page"><ErrorState error={error} onRetry={reload} /></div>;
   if (!tracks) return <div className="page"><Skeleton rows={4} variant="cards" /></div>;
 
-  const lockBadge = (free?: boolean) => free
+  const lockBadge = (level: TreeNode) => level.is_free
     ? <Badge tone="success" icon="zap">{t('common.free')}</Badge>
-    : <Badge tone="warning" icon="lock">{t('catalog.locked')}</Badge>;
+    : level.unlocked
+      ? <Badge tone="success" icon="unlock">{t('catalog.unlocked')}</Badge>
+      : <Badge tone="warning" icon="lock">{t('catalog.locked')}</Badge>;
 
   // Subject detail: chapters
   if (kind === 'subject') {
@@ -516,7 +526,7 @@ export function CatalogPage() {
           <div>
             <p className="eyebrow">{t('catalog.subjectDetail')}</p>
             <h1>{name(subject, locale)}</h1>
-            <p className="muted">{t('catalog.chaptersCount', { count: fmt(chapters.length) })} · {lockBadge(level.is_free)}</p>
+            <p className="muted">{t('catalog.chaptersCount', { count: fmt(chapters.length) })} · {lockBadge(level)}</p>
           </div>
           <Button icon="play" onClick={() => navigate(
             `/exam/setup?track=${track.id}&level=${level.id}&subject=${subject.id}`)}>
@@ -536,7 +546,7 @@ export function CatalogPage() {
                       <span>{t('catalog.questionsCount', { count: fmt(ch.question_count) })}</span>
                     )}
                   </div>
-                  {level.is_free ? (
+                  {level.unlocked || level.is_free ? (
                     <Button size="sm" icon="play" onClick={() => navigate(
                       `/exam/setup?track=${track.id}&level=${level.id}&subject=${subject.id}&chapter=${ch.id}`)}>
                       {t('catalog.startChapter')}
@@ -569,9 +579,9 @@ export function CatalogPage() {
           <div>
             <p className="eyebrow">{t('catalog.levelDetail')}</p>
             <h1>{name(level, locale)}</h1>
-            <p className="muted">{t('catalog.subjectsCount', { count: fmt(subjects.length) })} · {lockBadge(level.is_free)}</p>
+            <p className="muted">{t('catalog.subjectsCount', { count: fmt(subjects.length) })} · {lockBadge(level)}</p>
           </div>
-          {level.is_free ? (
+          {level.unlocked || level.is_free ? (
             <Button icon="play" onClick={() => navigate(`/exam/setup?track=${track.id}&level=${level.id}`)}>
               {t('catalog.startLevel')}
             </Button>
@@ -634,7 +644,7 @@ export function CatalogPage() {
                     <strong>{name(level, locale)}</strong>
                     <span>{t('catalog.subjectsCount', { count: fmt(level.subjects?.length ?? 0) })}</span>
                   </div>
-                  {lockBadge(level.is_free)}
+                  {lockBadge(level)}
                   <Icon name="chevronRight" size={20} />
                 </a>
               ))}

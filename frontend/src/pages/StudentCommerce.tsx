@@ -87,7 +87,7 @@ export function PlansPage() {
   const subs = useSoftFetch(me ? '/subscriptions' : null);
   const activeSub = (subs.data ? unwrapList(subs.data).items : []).find((x) =>
     ['active', 'approved'].includes(str(x.status))
-    && (!x.ends_at || new Date(str(x.ends_at)).getTime() > Date.now()));
+    && (!(x.expires_at ?? x.ends_at) || new Date(str(x.expires_at ?? x.ends_at)).getTime() > Date.now()));
   const plans = unwrapList(data).items.filter((p) => {
     if (filter === 'full') return p.level_id === null || p.level_id === undefined;
     if (filter === 'level') return p.level_id !== null && p.level_id !== undefined;

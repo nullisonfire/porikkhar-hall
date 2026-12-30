@@ -69,11 +69,11 @@ class LearningController extends Controller
 
         return self::liveQuestions()
             ->where(function ($q) use ($hasAll, $covered): void {
-                $q->where('questions.access_scope', 'free');
+                $q->whereIn('questions.access_scope', ['free', 'public']);
                 if ($hasAll) {
-                    $q->orWhere('questions.access_scope', 'subscription');
+                    $q->orWhereIn('questions.access_scope', ['subscription', 'premium', 'paid']);
                 } elseif ($covered !== []) {
-                    $q->orWhere(fn ($sub) => $sub->where('questions.access_scope', 'subscription')
+                    $q->orWhere(fn ($sub) => $sub->whereIn('questions.access_scope', ['subscription', 'premium', 'paid'])
                         ->whereIn('subjects.level_id', $covered));
                 }
             });
@@ -475,7 +475,7 @@ class LearningController extends Controller
                 $covered = $levels->filter(fn ($id) => $id !== null)
                     ->map(fn ($id) => (int) $id)->all();
                 $locked = $applyFilters(self::liveQuestions())
-                    ->where('questions.access_scope', 'subscription')
+                    ->whereIn('questions.access_scope', ['subscription', 'premium', 'paid'])
                     ->when($covered !== [], fn ($q) => $q->whereNotIn('subjects.level_id', $covered))
                     ->count();
             }
