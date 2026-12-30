@@ -46,7 +46,7 @@ class CommerceController extends Controller
             $validated['idempotency_key'] ?? $request->header('Idempotency-Key'),
         );
 
-        return response()->json(['order' => $this->serializeOrder($order)], 201);
+        return response()->json(['order' => $this->serializeOrder($order, viewer: $request->user())], 201);
     }
 
     /** GET /orders — own orders. */
@@ -80,7 +80,7 @@ class CommerceController extends Controller
             throw new ApiException('order_not_found', 404, 'Order not found.', 'অর্ডারটি পাওয়া যায়নি।');
         }
 
-        return response()->json(['order' => $this->serializeOrder($order)]);
+        return response()->json(['order' => $this->serializeOrder($order, viewer: $request->user())]);
     }
 
     /** POST /orders/{public_code}/cancel */
@@ -104,6 +104,9 @@ class CommerceController extends Controller
             'transaction_id' => ['required', 'string', 'min:3', 'max:128'],
             'amount' => ['required', 'numeric', 'min:0', 'max:10000000'],
             'attachment_id' => ['nullable', 'integer', 'min:1'],
+            // Alias the checkout form also sends; must agree when both
+            // are present (checked below), never silently pick one.
+            'receipt_attachment_id' => ['nullable', 'integer', 'min:1'],
             'sender_name' => ['nullable', 'string', 'max:120'],
             'sender_number' => ['nullable', 'string', 'max:32'],
             'bank_name' => ['nullable', 'string', 'max:120'],
@@ -118,10 +121,24 @@ class CommerceController extends Controller
             throw new ApiException('invalid_payment_method', 422, 'This payment method is not accepted.', 'এই পেমেন্ট মাধ্যম গ্রহণযোগ্য নয়।');
         }
 
+        $attachmentId = ! empty($validated['attachment_id']) ? (int) $validated['attachment_id'] : null;
+        $receiptAttachmentId = ! empty($validated['receipt_attachment_id'])
+            ? (int) $validated['receipt_attachment_id'] : null;
+        if ($attachmentId !== null && $receiptAttachmentId !== null
+            && $attachmentId !== $receiptAttachmentId) {
+            throw new ApiException(
+                'receipt_attachment_mismatch', 422,
+                'The receipt attachment fields do not match. Please re-attach your receipt.',
+                'রসিদের সংযুক্তির তথ্য মিলছে না। অনুগ্রহ করে রসিদটি আবার সংযুক্ত করুন।',
+                ['errors' => ['receipt_attachment_id' => ['receipt_attachment_id must match attachment_id.']]],
+            );
+        }
+        $attachmentId ??= $receiptAttachmentId;
+
         $extra = [];
-        if (! empty($validated['attachment_id'])) {
+        if ($attachmentId !== null) {
             $attachment = \App\Models\Attachment::query()
-                ->where('id', $validated['attachment_id'])
+                ->where('id', $attachmentId)
                 ->where('user_id', $request->user()->id)
                 ->where('purpose', 'payment_receipt')
                 ->where('status', 'verified')
@@ -168,7 +185,7 @@ class CommerceController extends Controller
         });
 
         return response()->json([
-            'payment' => $this->serializePayment($payment),
+            'payment' => $this->serializePayment($payment, $request->user()),
             'order' => $this->serializeOrder($order->refresh(), withPayments: false),
         ], 201);
     }
@@ -205,7 +222,7 @@ class CommerceController extends Controller
 
         return response()->json([
             'data' => collect($paginator->items())
-                ->map(fn (Order $order) => $this->serializeOrder($order, withUser: true))
+                ->map(fn (Order $order) => $this->serializeOrder($order, withUser: true, viewer: $request->user()))
                 ->all(),
             'meta' => $this->paginationMeta($paginator),
         ]);
@@ -249,7 +266,7 @@ class CommerceController extends Controller
         ]);
 
         return response()->json([
-            'payment' => $this->serializePayment($result['payment']),
+            'payment' => $this->serializePayment($result['payment'], $request->user()),
             'order' => $this->serializeOrder($result['order'], withPayments: false),
             'subscription' => $result['subscription'] !== null
                 ? $this->serializeSubscription($result['subscription'])
@@ -289,7 +306,7 @@ class CommerceController extends Controller
         ]);
 
         return response()->json([
-            'payment' => $this->serializePayment($result['payment']),
+            'payment' => $this->serializePayment($result['payment'], $request->user()),
             'order' => $this->serializeOrder($result['order'], withPayments: false),
         ]);
     }
@@ -572,7 +589,7 @@ class CommerceController extends Controller
     }
 
     /** @return array<string, mixed> */
-    private function serializeOrder(Order $order, bool $withPayments = true, bool $withUser = false): array
+    private function serializeOrder(Order $order, bool $withPayments = true, bool $withUser = false, ?User $viewer = null): array
     {
         $plan = SubscriptionPlan::query()->find($order->plan_id);
 
@@ -600,10 +617,11 @@ class CommerceController extends Controller
 
         if ($withPayments) {
             $data['payments'] = Payment::query()
+                ->with('attachment')
                 ->where('order_id', $order->id)
                 ->orderBy('created_at')
                 ->get()
-                ->map(fn (Payment $payment) => $this->serializePayment($payment))
+                ->map(fn (Payment $payment) => $this->serializePayment($payment, $viewer))
                 ->all();
         }
 
@@ -619,9 +637,17 @@ class CommerceController extends Controller
         return $data;
     }
 
-    /** @return array<string, mixed> */
-    private function serializePayment(Payment $payment): array
+    /**
+     * Receipt metadata + signed URL are included only when $viewer is
+     * the payment owner or holds view_orders/approve_payments (see
+     * PaymentReceiptSerializer); otherwise receipt fields are null.
+     *
+     * @return array<string, mixed>
+     */
+    private function serializePayment(Payment $payment, ?User $viewer = null): array
     {
+        $receipt = \App\Support\PaymentReceiptSerializer::forPayment($payment, $viewer);
+
         return [
             'id' => (int) $payment->id,
             'order_id' => (int) $payment->order_id,
@@ -630,6 +656,11 @@ class CommerceController extends Controller
             'amount' => (float) $payment->amount,
             'status' => $payment->status,
             'attachment_id' => $payment->attachment_id !== null ? (int) $payment->attachment_id : null,
+            'receipt_attachment_id' => $payment->attachment_id !== null ? (int) $payment->attachment_id : null,
+            'receipt' => $receipt,
+            // Aliases the admin payment detail already reads.
+            'attachment' => $receipt,
+            'receipt_url' => $receipt['url'] ?? null,
             'sender_name' => $payment->sender_name ?? null,
             'sender_number' => $payment->sender_number ?? null,
             'sender_mismatch' => (bool) ($payment->sender_mismatch ?? false),

@@ -202,6 +202,8 @@ export const bnStudent = {
   "orders.bankName": "ব্যাংকের নাম (ব্যাংক পেমেন্ট হলে)",
   "orders.receipt": "রসিদ / স্ক্রিনশট (ছবি বা PDF, সর্বোচ্চ ৫ MB)",
   "orders.receiptAttached": "রসিদ সংযুক্ত হয়েছে",
+  "orders.receiptFailed": "রসিদ আপলোড হয়নি — আবার চেষ্টা করুন বা ফাইলটি সরিয়ে জমা দিন।",
+  "orders.receiptRetry": "আবার আপলোড করুন",
   "orders.rejectedHint": "আগের পেমেন্ট গৃহীত হয়নি। তথ্য ঠিক করে আবার জমা দিন।",
   "orders.resubmit": "আবার জমা দিন",
   "orders.paySubmitted": "পেমেন্ট জমা হয়েছে — যাচাইয়ের পর সাবস্ক্রিপশন চালু হবে",

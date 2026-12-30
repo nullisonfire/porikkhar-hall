@@ -4,7 +4,7 @@
 // Defensive by design: slice-D endpoints are used when present and degrade
 // to honest composed/pending states when not — never fake data. All UI
 // text via i18n keys (bn + en). Payment/voucher handlers unchanged.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import {
@@ -19,6 +19,12 @@ import {
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { currentPlanIds } from '../lib/plans';
+import {
+  receiptBlocksSubmit, receiptFailed, receiptIdle, receiptStart,
+  receiptSubmitId, receiptSucceeded,
+} from '../lib/receipt';
+import type { ReceiptUploadState } from '../lib/receipt';
+import { ReceiptPreview } from '../components/receipt-preview';
 import type { MessageKey } from '../i18n/messages';
 
 // --- shared helpers ----------------------------------------------------------
@@ -232,28 +238,79 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
   const [senderName, setSenderName] = useState('');
   const [senderNumber, setSenderNumber] = useState('');
   const [bankName, setBankName] = useState('');
-  const [receipt, setReceipt] = useState<UploadedFile | null>(null);
-  const [receiptBusy, setReceiptBusy] = useState(false);
+  // Receipt upload state machine (lib/receipt): picking a new file drops
+  // the previous verified id at once, submit is disabled while uploading
+  // (and the handler awaits the in-flight upload as a backstop, e.g.
+  // Enter-key submit), so a stale attachment id can never be sent.
+  const [receiptState, setReceiptState] =
+    useState<ReceiptUploadState<File, UploadedFile>>(receiptIdle);
+  const receiptStateRef = useRef(receiptState);
+  const uploadRef = useRef<{ file: File; promise: Promise<UploadedFile> } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  const applyReceipt = (
+    next: (s: ReceiptUploadState<File, UploadedFile>) => ReceiptUploadState<File, UploadedFile>,
+  ) => {
+    receiptStateRef.current = next(receiptStateRef.current);
+    setReceiptState(receiptStateRef.current);
+  };
+  const revokePreview = () => {
+    const cur = receiptStateRef.current;
+    if (cur.status !== 'idle' && cur.previewUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(cur.previewUrl);
+    }
+  };
+  const startReceiptUpload = (file: File) => {
+    revokePreview();
+    const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : '';
+    applyReceipt(() => receiptStart(file, previewUrl));
+    const promise = uploadFile(file, 'payment_receipt');
+    uploadRef.current = { file, promise };
+    promise.then((up) => {
+      if (uploadRef.current?.file !== file) return; // removed/replaced
+      applyReceipt((st) => receiptSucceeded(st, file, up));
+      push(t('orders.receiptAttached'));
+    }).catch((err: unknown) => {
+      if (uploadRef.current?.file !== file) return;
+      applyReceipt((st) => receiptFailed(st, file, err));
+      push(err instanceof ApiError && err.code === 'storage_not_configured'
+        ? t('stu.storageOff') : errText(t, err), 'danger');
+    });
+  };
+  const removeReceipt = () => {
+    uploadRef.current = null;
+    revokePreview();
+    applyReceipt(() => receiptIdle());
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
   const rejected = str(order.status) === 'rejected';
   return (
-    <form className="ds-panel" aria-busy={busy || undefined} onSubmit={async (e: FormEvent) => {
-      e.preventDefault(); setBusy(true);
-      try {
-        await api(`/orders/${encodeURIComponent(str(order.public_code ?? order.id))}/payments`, {
-          method: 'POST',
-          body: {
-            method, transaction_id: txid.trim(), amount: Number(amount),
-            sender_name: senderName.trim() || undefined,
-            sender_number: senderNumber.trim() || undefined,
-            bank_name: bankName.trim() || undefined,
-            // Accepted once slice D lands; ignored harmlessly before that.
-            attachment_id: receipt?.id, receipt_attachment_id: receipt?.id,
-          },
-        });
-        push(t('orders.paySubmitted')); onDone();
-      } catch (err) { push(errText(t, err), 'danger'); } finally { setBusy(false); }
-    }}>
+    <form className="ds-panel" aria-busy={busy || receiptState.status === 'uploading' || undefined}
+      onSubmit={async (e: FormEvent) => {
+        e.preventDefault(); if (busy) return; setBusy(true);
+        try {
+          // Backstop for Enter-key submit while the button is disabled:
+          // wait for the in-flight upload, then send its verified id.
+          if (receiptStateRef.current.status === 'uploading' && uploadRef.current) {
+            try { await uploadRef.current.promise; } catch { return; } // upload handler toasted
+          }
+          const state = receiptStateRef.current;
+          if (state.status === 'error') { push(t('orders.receiptFailed'), 'danger'); return; }
+          if (state.status === 'uploading') { push(t('stu.uploading'), 'danger'); return; }
+          const receiptId = receiptSubmitId(state);
+          await api(`/orders/${encodeURIComponent(str(order.public_code ?? order.id))}/payments`, {
+            method: 'POST',
+            body: {
+              method, transaction_id: txid.trim(), amount: Number(amount),
+              sender_name: senderName.trim() || undefined,
+              sender_number: senderNumber.trim() || undefined,
+              bank_name: bankName.trim() || undefined,
+              attachment_id: receiptId, receipt_attachment_id: receiptId,
+            },
+          });
+          push(t('orders.paySubmitted')); onDone();
+        } catch (err) { push(errText(t, err), 'danger'); } finally { setBusy(false); }
+      }}>
       <ToastStack items={toasts} />
       <div className="ds-panel-head">
         <h3 className="ds-panel-title u-mt-0">{rejected ? t('orders.resubmit') : t('orders.payNow')}</h3>
@@ -343,36 +400,70 @@ function OrderPayForm({ order, onDone }: { order: Rec; onDone: () => void }) {
         </Field>
       </div>
       <Field labelKey="orders.receipt" hintKey="common.optional">
-        <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf"
-          aria-label={t('orders.receipt')} disabled={receiptBusy}
-          onChange={async (e) => {
+        <input ref={fileInputRef} type="file"
+          accept="image/jpeg,image/png,image/webp,application/pdf"
+          aria-label={t('orders.receipt')} disabled={busy}
+          onChange={(e) => {
             const file = e.target.files?.[0];
             if (!file) return;
             if (file.size > 5 * 1024 * 1024) {
-              push(t('stu.fileTooBig', { mb: fmt(locale, 5) }), 'danger'); return;
+              push(t('stu.fileTooBig', { mb: fmt(locale, 5) }), 'danger');
+              e.target.value = ''; return;
             }
-            setReceiptBusy(true);
-            try {
-              const up = await uploadFile(file, 'payment_receipt');
-              setReceipt(up); push(t('orders.receiptAttached'));
-            } catch (err) {
-              push(err instanceof ApiError && err.code === 'storage_not_configured'
-                ? t('stu.storageOff') : errText(t, err), 'danger');
-            } finally { setReceiptBusy(false); }
+            startReceiptUpload(file);
           }} />
       </Field>
-      {receiptBusy && <p role="status" className="u-row"><span className="spinner" aria-hidden="true" />{t('stu.uploading')}</p>}
-      {receipt && (
-        <p className="u-row">
-          <Badge tone="success" icon="receipt">
-            <span className="u-break-anywhere u-min-w-0">{receipt.name}</span>
-          </Badge>
-          <Button variant="ghost" size="sm" onClick={() => setReceipt(null)}>
-            {t('stu.removeFile')}
-          </Button>
-        </p>
+      {receiptState.status !== 'idle' && (
+        <div className="u-stack-2 u-mt-2">
+          {receiptState.previewUrl
+            ? (
+              <img src={receiptState.previewUrl} alt={receiptState.file.name}
+                style={{
+                  display: 'block', maxWidth: 'min(220px, 100%)', maxHeight: 220,
+                  width: 'auto', height: 'auto', borderRadius: 8,
+                  border: '1px solid var(--border)',
+                }} />
+            )
+            : (
+              <p className="u-row u-mt-0">
+                <Icon name="receipt" size={20} />
+                <span className="u-break-anywhere u-min-w-0">{receiptState.file.name}</span>
+              </p>
+            )}
+          {receiptState.status === 'uploading' && (
+            <p role="status" className="u-row u-mt-0">
+              <span className="spinner" aria-hidden="true" />{t('stu.uploading')}
+            </p>
+          )}
+          {receiptState.status === 'ready' && (
+            <p className="u-row u-mt-0">
+              <Badge tone="success" icon="receipt">
+                <span className="u-break-anywhere u-min-w-0">
+                  {t('orders.receiptAttached')} · {receiptState.file.name}
+                </span>
+              </Badge>
+            </p>
+          )}
+          {receiptState.status === 'error' && (
+            <div className="alert error" role="alert">
+              <Icon name="alert" size={18} /><span>{t('orders.receiptFailed')}</span>
+            </div>
+          )}
+          <p className="u-row u-mt-0">
+            {receiptState.status === 'error' && (
+              <Button variant="secondary" size="sm" icon="refresh"
+                onClick={() => startReceiptUpload(receiptState.file)}>
+                {t('orders.receiptRetry')}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={removeReceipt}>
+              {t('stu.removeFile')}
+            </Button>
+          </p>
+        </div>
       )}
-      <Button type="submit" size="lg" loading={busy} icon="send" className="u-full u-mt-4">
+      <Button type="submit" size="lg" loading={busy} icon="send" className="u-full u-mt-4"
+        disabled={receiptBlocksSubmit(receiptState)}>
         {rejected ? t('orders.resubmit') : t('common.submit')}
       </Button>
     </form>
@@ -470,11 +561,7 @@ function OrderDetail({ code, onClose, onChanged }: {
                           {str(p.sender_number) && ` · ${str(p.sender_number)}`}
                           {str(p.bank_name) && ` · ${str(p.bank_name)}`}
                         </p>
-                        {!!(p.attachment_id ?? p.receipt_attachment_id) && (
-                          <p className="u-mt-0">
-                            <Badge tone="success" icon="receipt">{t('orders.receiptAttached')}</Badge>
-                          </p>
-                        )}
+                        <ReceiptPreview payment={p} />
                         {str(p.admin_note ?? p.reject_reason) && (
                           <p className="field-error u-mt-0">{str(p.admin_note ?? p.reject_reason)}</p>
                         )}

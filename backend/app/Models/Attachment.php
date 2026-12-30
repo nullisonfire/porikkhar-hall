@@ -15,6 +15,7 @@ class Attachment extends Model
     {
         return [
             'size_bytes' => 'integer',
+            'used_at' => 'datetime',
         ];
     }
 
@@ -60,6 +61,28 @@ class Attachment extends Model
         }
         $signer = R2Signer::fromEnv();
         return $signer?->presignGet((string) $this->r2_key, 3600);
+    }
+
+    /**
+     * Short-lived signed GET for a verified private attachment.
+     * CALLER MUST AUTHORIZE FIRST (owner or purpose-scoped staff
+     * permission — see UploadController::downloadUrl and
+     * PaymentReceiptSerializer); this method only enforces verified
+     * status and caps the expiry. Unlike displayUrl() it works for
+     * private purposes, so never call it for an unchecked viewer.
+     * Returns null when R2 is unconfigured or the file is unverified.
+     */
+    public function presignedDownloadUrl(int $expirySeconds = 300): ?string
+    {
+        if ($this->status !== 'verified' || empty($this->r2_key)) {
+            return null;
+        }
+        $signer = R2Signer::fromEnv();
+
+        return $signer?->presignGet(
+            (string) $this->r2_key,
+            max(60, min($expirySeconds, 900)),
+        );
     }
 
     public function user(): BelongsTo

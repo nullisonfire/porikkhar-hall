@@ -202,6 +202,8 @@ export const enStudent: Record<keyof typeof bnStudent, string> = {
   "orders.bankName": "Bank name (for bank payments)",
   "orders.receipt": "Receipt / screenshot (image or PDF, up to 5 MB)",
   "orders.receiptAttached": "Receipt attached",
+  "orders.receiptFailed": "Receipt upload failed — retry, or remove the file and submit without it.",
+  "orders.receiptRetry": "Retry upload",
   "orders.rejectedHint": "The previous payment was not accepted. Fix the details and submit again.",
   "orders.resubmit": "Resubmit payment",
   "orders.paySubmitted": "Payment submitted — your subscription activates after verification",

@@ -11,7 +11,7 @@ import { formatNumber } from '../i18n/messages';
 import type { MessageKey } from '../i18n/messages';
 import { Icon } from '../components/icons';
 import {
-  Badge, Button, Field, Modal, ProgressBar, SafeImage, Skeleton, StatusBadge,
+  Badge, Button, Field, Modal, ProgressBar, Skeleton, StatusBadge,
 } from '../components/ui';
 import {
   BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, ScrollRegion,
@@ -20,6 +20,8 @@ import {
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
+import { ReceiptPreview } from '../components/receipt-preview';
+import { resolveReceipt } from '../lib/receipt';
 
 // --- Plans ----------------------------------------------------------------------
 export function PlansSection() {
@@ -237,6 +239,11 @@ export function OrdersSection() {
           ['adm.order.total', <MoneyCell value={detail.total_amount ?? detail.amount} />],
           ['adm.order.discount', <MoneyCell value={detail.discount_amount} />],
           ['common.status', <StatusBadge value={detail.status} />],
+          ...(submittedPayment(detail)
+            ? [['adm.payment.receipt', (
+              <ReceiptPreview payment={submittedPayment(detail) as Rec} />
+            )] as [MessageKey, ReactNode]]
+            : []),
           ['common.createdAt', <DateCell value={detail.created_at} />],
           ['common.updatedAt', <DateCell value={detail.updated_at} />],
         ] : []} />
@@ -366,10 +373,6 @@ export function PaymentsSection() {
   };
   useEffect(loadPending, [reloadKey]);
   const refresh = () => setReloadKey((v) => v + 1);
-  const receiptUrl = (row: Rec): string => {
-    const att = (row.attachment ?? {}) as Rec;
-    return str(row.receipt_url ?? att.url ?? att.download_url);
-  };
   return (
     <div>
       {pending !== null && pending > 0 && (
@@ -443,8 +446,8 @@ export function PaymentsSection() {
               </span>)] as [MessageKey, ReactNode]]
             : []),
           ['adm.payment.bank', str(detail.bank_name)],
-          ['adm.payment.receipt', receiptUrl(detail)
-            ? <SafeImage src={receiptUrl(detail)} alt={t('adm.payment.receipt')} />
+          ['adm.payment.receipt', resolveReceipt(detail).hasReceipt
+            ? <ReceiptPreview payment={detail} />
             : t('adm.payment.noReceipt')],
           ['adm.payment.adminNote', str(detail.admin_note)],
           ['common.status', <StatusBadge value={detail.status} />],

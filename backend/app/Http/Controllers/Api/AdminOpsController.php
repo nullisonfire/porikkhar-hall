@@ -16,6 +16,7 @@ use App\Models\Voucher;
 use App\Services\ChatBroadcaster;
 use App\Support\AuditLogger;
 use App\Support\ConfirmPassword;
+use App\Support\PaymentReceiptSerializer;
 use App\Support\UserSerializer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -635,7 +636,7 @@ class AdminOpsController extends Controller {
             'user_id'=>['nullable','integer','min:1']]);
         $search=$request->filled('search')?(string)$request->query('search')
             :($request->filled('q')?(string)$request->query('q'):null);
-        $p=Payment::query()->with(['user:id,name,email','order:id,public_code,total_amount,status'])
+        $p=Payment::query()->with(['user:id,name,email','order:id,public_code,total_amount,status','attachment'])
             ->when($request->filled('user_id'),fn($q)=>$q->where('user_id',(int)$request->query('user_id')))
             ->when($request->filled('status'),fn($q)=>$q->where('status',$request->query('status')))
             ->when($search!==null,function($q)use($search){
@@ -646,18 +647,24 @@ class AdminOpsController extends Controller {
             ->when($request->filled('from'),fn($q)=>$q->whereDate('created_at','>=',$request->query('from')))
             ->when($request->filled('to'),fn($q)=>$q->whereDate('created_at','<=',$request->query('to')))
             ->orderByDesc('created_at')->orderByDesc('id')->paginate($this->perPage($request));
-        return response()->json(['data'=>collect($p->items())->map(fn(Payment $x)=>[
+        // Route is permission:view_orders, so the viewer may read
+        // receipts; the serializer re-checks that per payment anyway.
+        return response()->json(['data'=>collect($p->items())->map(function(Payment $x)use($request){
+            $receipt=PaymentReceiptSerializer::forPayment($x,$request->user());
+            return [
             'id'=>(int)$x->id,'order_id'=>(int)$x->order_id,'order_code'=>$x->order?->public_code,
             'user'=>$x->user?['id'=>(int)$x->user->id,'name'=>$x->user->name,'email'=>$x->user->email]:null,
             'method'=>$x->method,'transaction_id'=>$x->transaction_id,'amount'=>(float)$x->amount,'status'=>$x->status,
             'attachment_id'=>$x->attachment_id!==null?(int)$x->attachment_id:null,
+            'receipt_attachment_id'=>$x->attachment_id!==null?(int)$x->attachment_id:null,
+            'receipt'=>$receipt,'attachment'=>$receipt,'receipt_url'=>$receipt['url']??null,
             'sender_name'=>$x->sender_name??null,'sender_number'=>$x->sender_number??null,
             'sender_mismatch'=>(bool)($x->sender_mismatch??false),
             'sender_flag_reason'=>$x->sender_flag_reason??null,
             'bank_name'=>$x->bank_name??null,'admin_note'=>$x->admin_note??null,
             'reviewed_by'=>$x->reviewed_by!==null?(int)$x->reviewed_by:null,
             'reviewed_at'=>$x->reviewed_at?->toIso8601String(),'created_at'=>$x->created_at?->toIso8601String(),
-        ])->all(),'meta'=>$this->meta($p)]);
+            ];})->all(),'meta'=>$this->meta($p)]);
     }
 
     // ---- Vouchers update/delete (create/list in CommerceController) ----

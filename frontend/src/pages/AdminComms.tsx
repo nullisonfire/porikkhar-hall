@@ -534,6 +534,7 @@ function ConversationView({ conversation, onClose, onChanged }: {
   const [messages, setMessages] = useState<Rec[] | null>(null);
   const [draft, setDraft] = useState('');
   const [pendingFile, setPendingFile] = useState<UploadedFile | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
   const [recording, setRecording] = useState(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const [showCanned, setShowCanned] = useState(false);
@@ -630,7 +631,7 @@ function ConversationView({ conversation, onClose, onChanged }: {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [messages]);
   const send = async () => {
-    if (!draft.trim() && !pendingFile) return;
+    if ((!draft.trim() && !pendingFile) || fileBusy) return;
     const file = pendingFile;
     const ok = await run(async () => {
       const res = await api<Rec>(`/support/conversations/${str(conversation.id)}/messages`,
@@ -646,10 +647,14 @@ function ConversationView({ conversation, onClose, onChanged }: {
   };
   const attach = async (file: File) => {
     const localUrl = URL.createObjectURL(file);
-    const ok = await run(async () => {
-      setPendingFile({ ...(await uploadFile(file, 'support')), localUrl });
-    }, 'stu.uploadedOk');
-    if (!ok) setPendingFile(null);
+    setPendingFile(null); // never send the previous file while this uploads
+    setFileBusy(true);
+    try {
+      const ok = await run(async () => {
+        setPendingFile({ ...(await uploadFile(file, 'support')), localUrl });
+      }, 'stu.uploadedOk');
+      if (!ok) setPendingFile(null);
+    } finally { setFileBusy(false); }
   };
   // Voice note for staff too: mic click prompts for permission first;
   // denial/unsupported surfaces through the action toast.
@@ -668,7 +673,10 @@ function ConversationView({ conversation, onClose, onChanged }: {
         const type = recorder.mimeType || 'audio/webm';
         const ext = type.includes('ogg') ? 'ogg' : type.includes('mp4') ? 'm4a' : 'webm';
         const voiceFile = new File(chunks, `voice-note.${ext}`, { type });
-        const up = await uploadFile(voiceFile, 'support');
+        setFileBusy(true);
+        let up;
+        try { up = await uploadFile(voiceFile, 'support'); }
+        finally { setFileBusy(false); }
         const res = await api<Rec>(`/support/conversations/${str(conversation.id)}/messages`,
           { method: 'POST', body: { attachment_id: up.id } });
         const msg = unwrapRecord(res, 'message', 'data');
@@ -780,17 +788,17 @@ function ConversationView({ conversation, onClose, onChanged }: {
             onKeyDown={(e) => { if (e.key === 'Enter') void send(); }} />
           <label className="btn secondary icon-only" aria-label={t('support.attach')}>
             <Icon name="paperclip" size={18} />
-            <input type="file" hidden onChange={(e) => {
+            <input type="file" hidden disabled={fileBusy} onChange={(e) => {
               const f = e.target.files?.[0]; if (f) void attach(f); e.target.value = '';
             }} />
           </label>
-          <Button variant="secondary" icon={recording ? 'x' : 'mic'}
+          <Button variant="secondary" icon={recording ? 'x' : 'mic'} disabled={fileBusy && !recording}
             aria-label={recording ? t('support.voiceStop') : t('support.voiceStart')}
             onClick={() => void toggleVoice()} />
           <Button variant="secondary" icon="message" onClick={() => setShowCanned((v) => !v)}>
             {t('adm.support.canned')}
           </Button>
-          <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim() && !pendingFile}
+          <Button variant={variant} icon="send" loading={busy} disabled={fileBusy || (!draft.trim() && !pendingFile)}
             onClick={() => void send()}>{t('adm.send')}</Button>
           {pendingFile && (
             <span className="u-stack-2">

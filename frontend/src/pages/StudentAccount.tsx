@@ -329,6 +329,7 @@ export function ProfilePage() {
                     await refreshMe();
                     push(t('profile.avatarPending'));
                   } catch (err) {
+                    setAvatarPreview(''); // unsaved photo must not look saved
                     push(err instanceof ApiError && err.code === 'storage_not_configured'
                       ? t('stu.storageOff') : errText(t, err), 'danger');
                   } finally { setAvatarBusy(false); }
@@ -362,7 +363,7 @@ export function ProfilePage() {
                   ]} />
               </Field>
             </div>
-            <Button type="submit" loading={saving} icon="check">{t('common.save')}</Button>
+            <Button type="submit" loading={saving} disabled={avatarBusy} icon="check">{t('common.save')}</Button>
           </form>
           <div className="u-stack-6">
             <section className="ds-panel">

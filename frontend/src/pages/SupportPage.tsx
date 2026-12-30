@@ -293,7 +293,7 @@ export function SupportPage() {
   async function send(e: FormEvent) {
     e.preventDefault();
     const body = draft.trim();
-    if ((!body && !pendingFile) || !activeId) return;
+    if ((!body && !pendingFile) || !activeId || fileBusy) return;
     setBusy(true);
     try {
       await sendMessage(body, pendingFile?.id, pendingFile?.localUrl
@@ -310,6 +310,7 @@ export function SupportPage() {
     if (file.size > 10 * 1024 * 1024) {
       push(t('stu.fileTooBig', { mb: fmt(locale, 10) }), 'danger'); return;
     }
+    setPendingFile(null); // never send the previous file while this uploads
     setFileBusy(true);
     const localUrl = URL.createObjectURL(file);
     try {
@@ -631,7 +632,7 @@ export function SupportPage() {
                   placeholder={t('support.placeholder')} disabled={!activeId} />
                 <Button type="submit" icon="send" loading={busy} className="chat-send"
                   aria-label={t('support.send')}
-                  disabled={!activeId || (!draft.trim() && !pendingFile)}>
+                  disabled={!activeId || fileBusy || (!draft.trim() && !pendingFile)}>
                   <span className="chat-send-label">{t('support.send')}</span>
                 </Button>
               </form>
