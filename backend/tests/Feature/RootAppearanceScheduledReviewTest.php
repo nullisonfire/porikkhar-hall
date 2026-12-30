@@ -132,6 +132,60 @@ class RootAppearanceScheduledReviewTest extends TestCase
         $this->assertSame(2, PlatformFont::count());
     }
 
+    /** Minimal TTF carrying only a cmap format-12 subtable. */
+    private function ttfWithCmapGroups(array $groups): string
+    {
+        $subtable = pack('nnNNN', 12, 0, 16 + count($groups) * 12, 0, count($groups));
+        foreach ($groups as [$start, $end, $glyph]) {
+            $subtable .= pack('NNN', $start, $end, $glyph);
+        }
+        $cmap = pack('nn', 0, 1).pack('nnN', 3, 10, 12).$subtable;
+        $header = pack('Nnnnn', 0x00010000, 1, 0, 0, 0);
+        $record = 'cmap'.pack('NNN', 0, 28, strlen($cmap));
+
+        return $header.$record.$cmap;
+    }
+
+    public function test_legacy_ansi_bn_font_warns_but_never_blocks(): void
+    {
+        $root = $this->makeUser('root');
+        $post = fn (array $data) => $this->actingAs($root)
+            ->post('/api/admin/root/fonts', $data, ['Accept' => 'application/json']);
+
+        // Name heuristic: the live case ("kalpurush ANSI" active in bn).
+        $ansi = $post([
+            'language' => 'bn', 'name' => 'kalpurush ANSI',
+            'font' => $this->fontFile('kalpurush-ansi.woff2'),
+        ])->assertCreated();
+        $ansi->assertJsonPath('font.legacy_ansi_warning', true);
+
+        // ...and it keeps warning in the list for existing rows.
+        $list = $this->actingAs($root)->getJson('/api/admin/root/fonts')->assertOk();
+        $this->assertTrue($list->json('fonts.bn.0.legacy_ansi_warning'));
+
+        // cmap check: Unicode-sounding name, but no Bengali block mapped.
+        $latinOnly = UploadedFile::fake()->createWithContent(
+            'KalpurushUnicode.ttf',
+            $this->ttfWithCmapGroups([[0x20, 0x7E, 1]]),
+        );
+        $post(['language' => 'bn', 'name' => 'Kalpurush Unicode', 'font' => $latinOnly])
+            ->assertCreated()->assertJsonPath('font.legacy_ansi_warning', true);
+
+        // Real Unicode Bangla cmap: no warning.
+        $unicode = UploadedFile::fake()->createWithContent(
+            'KalpurushUnicode.ttf',
+            $this->ttfWithCmapGroups([[0x20, 0x7E, 1], [0x980, 0x9FF, 100]]),
+        );
+        $post(['language' => 'bn', 'name' => 'Kalpurush Unicode', 'font' => $unicode])
+            ->assertCreated()->assertJsonPath('font.legacy_ansi_warning', false);
+
+        // English fonts are never flagged, ANSI name or not.
+        $post([
+            'language' => 'en', 'name' => 'kalpurush ANSI',
+            'font' => $this->fontFile('kalpurush-ansi.woff2'),
+        ])->assertCreated()->assertJsonPath('font.legacy_ansi_warning', false);
+    }
+
     public function test_fonts_and_snowfall_are_root_only(): void
     {
         $admin = $this->makeUser('admin');

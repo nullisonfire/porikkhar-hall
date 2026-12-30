@@ -101,12 +101,15 @@ class MultiFixBackendTest extends TestCase
         ])->assertStatus(401)->assertJsonPath('error.code', 'invalid_credentials');
 
         // Staff login + full access during maintenance.
-        $this->postJson('/api/auth/login', [
+        $adminLogin = $this->postJson('/api/auth/login', [
             'email' => $admin->email, 'password' => 'password1234',
         ])->assertOk()->assertJsonPath('user.role', 'admin');
-        // Test client does not carry the device cookie between calls;
-        // drop the login stamp so actingAs simulates the staff browser.
-        session()->forget(['auth_device_hash', 'auth_ua_hash', 'auth_bound_ip']);
+        // Carry the ph_device cookie like the real staff browser;
+        // without it the binding gate rightly rejects the session.
+        $this->withCredentials()->withCookie(
+            \App\Support\SessionBinding::DEVICE_COOKIE,
+            $adminLogin->getCookie(\App\Support\SessionBinding::DEVICE_COOKIE)->getValue(),
+        );
         $this->actingAs($admin)->getJson('/api/catalog/tracks')->assertOk();
         $this->actingAs($admin)->getJson('/api/admin/maintenance')->assertOk()
             ->assertJsonPath('maintenance.active', true);
@@ -384,9 +387,11 @@ class MultiFixBackendTest extends TestCase
             'auth_login_at' => time(),
             'auth_confirmed_at' => time(),
         ];
-        if ($deviceSecret !== null) {
-            $session['auth_device_hash'] = \App\Support\SessionBinding::deviceHash($deviceSecret);
-        }
+        // Explicit null: withSession merges, so a hash stamped by an
+        // earlier call in the same test must not leak into this one.
+        $session['auth_device_hash'] = $deviceSecret !== null
+            ? \App\Support\SessionBinding::deviceHash($deviceSecret)
+            : null;
 
         return $session;
     }
@@ -412,8 +417,11 @@ class MultiFixBackendTest extends TestCase
     public function test_copied_session_different_ua_rejected_original_still_works(): void
     {
         $student = $this->makeUser();
-        $ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36';
-        $braveUa = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36 Brave/1.0';
+        // Real UAs: Edge carries an Edg/ token; Brave sends a plain
+        // Chrome UA (no Brave token), so Chrome->Brave copies are
+        // UA-identical and only the device cookie can catch them.
+        $ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36 Edg/120.0';
+        $braveUa = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36';
         $session = $this->boundSession($ua, '203.0.113.10', 'device-secret-abc');
 
         // Original device: fine.

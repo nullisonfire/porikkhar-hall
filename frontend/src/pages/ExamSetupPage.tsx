@@ -20,6 +20,7 @@ import type { Rec } from '../lib/adapters';
 import { setupModeToApi } from '../lib/contract';
 import type { RawAttempt } from '../lib/contract';
 import { errText, fmt, LoginGate, useSoftFetch } from './student-shared';
+import { useActiveAttemptConflict } from '../components/active-attempt';
 
 const COUNT_PRESETS = [5, 10, 20, 25, 50, 100];
 const DURATION_PRESETS = [5, 10, 20, 30, 60, 90];
@@ -56,11 +57,11 @@ export function ExamSetupPage() {
   const [onlyFavourites, setOnlyFavourites] = useState(params.get('only_favourites') === '1');
   const [excludeMastered, setExcludeMastered] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [activeAttemptId, setActiveAttemptId] = useState('');
   const [eligible, setEligible] = useState<number | null>(null);
   const [locked, setLocked] = useState(0);
   const [eligibleState, setEligibleState] = useState<'idle' | 'checking' | 'unknown'>('idle');
   const eligibleSeq = useRef(0);
+  const conflict = useActiveAttemptConflict((e) => push(errText(t, e), 'danger'));
 
   const track = tracks.find((x) => str(x.id) === trackId) ?? tracks[0];
   const levels: Rec[] = (Array.isArray(track?.levels) ? track.levels as Rec[] : [])
@@ -124,41 +125,56 @@ export function ExamSetupPage() {
     setCount(n); setDuration(minutes); setDurationTouched(true);
   }
 
-  async function onSubmit(e: FormEvent) {
+  async function startConfigured() {
+    if (!level) return;
+    const { attempt } = await api<{ attempt: RawAttempt }>('/exams/attempts', {
+      method: 'POST',
+      body: {
+        level_id: num(level.id),
+        subject_id: subjectId ? num(subjectId) : null,
+        // Single chapter is honoured by today's API; multi-select rides
+        // chapter_ids for slice D (ignored harmlessly until then).
+        chapter_id: chapterIds.size === 1 ? num([...chapterIds][0]) : null,
+        chapter_ids: [...chapterIds].map(num),
+        mode: setupModeToApi(mode),
+        question_count: Math.max(1, Math.min(200, count)),
+        duration_minutes: Math.max(1, Math.min(600, duration)),
+        difficulty: difficulty === 'any' ? null : difficulty,
+        randomize_questions: randomize,
+        randomize_options: randomizeOptions,
+        only_wrong: onlyWrong,
+        only_favourites: onlyFavourites,
+        exclude_mastered: excludeMastered,
+      },
+    });
+    navigate(`/exam/${attempt.id}`);
+  }
+
+  async function runStart() {
+    setBusy(true);
+    try { await startConfigured(); }
+    catch (err) {
+      // Running exam: modal with Resume / End, not a toast. Ending it
+      // retries this exact configured start automatically.
+      if (!conflict.handle(err, runStart)) push(errText(t, err), 'danger');
+    } finally { setBusy(false); }
+  }
+
+  function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (!me) { navigate('/login'); return; }
     if (!level) return;
-    setBusy(true);
+    void runStart();
+  }
+
+  async function startScheduled(exam: Rec) {
     try {
-      const { attempt } = await api<{ attempt: RawAttempt }>('/exams/attempts', {
-        method: 'POST',
-        body: {
-          level_id: num(level.id),
-          subject_id: subjectId ? num(subjectId) : null,
-          // Single chapter is honoured by today's API; multi-select rides
-          // chapter_ids for slice D (ignored harmlessly until then).
-          chapter_id: chapterIds.size === 1 ? num([...chapterIds][0]) : null,
-          chapter_ids: [...chapterIds].map(num),
-          mode: setupModeToApi(mode),
-          question_count: Math.max(1, Math.min(200, count)),
-          duration_minutes: Math.max(1, Math.min(600, duration)),
-          difficulty: difficulty === 'any' ? null : difficulty,
-          randomize_questions: randomize,
-          randomize_options: randomizeOptions,
-          only_wrong: onlyWrong,
-          only_favourites: onlyFavourites,
-          exclude_mastered: excludeMastered,
-        },
-      });
-      navigate(`/exam/${attempt.id}`);
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'active_attempt_exists') {
-        let last = '';
-        try { last = localStorage.getItem('ph-last-attempt') ?? ''; } catch { /* ignore */ }
-        setActiveAttemptId(last || 'dashboard');
-        push(t('setup.activeAttempt'), 'warning');
-      } else push(errText(t, err), 'danger');
-    } finally { setBusy(false); }
+      const res = await api<Rec>('/exams/attempts',
+        { method: 'POST', body: { exam_id: num(exam.id) } });
+      navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
+    } catch (e) {
+      if (!conflict.handle(e, () => startScheduled(exam))) push(errText(t, e), 'danger');
+    }
   }
 
   const toggleRow = (label: string, checked: boolean, set: (v: boolean) => void) => (
@@ -175,17 +191,7 @@ export function ExamSetupPage() {
       <div className="page">
         <ToastStack items={toasts} />
         <PageHeader titleKey="setup.title" bodyKey="setup.body" />
-        {activeAttemptId && (
-          <div className="alert warn" role="alert">
-            <Icon name="timer" size={18} />
-            <span className="u-grow">{t('setup.activeAttempt')}</span>
-            <Button size="sm" icon="play"
-              onClick={() => navigate(activeAttemptId === 'dashboard'
-                ? '/dashboard' : `/exam/${activeAttemptId}`)}>
-              {t('setup.resumeActive')}
-            </Button>
-          </div>
-        )}
+        {conflict.modal}
         <section className="ds-panel u-mb-6" aria-label={t('setup.instructionsTitle')}>
           <div className="ds-panel-head">
             <h2 className="ds-panel-title">{t('setup.instructionsTitle')}</h2>
@@ -483,13 +489,7 @@ export function ExamSetupPage() {
                         {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
                       </p>
                       <Button size="sm" icon="play" disabled={!exam.is_open}
-                        onClick={async () => {
-                          try {
-                            const res = await api<Rec>('/exams/attempts',
-                              { method: 'POST', body: { exam_id: num(exam.id) } });
-                            navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
-                          } catch (e) { push(errText(t, e), 'danger'); }
-                        }}>
+                        onClick={() => void startScheduled(exam)}>
                         {t('scheduled.start')}
                       </Button>
                     </article>

@@ -10,6 +10,7 @@ use App\Services\R2Signer;
 use App\Services\SettingsService;
 use App\Support\AuditLogger;
 use App\Support\ConfirmPassword;
+use App\Support\FontScriptCheck;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -187,13 +188,25 @@ class RootAppearanceController extends Controller
             throw $e;
         }
 
+        // Legacy ANSI guard (bn only, warning never blocks): name
+        // heuristic + cmap Bengali-block check when parseable.
+        $legacyAnsi = FontScriptCheck::legacyAnsiWarning(
+            $font->language,
+            $name.' '.pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME),
+            $contents,
+            $format,
+        );
+
         AuditLogger::log($request, 'platform_font.uploaded', PlatformFont::class, $font->id, [
             'language' => $font->language, 'format' => $format,
             'size_bytes' => $font->size_bytes, 'disk' => $disk,
+            'legacy_ansi_warning' => $legacyAnsi,
         ]);
 
         return $this->ok('Font uploaded.', 'ফন্ট আপলোড হয়েছে।', [
-            'font' => $font->serialize(),
+            'font' => array_merge($font->serialize(), [
+                'legacy_ansi_warning' => $legacyAnsi,
+            ]),
         ], 201);
     }
 

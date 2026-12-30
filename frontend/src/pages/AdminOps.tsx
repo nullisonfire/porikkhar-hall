@@ -23,7 +23,9 @@ import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
 import { MaintenanceScreen } from '../components/surfaces';
 import { parseMaintenance } from '../lib/site-config';
-import { fontFaceCss, safeFamily, safeFontUrl } from '../lib/appearance';
+import {
+  fontFaceCss, looksLegacyAnsiFont, safeFamily, safeFontUrl,
+} from '../lib/appearance';
 
 // --- Security center ------------------------------------------------------------------
 function SecurityOverview() {
@@ -1444,6 +1446,9 @@ export function AppearanceSection() {
   const [busy, setBusy] = useState('');
   const [names, setNames] = useState<Record<FontLang, string>>({ bn: '', en: '' });
   const [files, setFiles] = useState<Record<FontLang, File | null>>({ bn: null, en: null });
+  // Backend cmap verdict from the last bn upload (name heuristic alone
+  // cannot see a misnamed legacy font); cleared when a new file is picked.
+  const [uploadAnsiWarn, setUploadAnsiWarn] = useState(false);
   const [stepUp, setStepUp] = useState<((password: string) => Promise<boolean>) | null>(null);
   const [password, setPassword] = useState('');
   const [passwordFailed, setPasswordFailed] = useState(false);
@@ -1469,15 +1474,19 @@ export function AppearanceSection() {
   useEffect(load, []);
 
   // Preview faces for every listed font (not just the active ones).
+  // Each font goes in ITS OWN language slot: fontFaceCss stamps the
+  // script unicode-range for that slot, so an English preview face
+  // must not carry the Bengali range (or vice versa).
   useEffect(() => {
     const css = (['bn', 'en'] as FontLang[]).flatMap((lang) => fonts[lang].map((f) => {
       const family = safeFamily(f.family);
       const url = safeFontUrl(f.url);
       if (!family || !url) return '';
-      return fontFaceCss({
-        bn: { family, url, format: str(f.format) || null, isDefault: false },
-        en: { family: 'Inter', url: null, format: null, isDefault: true },
-      });
+      const face = { family, url, format: str(f.format) || null, isDefault: false };
+      const fallback = { family: 'Inter', url: null, format: null, isDefault: true };
+      return fontFaceCss(lang === 'bn'
+        ? { bn: face, en: fallback }
+        : { bn: { ...fallback, family: 'Hind Siliguri' }, en: face });
     })).filter(Boolean).join('\n');
     let style = document.getElementById('ph-font-previews') as HTMLStyleElement | null;
     if (css) {
@@ -1548,7 +1557,10 @@ export function AppearanceSection() {
       if (names[lang].trim()) form.append('name', names[lang].trim());
       form.append('font', file);
       if (pw) form.append('current_password', pw);
-      await api('/admin/root/fonts', { method: 'POST', body: form, timeoutMs: 60_000 });
+      const res = await api<Rec>('/admin/root/fonts',
+        { method: 'POST', body: form, timeoutMs: 60_000 });
+      const uploaded = (res.font ?? {}) as Rec;
+      setUploadAnsiWarn(lang === 'bn' && uploaded.legacy_ansi_warning === true);
       setFiles((c) => ({ ...c, [lang]: null }));
       setNames((c) => ({ ...c, [lang]: '' }));
     });
@@ -1581,9 +1593,18 @@ export function AppearanceSection() {
                         {str(f.format).toUpperCase()} · {formatNumber(locale, Math.round(Number(f.size_bytes) / 1024))} KB
                       </span>
                     </p>
-                    <p className="font-preview" style={{ fontFamily: family ? `"${family}"` : undefined }}>
+                    {/* Preview in the actual uploaded face; out-of-script
+                        characters (e.g. the dash) fall to the platform stack. */}
+                    <p className="font-preview" style={{ fontFamily: family ? `"${family}", var(--font)` : undefined }}>
                       {t(sampleKey)}
                     </p>
+                    {lang === 'bn'
+                      && (f.legacy_ansi_warning === true || looksLegacyAnsiFont(f.name)) && (
+                      <div className="alert warn u-row" role="alert">
+                        <Icon name="alert" size={18} />
+                        <span>{t('adm.app.ansiWarning')}</span>
+                      </div>
+                    )}
                     <p className="u-row">
                       {active ? (
                         <Button variant="secondary" size="sm" icon="rotateCcw"
@@ -1625,8 +1646,19 @@ export function AppearanceSection() {
           </Field>
           <Field labelKey="adm.app.fontFile">
             <input type="file" accept=".woff2,.woff,.ttf,.otf"
-              onChange={(e) => setFiles((c) => ({ ...c, [lang]: e.target.files?.[0] ?? null }))} />
+              onChange={(e) => {
+                if (lang === 'bn') setUploadAnsiWarn(false);
+                setFiles((c) => ({ ...c, [lang]: e.target.files?.[0] ?? null }));
+              }} />
           </Field>
+          {lang === 'bn' && (uploadAnsiWarn
+            || looksLegacyAnsiFont(names.bn)
+            || looksLegacyAnsiFont(files.bn?.name)) && (
+            <div className="alert warn u-row u-mb-4" role="alert">
+              <Icon name="alert" size={18} />
+              <span>{t('adm.app.ansiWarning')}</span>
+            </div>
+          )}
           <Button icon="upload" disabled={!files[lang]}
             loading={busy === `upload-${lang}`} onClick={() => upload(lang)}>
             {t('adm.app.upload')}

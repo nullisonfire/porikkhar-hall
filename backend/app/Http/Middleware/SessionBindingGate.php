@@ -35,13 +35,26 @@ use Throwable;
  * in-app notification to the owner (deduplicated for 10 minutes so a
  * replay loop cannot spam them).
  *
- * Two-signal rule: UA/IP drift alone never rejects when the device
- * cookie matches (IP rotation / browser updates on the real device);
- * drift without a matching device cookie is the copied-session case.
- * Legacy/programmatic sessions without a stamp (pre-binding logins,
- * remember-me recaller, tests) bind on first sight. Login/register/
- * Google/logout are exempt so a user can always re-authenticate or
- * sign out; step-up (ConfirmPassword) is unaffected.
+ * Device cookie is the primary signal (security.device_binding,
+ * default on): login mints a separate httpOnly `ph_device` secret
+ * whose hash lives in the session payload, so a request carrying
+ * ONLY a copied session cookie is rejected even from the same IP
+ * with an identical user-agent — real Brave sends a plain Chrome UA,
+ * so UA+IP matching must never re-mint a device cookie for whoever
+ * presents the session (that silently bound the copy and then
+ * rejected the original browser as a device mismatch). UA/IP drift
+ * alone never rejects when the device cookie matches (IP rotation /
+ * browser updates on the real device); drift without it rejects too.
+ *
+ * Legacy real sessions (authenticated via the guard's session key
+ * but carrying no binding stamp / no device hash — logins from
+ * before binding shipped) cannot be upgraded safely: the presenter
+ * is indistinguishable from a copy, so they are forced to log in
+ * again once instead of being silently bound. Programmatic
+ * sessions with no guard login key (tests / actingAs; unreachable
+ * in production, where user() needs that key or a recaller) keep
+ * bind-on-first-sight. Login/register/Google/logout are exempt so
+ * a user can always re-authenticate or sign out.
  */
 class SessionBindingGate
 {
@@ -53,8 +66,11 @@ class SessionBindingGate
         // the SPA fires /site + /csrf-cookie in parallel with /auth/me
         // on reload, and a binding rejection here expired the session
         // cookie before /me could answer (reload = signed out).
+        // /announcements is NOT exempt: it is authenticated,
+        // audience-targeted content, so a copied session must be
+        // rejected there too, not served.
         'api/health', 'api/csrf-cookie', 'api/site', 'api/catalog/*',
-        'api/policies/*', 'api/announcements',
+        'api/policies/*',
     ];
 
     public function handle(Request $request, Closure $next): Response
@@ -65,11 +81,31 @@ class SessionBindingGate
                 return $next($request);
             }
 
+            $settings = app(SettingsService::class);
+            $deviceBinding = $settings->bool('security.device_binding', true);
+            $uaBinding = $settings->bool('security.ua_binding', true);
+            $ipLogout = $settings->bool('security.ip_change_logout', true);
+            $tolerance = (string) $settings->get('security.ip_tolerance', 'strict');
+            $anyBinding = $deviceBinding || $uaBinding || $ipLogout;
+
             $session = $request->session();
             $boundUaHash = $session->get('auth_ua_hash');
             $boundIp = $session->get('auth_bound_ip');
-            if (! is_string($boundUaHash) || $boundUaHash === '' || ! is_string($boundIp) || $boundIp === '') {
-                // First sight of an unstamped session: bind, don't block.
+            $stamped = is_string($boundUaHash) && $boundUaHash !== ''
+                && is_string($boundIp) && $boundIp !== '';
+            // A real browser session carries the guard's login key
+            // (login_web_<hash>); actingAs/programmatic sessions do
+            // not. Only the former can be a copied/legacy session.
+            $realSession = collect(array_keys($session->all()))
+                ->contains(fn ($key): bool => is_string($key) && str_starts_with($key, 'login_'));
+
+            if (! $stamped) {
+                if ($realSession && $anyBinding) {
+                    // Pre-binding login (or recaller): whoever presents
+                    // it first must NOT become the bound device.
+                    return $this->reject($request, $user, 'legacy_session_relogin_required', '');
+                }
+                // Programmatic session, or every binding toggled off.
                 SessionBinding::bind($request);
                 $response = $next($request);
                 SessionBinding::syncRow($request);
@@ -77,46 +113,47 @@ class SessionBindingGate
                 return $response;
             }
 
-            $settings = app(SettingsService::class);
-            $deviceBinding = $settings->bool('security.device_binding', true);
-            $uaBinding = $settings->bool('security.ua_binding', true);
-            $ipLogout = $settings->bool('security.ip_change_logout', true);
-            $tolerance = (string) $settings->get('security.ip_tolerance', 'strict');
-
             $uaMismatch = $uaBinding
                 && ! hash_equals($boundUaHash, SessionBinding::uaHash($request->userAgent()));
             $ipMismatch = $ipLogout
                 && ! SessionBinding::ipMatches($boundIp, (string) $request->ip(), $tolerance);
-            $device = $deviceBinding ? SessionBinding::deviceState($request) : 'unbound';
+            $device = SessionBinding::deviceState($request);
 
-            // Two-signal rule (QA false positives): a single drifting
-            // signal must not sign a real user out. Mobile/carrier IP
-            // rotation, Cloudflare edge-IP changes and browser UA
-            // updates all happen on the SAME device — when the device
-            // cookie matches, that is proof enough: allow and re-stamp
-            // the drifted UA/IP. A copied session has no matching
-            // device cookie, so UA/IP drift there still rejects.
-            //  - different device cookie presented  -> reject
-            //  - device cookie absent + UA/IP drift -> reject (copied)
-            //  - device cookie absent, UA+IP match  -> browser dropped
-            //    the cookie; re-mint instead of rejecting
-            //  - legacy unbound session + drift     -> reject (old rule),
-            //    and mint a device cookie when it does match so the
-            //    session upgrades to the two-signal rule
+            // Decision table (device binding on, the default):
+            //  - device cookie matches             -> allow; re-stamp
+            //    UA/IP drift (carrier rotation, browser update)
+            //  - device cookie absent              -> REJECT, even when
+            //    UA+IP match: that is exactly a copied session cookie
+            //    in another browser on the same network (Brave's UA is
+            //    Chrome's). Re-minting here bound the copy and locked
+            //    the original out. A browser that truly dropped the
+            //    cookie simply logs in again, which re-mints it.
+            //  - different device cookie presented -> reject
+            //  - stamped but no device hash (legacy) + real session
+            //    -> force one re-login; never silently upgrade the
+            //    presenter. Programmatic sessions keep the UA/IP rule.
+            // Device binding off: UA/IP drift alone decides.
             $reason = null;
-            if ($device === 'mismatch') {
+            if ($deviceBinding && $device === 'absent') {
+                $reason = 'device_cookie_absent';
+            } elseif ($deviceBinding && $device === 'mismatch') {
                 $reason = 'device_cookie_mismatch';
-            } elseif ($device === 'match') {
+            } elseif ($deviceBinding && $device === 'match') {
                 if ($uaMismatch || $ipMismatch) {
                     SessionBinding::bind($request); // re-stamp drift, keep device hash
                 }
+            } elseif ($deviceBinding && $device === 'unbound' && $realSession) {
+                $reason = 'legacy_session_relogin_required';
             } elseif ($uaMismatch) {
                 $reason = 'user_agent_changed';
             } elseif ($ipMismatch) {
                 $reason = 'ip_changed';
-            } elseif ($device === 'absent' || $device === 'unbound') {
-                SessionBinding::bind($request, withDevice: $deviceBinding);
             }
+            // Remaining case: stamped, no device hash, programmatic
+            // session (or device binding off) with UA/IP matching:
+            // allow, but never mint a device hash here — minting is
+            // login-only, otherwise a presenter could upgrade itself
+            // into the bound device.
 
             if ($reason !== null) {
                 return $this->reject($request, $user, $reason, $boundIp);
@@ -158,9 +195,13 @@ class SessionBindingGate
             ['reason' => $reason],
             $request,
         );
-        // Cut off THIS client: expire its session cookie. The stored
-        // session is deliberately not invalidated (see class docblock).
+        // Cut off THIS client: expire its session + device cookies so
+        // it lands signed-out and a fresh login re-mints both. The
+        // stored session payload is deliberately not mutated or
+        // invalidated (see class docblock): the original browser,
+        // still holding its device cookie, keeps working.
         $response->headers->setCookie(Cookie::forget((string) config('session.cookie')));
+        $response->headers->setCookie(Cookie::forget(SessionBinding::DEVICE_COOKIE));
 
         return $response;
     }

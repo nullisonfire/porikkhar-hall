@@ -13,6 +13,11 @@ import {
 } from '../components/ui';
 import { BarChart, LineChart, ProgressRing, Sparkline } from '../components/charts';
 import { Icon } from '../components/icons';
+import {
+  ActiveAttemptModal, activeAttemptFromRecord, endActiveAttempt,
+  useActiveAttemptConflict,
+} from '../components/active-attempt';
+import type { ActiveAttemptInfo } from '../components/active-attempt';
 import { api, ApiError } from '../lib/api';
 import {
   formatDate, localized, num, str, unwrapList,
@@ -457,6 +462,7 @@ function ScheduledRow({ exam, starting, onStart, onBoard }: {
 export function ScheduledPage() {
   const { t, locale, navigate } = useApp();
   const [toasts, push] = useToasts();
+  const conflict = useActiveAttemptConflict((e) => push(errText(t, e), 'danger'));
   const [board, setBoard] = useState<Rec | null>(null);
   const [starting, setStarting] = useState('');
   // /exams/scheduled: upcoming + open + finished exams the viewer took.
@@ -471,12 +477,15 @@ export function ScheduledPage() {
       const res = await api<Rec>('/exams/attempts',
         { method: 'POST', body: { exam_id: num(exam.id) } });
       navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
-    } catch (e) { push(errText(t, e), 'danger'); } finally { setStarting(''); }
+    } catch (e) {
+      if (!conflict.handle(e, () => start(exam))) push(errText(t, e), 'danger');
+    } finally { setStarting(''); }
   }
   return (
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
+        {conflict.modal}
         <PageHeader titleKey="stu.head.scheduled" bodyKey="scheduled.body" />
         <ListState loading={loading} error={error} empty={exams.length === 0}
           onRetry={reload} skeleton="table" emptyState={(<EmptyState icon="calendar" titleKey="stu.head.scheduled" bodyKey="scheduled.emptyBody"
@@ -521,6 +530,7 @@ export function ScheduledPage() {
 export function ScheduledDetailPage({ examId }: { examId: string }) {
   const { t, locale, navigate, me } = useApp();
   const [toasts, push] = useToasts();
+  const conflict = useActiveAttemptConflict((e) => push(errText(t, e), 'danger'));
   const [starting, setStarting] = useState(false);
   const detail = useFetch<unknown>(`/exams/scheduled/${examId}`);
   const exam = detail.data ? unwrapRecord(detail.data, 'exam', 'data') : null;
@@ -548,7 +558,9 @@ export function ScheduledDetailPage({ examId }: { examId: string }) {
       const res = await api<Rec>('/exams/attempts',
         { method: 'POST', body: { exam_id: num(exam.id) } });
       navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
-    } catch (e) { push(errText(t, e), 'danger'); } finally { setStarting(false); }
+    } catch (e) {
+      if (!conflict.handle(e, start)) push(errText(t, e), 'danger');
+    } finally { setStarting(false); }
   }
 
   const result = exam ? (exam.result ?? null) as Rec | null : null;
@@ -561,6 +573,7 @@ export function ScheduledDetailPage({ examId }: { examId: string }) {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
+        {conflict.modal}
         <Button variant="ghost" size="sm" icon="arrowLeft"
           onClick={() => navigate('/scheduled')}>
           {t('scheduled.backToList')}
@@ -727,6 +740,7 @@ export function LeaderboardPage() {
 export function WrongQuestionsPage() {
   const { t, locale, navigate } = useApp();
   const [toasts, push] = useToasts();
+  const conflict = useActiveAttemptConflict((e) => push(errText(t, e), 'danger'));
   const [subjectId, setSubjectId] = useState('');
   const [difficulty, setDifficulty] = useState('');
   const [page, setPage] = useState(1);
@@ -760,8 +774,10 @@ export function WrongQuestionsPage() {
       });
       navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
     } catch (e) {
+      // Running exam first: modal with Resume / End, then drill retries.
+      if (conflict.handle(e, drill)) { /* modal shown */ }
       // Endpoint not live yet: honest route into setup with the same intent.
-      if (e instanceof ApiError && (e.status === 404 || e.status === 501)) {
+      else if (e instanceof ApiError && (e.status === 404 || e.status === 501)) {
         navigate('/exam/setup?only_wrong=1');
       } else push(errText(t, e), 'danger');
     } finally { setDrilling(false); }
@@ -771,6 +787,7 @@ export function WrongQuestionsPage() {
     <LoginGate>
       <div className="page">
         <ToastStack items={toasts} />
+        {conflict.modal}
         <PageHeader titleKey="stu.head.wrong" bodyKey="wrong.body" />
         {wrong.loading ? <Skeleton rows={5} variant="table" />
           : wrong.failed ? (
@@ -901,6 +918,9 @@ export function WrongQuestionsPage() {
 
 export function HistoryPage() {
   const { t, navigate } = useApp();
+  const [toasts, push] = useToasts();
+  const [endingInfo, setEndingInfo] = useState<ActiveAttemptInfo | null>(null);
+  const [ending, setEnding] = useState<'submit' | 'abandon' | null>(null);
   const [page, setPage] = useState(1);
   const [mode, setMode] = useState('all');
   const [query, setQuery] = useState('');
@@ -910,15 +930,36 @@ export function HistoryPage() {
   const filtered = list.items.filter((r) => {
     if (mode !== 'all' && str(r.mode) !== mode) return false;
     if (!query.trim()) return true;
-    const hay = `${str(r.mode)} ${str(r.score)} ${str(r.id)}`.toLowerCase();
+    const hay = `${str(r.mode)} ${str(r.status)} ${str(r.title_en)} ${str(r.title_bn)} ${str(r.score)} ${str(r.id)}`.toLowerCase();
     return hay.includes(query.trim().toLowerCase());
   });
   const trend = [...list.items].reverse()
-    .filter((r) => num(r.max_score) > 0)
+    .filter((r) => str(r.status) === 'graded' && num(r.max_score) > 0)
     .map((r) => Math.round((num(r.score) / num(r.max_score)) * 100));
+  async function endFromHistory(kind: 'submit' | 'abandon') {
+    if (!endingInfo || ending) return;
+    setEnding(kind);
+    try {
+      await endActiveAttempt(endingInfo, kind);
+      setEndingInfo(null);
+      push(t(kind === 'submit' ? 'setup.endedSubmitted' : 'exam.abandoned'));
+      reload();
+    } catch (e) {
+      setEndingInfo(null);
+      push(errText(t, e), 'danger');
+      reload();
+    } finally { setEnding(null); }
+  }
   return (
     <LoginGate>
       <div className="page">
+        <ToastStack items={toasts} />
+        {endingInfo && (
+          <ActiveAttemptModal info={endingInfo} context="history" ending={ending}
+            onClose={() => setEndingInfo(null)}
+            onResume={() => { setEndingInfo(null); navigate(`/exam/${endingInfo.id}`); }}
+            onEnd={(kind) => void endFromHistory(kind)} />
+        )}
         <PageHeader titleKey="stu.head.history" bodyKey="hist.body"
           actions={trend.length >= 2 ? (
             <span className="u-stack-2">
@@ -951,7 +992,10 @@ export function HistoryPage() {
             ? <p className="muted" role="status">{t('hist.noMatch')}</p>
             : (
               <div className="ds-panel stagger"><div className="ds-list">
-                {filtered.map((r) => <AttemptRow key={str(r.id)} attempt={r} />)}
+                {filtered.map((r) => (
+                  <AttemptRow key={str(r.id)} attempt={r}
+                    onEnd={(a) => setEndingInfo(activeAttemptFromRecord(a))} />
+                ))}
               </div></div>
             )}
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />

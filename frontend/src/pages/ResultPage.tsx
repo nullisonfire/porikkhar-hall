@@ -11,6 +11,7 @@ import {
   useToasts,
 } from '../components/ui';
 import { BarChart, ProgressRing } from '../components/charts';
+import { useActiveAttemptConflict } from '../components/active-attempt';
 import { Icon } from '../components/icons';
 import { formatDate, localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
@@ -121,6 +122,19 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
   const [error, setError] = useState<unknown>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [retrying, setRetrying] = useState(false);
+  const conflict = useActiveAttemptConflict((e) => push(errText(t, e), 'danger'));
+  async function retryWrong() {
+    setRetrying(true);
+    try {
+      const res = await api<Rec>(
+        `/exams/attempts/${attemptId}/retry-incorrect`,
+        { method: 'POST', body: {} });
+      navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
+    } catch (e) {
+      if (!conflict.handle(e, retryWrong)) push(errText(t, e), 'danger');
+      setRetrying(false);
+    }
+  }
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!result || result.reviewAvailable || !result.reviewAvailableAt) return undefined;
@@ -226,6 +240,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
   return (
     <div className="page exam-shell">
       <ToastStack items={toasts} />
+      {conflict.modal}
       <PageHeader titleKey="result.title" actions={(
         <Button variant="secondary" size="sm" icon="history"
           onClick={() => navigate('/history')}>{t('result.history')}</Button>
@@ -251,15 +266,8 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </p>
         <div className="exam-actions u-justify-center u-mt-0">
           {result.wrong > 0 && result.reviewAvailable && attemptId !== 'demo' && (
-            <Button icon="rotateCcw" loading={retrying} onClick={async () => {
-              setRetrying(true);
-              try {
-                const res = await api<Rec>(
-                  `/exams/attempts/${attemptId}/retry-incorrect`,
-                  { method: 'POST', body: {} });
-                navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
-              } catch (e) { push(errText(t, e), 'danger'); setRetrying(false); }
-            }}>{t('result.retryWrong')}</Button>
+            <Button icon="rotateCcw" loading={retrying}
+              onClick={() => void retryWrong()}>{t('result.retryWrong')}</Button>
           )}
           {result.wrong > 0 && result.reviewAvailable && (
             <Button variant="secondary" icon="zap"

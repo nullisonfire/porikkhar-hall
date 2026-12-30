@@ -2,7 +2,11 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react';
 import { translate } from '../i18n/messages';
 import type { Locale, MessageKey } from '../i18n/messages';
-import { api, ApiError, HIJACK_EVENT, MAINTENANCE_EVENT, UNAUTHENTICATED_EVENT } from '../lib/api';
+import {
+  api, ApiError, HIJACK_EVENT, MAINTENANCE_EVENT, UNAUTHENTICATED_EVENT,
+  registerStepUpHandler,
+} from '../lib/api';
+import type { StepUpRetry } from '../lib/api';
 import {
   emptySiteConfig, parseMaintenance, parseSiteConfig, siteText, validColor,
 } from '../lib/site-config';
@@ -232,7 +236,116 @@ export function AppProvider({ children }: { children: ReactNode }) {
     t: (key, params) => translate(locale, key, params),
   }), [locale, setLocale, theme, toggleTheme, me, authLoading, refreshMe, online, navigate, path,
     site, refreshSite]);
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      <StepUpModal locale={locale} />
+    </Ctx.Provider>
+  );
+}
+
+interface StepUpPrompt {
+  retry: StepUpRetry;
+  resolve: (done: boolean) => void;
+  reject: (error: unknown) => void;
+}
+
+/** Global step-up password modal (see lib/api interceptor): any sensitive
+ *  action answered 403 step_up_required prompts here instead of dying on
+ *  a toast — maintenance toggle, site settings, subscriptions, … Wrong
+ *  password keeps the modal open with an error; cancel rejects the
+ *  original request. Concurrent prompts queue; one confirmed within the
+ *  last minute auto-retries (backend stamps the session for 15 minutes,
+ *  so no second password entry is needed and none is stored). */
+function StepUpModal({ locale }: { locale: Locale }) {
+  const t = useCallback(
+    (key: MessageKey, params?: Record<string, string | number>) => translate(locale, key, params),
+    [locale]);
+  const [current, setCurrent] = useState<StepUpPrompt | null>(null);
+  const [password, setPassword] = useState('');
+  const [failed, setFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const queue = useRef<StepUpPrompt[]>([]);
+  const active = useRef<StepUpPrompt | null>(null);
+  const confirmedAt = useRef(0);
+
+  useEffect(() => registerStepUpHandler(async (retry) => {
+    if (Date.now() - confirmedAt.current < 60_000 && await retry('')) return true;
+    return new Promise<boolean>((resolve, reject) => {
+      const prompt = { retry, resolve, reject };
+      if (active.current) queue.current.push(prompt);
+      else { active.current = prompt; setCurrent(prompt); }
+    });
+  }), []);
+
+  const finish = useCallback((done: boolean, error?: unknown) => {
+    if (done) confirmedAt.current = Date.now();
+    // A non-step-up retry failure rejects the original request with that
+    // real error (validation, network, …), never a fake cancellation.
+    if (error !== undefined) active.current?.reject(error);
+    else active.current?.resolve(done);
+    setPassword(''); setFailed(false); setBusy(false);
+    const next = queue.current.shift() ?? null;
+    active.current = next;
+    if (!next) { setCurrent(null); return; }
+    if (!done) { setCurrent(next); return; }
+    // Just confirmed: the session stamp is fresh, so a queued prompt
+    // retries without asking for the password again.
+    setCurrent(null);
+    void next.retry('').then(
+      (ok) => { if (ok) { next.resolve(true); finish(true); } else setCurrent(next); },
+      (err: unknown) => { next.reject(err); finish(false); },
+    );
+  }, []);
+
+  const submit = async () => {
+    if (!current || !password || busy) return;
+    setBusy(true); setFailed(false);
+    try {
+      if (await current.retry(password)) finish(true);
+      else { setFailed(true); setPassword(''); setBusy(false); }
+    } catch (error) {
+      finish(false, error);
+    }
+  };
+
+  if (!current) return null;
+  return (
+    <div className="dialog-backdrop modal-backdrop sheet-backdrop" role="presentation"
+      onClick={() => { if (!busy) finish(false); }}>
+      <div className="dialog card modal modal-sheet" role="dialog" aria-modal="true"
+        aria-label={t('adm.stepUp.title')} onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape' && !busy) finish(false); }}>
+        <div className="modal-head">
+          <h2>{t('adm.stepUp.title')}</h2>
+          <button type="button" className="icon-btn" aria-label={t('common.close')}
+            onClick={() => { if (!busy) finish(false); }}>
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+        <p className="u-text-2">{t('adm.stepUp.body')}</p>
+        <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <label className="field">
+            <span>{t('auth.password')}</span>
+            <input type="password" required autoFocus autoComplete="current-password"
+              value={password} aria-invalid={failed || undefined}
+              onChange={(e) => setPassword(e.target.value)} />
+            {failed && <span className="field-error" role="alert">{t('adm.stepUp.failed')}</span>}
+          </label>
+          <div className="u-row u-mt-4">
+            <button type="submit" className="btn" disabled={busy || !password} aria-busy={busy || undefined}>
+              {busy && <span className="spinner" aria-hidden="true" />}
+              {t('common.confirm')}
+            </button>
+            <button type="button" className="btn secondary" disabled={busy}
+              onClick={() => finish(false)}>
+              {t('common.cancel')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
 }
 
 export function useApp(): AppState {

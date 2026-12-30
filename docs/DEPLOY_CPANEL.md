@@ -311,9 +311,20 @@ curl -s https://<domain>/api/health; echo
 - Session binding (admin → Security → Session binding): device-cookie
   + browser (UA) + IP binding. A copied session cookie used elsewhere
   gets `401 session_hijack_detected` and a critical security event;
-  the original device stays signed in. IP tolerance `strict` (default)
-  or `subnet24` for mobile networks. See the `TRUSTED_PROXIES` warning
-  above — IP binding is only as good as the client IP Laravel sees.
+  the original device stays signed in. The device cookie (`ph_device`,
+  minted only at credential/Google login) is the primary signal: a
+  session presented without it is rejected even from the same IP with
+  an identical UA (Brave sends a Chrome UA). Sessions created before
+  device binding shipped carry no device hash and are forced to log in
+  once after deploy instead of being silently bound to whoever
+  presents them — expect a one-time re-login for everyone signed in
+  at deploy time, plus a `session_hijack_detected` security event /
+  owner notification per such session (deduplicated 10 min). No new
+  env vars; `SESSION_*` cookie settings apply to `ph_device` too, so
+  keep `SESSION_SECURE_COOKIE=true` on HTTPS. IP tolerance `strict`
+  (default) or `subnet24` for mobile networks. See the
+  `TRUSTED_PROXIES` warning above — IP binding is only as good as the
+  client IP Laravel sees; the device cookie does not depend on it.
 - Announcements render per type: banner strip, modal (dismissal
   persisted server-side), scrolling ticker (static under
   reduced-motion). AI import calls use a 90s client timeout and typed

@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\FontScriptCheck;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Facades\Cache;
@@ -56,6 +57,12 @@ class PlatformFont extends Model
             'disk' => $this->disk,
             'url' => $this->url,
             'is_active' => (bool) $this->is_active,
+            // Legacy ANSI bn fonts can't render Unicode Bangla; the root
+            // console warns (never blocks). Name-based here so existing
+            // rows warn in the list; upload also checks the cmap.
+            'legacy_ansi_warning' => FontScriptCheck::legacyAnsiWarning(
+                (string) $this->language, (string) $this->name,
+            ),
             'uploaded_by' => $this->uploaded_by !== null ? (int) $this->uploaded_by : null,
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),

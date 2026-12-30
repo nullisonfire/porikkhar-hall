@@ -61,9 +61,13 @@ class SessionBinding
      * separate httpOnly device cookie: only its HMAC hash lives in the
      * session payload, so copying the session cookie alone (the
      * Edge->Brave case) lacks the second secret and is rejected even
-     * from the same IP with a spoofed UA. Legacy bind-on-first-sight
-     * deliberately does NOT mint one, so existing sessions are not
-     * suddenly required to present a cookie they never received.
+     * from the same IP with an identical/spoofed UA. The gate never
+     * mints one for a presenter of an existing real session: legacy
+     * sessions without a device hash are forced to log in again
+     * (SessionBindingGate), where this runs with fresh credentials.
+     * Cookie attributes mirror the session cookie (path/domain/
+     * secure/SameSite from config/session.php) so the pair is always
+     * stored and sent together.
      */
     public static function bind(Request $request, bool $withDevice = false): void
     {

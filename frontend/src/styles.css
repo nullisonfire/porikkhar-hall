@@ -50,6 +50,7 @@
   --font-en: "Inter";
   --font-bn: "Hind Siliguri";
   --font: var(--font-en), var(--font-bn), "Inter", "Hind Siliguri", system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
+  /* (html[lang="bn"] below flips this to Bangla-first.) */
   --font-display: var(--font);
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --text-display: clamp(2.5rem, 5.2vw, 3.5rem);
@@ -104,6 +105,18 @@ body {
   transition: background var(--dur-fast), color var(--dur-fast);
 }
 html[lang="bn"] body { font-size: 1rem; line-height: 1.75; }
+/* Bangla UI: the Bangla platform font leads the stack. Combined with
+   the script unicode-ranges on custom @font-face rules
+   (lib/appearance.ts), the active Bangla font renders Bangla text
+   platform-wide and can no longer be shadowed by the English font;
+   Latin/digits still fall through to the English font. */
+html[lang="bn"] {
+  --font: var(--font-bn), var(--font-en), "Hind Siliguri", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
+}
+/* Explicit Bangla spans inside an English UI get the same priority. */
+[lang="bn"] {
+  font-family: var(--font-bn), var(--font-en), "Hind Siliguri", "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
+}
 h1, h2, h3, h4 { font-family: var(--font); font-weight: 600; color: var(--text); margin: 0; }
 h1 { font-size: var(--text-h1); line-height: 1.15; letter-spacing: -0.02em; }
 h2 { font-size: var(--text-h2); line-height: 1.2; letter-spacing: -0.015em; }

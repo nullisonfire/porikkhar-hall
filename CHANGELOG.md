@@ -8,6 +8,21 @@ move them under the version heading when tagging.
 
 ## [Unreleased]
 
+### Fixed (session hijack binding + active-session count, 2026-12-30)
+- Copied-session-cookie-only requests are now always rejected
+  (`401 session_hijack_detected`, critical security event + owner
+  notification, original browser untouched): a device-bound session
+  presented without its `ph_device` cookie no longer gets a fresh
+  device cookie re-minted when UA+IP happen to match (same household
+  IP, Brave's Chrome-identical UA) — that silently bound the copy
+  and locked the original out. Legacy pre-binding sessions force a
+  one-time re-login instead of binding to their presenter.
+  `/announcements` is no longer exempt from the gate.
+- Admin Security overview "Active sessions" and the sessions tab now
+  share one definition (authenticated, within session lifetime,
+  root sessions root-only); guest/expired rows no longer inflate the
+  overview count. Sessions tab device label/bound IP now populate.
+
 ### Added (root appearance + scheduled review, 2026-12-29)
 - Root console → Appearance & fonts (root only): Bangla/English font
   columns — upload woff2/woff/ttf/otf (extension + mime + magic-byte +

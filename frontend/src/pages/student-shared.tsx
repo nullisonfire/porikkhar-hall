@@ -21,6 +21,7 @@ import {
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
+import { remainingLabel } from '../components/active-attempt';
 
 // --- shared helpers ----------------------------------------------------------
 
@@ -123,12 +124,18 @@ const MODE_ICON: Record<string, IconName> = {
   practice: 'bookOpen', adhoc: 'clipboard', scheduled: 'calendar', model_test: 'trophy',
 };
 
-export function AttemptRow({ attempt }: { attempt: Rec }) {
+export function AttemptRow({ attempt, onEnd }: {
+  attempt: Rec;
+  /** History: open the Resume/End modal for the running attempt. */
+  onEnd?: (attempt: Rec) => void;
+}) {
   const { t, locale, navigate } = useApp();
   const status = str(attempt.status);
   const pct = num(attempt.max_score) > 0
     ? Math.round((num(attempt.score) / num(attempt.max_score)) * 100) : null;
   const modeKey = statusKey(attempt.mode);
+  const title = localized(attempt, 'title', locale);
+  const running = status === 'in_progress';
   return (
     <article className="ds-list-row u-row">
       <span className="icon-tile" aria-hidden="true">
@@ -136,13 +143,25 @@ export function AttemptRow({ attempt }: { attempt: Rec }) {
       </span>
       <div className="row-main">
         <p className="u-row">
-          <strong>{modeKey ? t(modeKey) : str(attempt.mode)}</strong>
+          <strong>{title || (modeKey ? t(modeKey) : str(attempt.mode))}</strong>
           <StatusBadge value={status} />
         </p>
         <p className="u-meta">
           {formatDate(locale, attempt.submitted_at ?? attempt.started_at ?? attempt.created_at)}
           {pct !== null && status === 'graded'
             ? ` · ${t('hist.scorePct', { value: fmt(locale, pct) })} (${fmt(locale, num(attempt.score), 1)}/${fmt(locale, num(attempt.max_score), 1)})`
+            : ''}
+          {running && attempt.answered_count !== undefined && attempt.question_count !== undefined
+            ? ` · ${t('setup.conflictAnswered', {
+              answered: fmt(locale, num(attempt.answered_count)),
+              total: fmt(locale, num(attempt.question_count)),
+            })}`
+            : ''}
+          {running && attempt.remaining_seconds !== null
+            && attempt.remaining_seconds !== undefined
+            ? ` · ${t('exam.timeLeft', {
+              time: remainingLabel(locale, num(attempt.remaining_seconds)),
+            })}`
             : ''}
         </p>
         {status === 'graded' && pct !== null && (
@@ -151,9 +170,16 @@ export function AttemptRow({ attempt }: { attempt: Rec }) {
         )}
       </div>
       {status === 'in_progress' ? (
-        <Button size="sm" icon="play" onClick={() => navigate(`/exam/${str(attempt.id)}`)}>
-          {t('history.resume')}
-        </Button>
+        <span className="u-row">
+          <Button size="sm" icon="play" onClick={() => navigate(`/exam/${str(attempt.id)}`)}>
+            {t('history.resume')}
+          </Button>
+          {onEnd && (
+            <Button size="sm" variant="danger" icon="x" onClick={() => onEnd(attempt)}>
+              {t('setup.endShort')}
+            </Button>
+          )}
+        </span>
       ) : status === 'graded' ? (
         <Button size="sm" variant="secondary" icon="eye"
           onClick={() => navigate(`/results/${str(attempt.id)}`)}>

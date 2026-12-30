@@ -33,7 +33,23 @@ class SecurityController extends Controller
 
     // ---- Admin overview / events / attempts --------------------------------
 
-    public function overview(): JsonResponse
+    /**
+     * The ONE "active session" definition, shared by the overview
+     * count and the sessions tab so they can never disagree:
+     * authenticated (guest rows from /csrf-cookie etc. excluded),
+     * active within the session lifetime, and root sessions visible
+     * to root only (X-2).
+     */
+    private function activeSessionsQuery(Request $request): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('sessions')
+            ->leftJoin('users', 'users.id', '=', 'sessions.user_id')
+            ->whereNotNull('sessions.user_id')
+            ->where('sessions.last_activity', '>=', now()->subMinutes((int) config('session.lifetime', 120))->timestamp)
+            ->when(! $request->user()->isRoot(), fn ($q) => $q->where('users.role', '!=', 'root'));
+    }
+
+    public function overview(Request $request): JsonResponse
     {
         $since = now()->subDays(7);
 
@@ -44,7 +60,7 @@ class SecurityController extends Controller
             'critical_events_7d' => SecurityEvent::query()->where('created_at', '>=', $since)->where('severity', 'critical')->count(),
             'ip_restrictions_active' => IpRestriction::query()->where('is_active', true)->count(),
             'hijack_reports_open' => HijackReport::query()->whereIn('status', ['open', 'reviewing'])->count(),
-            'active_sessions' => DB::table('sessions')->where('last_activity', '>=', now()->subMinutes((int) config('session.lifetime', 120))->timestamp)->count(),
+            'active_sessions' => $this->activeSessionsQuery($request)->count('sessions.id'),
             'restricted_users' => User::query()->where('status', '!=', 'active')->count(),
             'recent_events' => SecurityEvent::query()->orderByDesc('id')->limit(10)->get()
                 ->map(fn (SecurityEvent $e) => $this->serializeEvent($e))->all(),
@@ -305,21 +321,21 @@ class SecurityController extends Controller
     public function sessionsIndex(Request $request): JsonResponse
     {
         $request->validate(['user_id' => ['nullable', 'integer', 'min:1'], 'q' => ['nullable', 'string', 'max:120']]);
-        $query = DB::table('sessions')
-            ->leftJoin('users', 'users.id', '=', 'sessions.user_id')
-            ->whereNotNull('sessions.user_id')
-            // X-2: root sessions (and their fingerprints) are visible
-            // to root only; manage_security sees everyone else.
-            ->when(! $request->user()->isRoot(), fn ($q) => $q->where('users.role', '!=', 'root'))
+        // Same activeSessionsQuery as the overview count: the tab
+        // total and the overview number are one definition.
+        $query = $this->activeSessionsQuery($request)
             ->when($request->filled('user_id'), fn ($q) => $q->where('sessions.user_id', (int) $request->query('user_id')))
             ->when($request->filled('q'), fn ($q) => $q->where(fn ($w) => $w
                 ->whereRaw("users.email LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
                 ->orWhereRaw("users.name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
                 ->orWhereRaw("sessions.ip_address LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])))
             ->orderByDesc('sessions.last_activity')
-            ->select(['sessions.id', 'sessions.user_id', 'sessions.ip_address', 'sessions.user_agent', 'sessions.last_activity', 'users.name as user_name', 'users.email as user_email', 'users.role as user_role']
-                + (\Illuminate\Support\Facades\Schema::hasColumn('sessions', 'device_label')
-                    ? ['sessions.device_label', 'sessions.bound_ip'] : []));
+            ->select(array_merge(
+                ['sessions.id', 'sessions.user_id', 'sessions.ip_address', 'sessions.user_agent', 'sessions.last_activity', 'users.name as user_name', 'users.email as user_email', 'users.role as user_role'],
+                // array_merge, not + : numeric-key union dropped these.
+                \Illuminate\Support\Facades\Schema::hasColumn('sessions', 'device_label')
+                    ? ['sessions.device_label', 'sessions.bound_ip'] : [],
+            ));
         $p = $query->paginate($this->perPage($request));
 
         return response()->json([

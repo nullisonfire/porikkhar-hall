@@ -154,24 +154,43 @@ class ExamController extends Controller
         return response()->json(['attempt' => $this->exams->serializeSummary($attempt)]);
     }
 
-    /** GET /exams/history — own graded attempts, newest first. */
+    /**
+     * GET /exams/history — own attempts, running one first then graded
+     * newest first. The in-progress attempt carries the live payload
+     * (title, deadline/remaining, answered count) for Resume/End.
+     */
     public function history(Request $request): JsonResponse
     {
         $perPage = max(1, min((int) $request->query('per_page', 20), 50));
 
+        // An expired running attempt auto-grades so history never offers
+        // Resume into a dead exam.
+        ExamAttempt::query()
+            ->where('user_id', $request->user()->id)
+            ->where('status', 'in_progress')
+            ->get()
+            ->each(fn (ExamAttempt $a) => $this->exams->expireIfNeeded($a));
+
         $paginator = ExamAttempt::query()
             ->where('user_id', $request->user()->id)
-            ->where('status', 'graded')
+            ->whereIn('status', ['in_progress', 'graded'])
             ->when($request->query('mode'), fn ($q, $v) => $q->where('mode', $v))
-            ->when($request->query('from'), fn ($q, $v) => $q->whereDate('submitted_at', '>=', $v))
-            ->when($request->query('to'), fn ($q, $v) => $q->whereDate('submitted_at', '<=', $v))
-            ->orderByDesc('submitted_at')
+            ->when($request->query('from'),
+                fn ($q, $v) => $q->whereRaw('DATE(COALESCE(submitted_at, started_at)) >= ?', [$v]))
+            ->when($request->query('to'),
+                fn ($q, $v) => $q->whereRaw('DATE(COALESCE(submitted_at, started_at)) <= ?', [$v]))
+            ->orderByRaw("CASE WHEN status = 'in_progress' THEN 0 ELSE 1 END")
+            ->orderByRaw('COALESCE(submitted_at, started_at) DESC')
             ->orderByDesc('id')
             ->paginate($perPage);
 
         return response()->json([
             'data' => collect($paginator->items())
-                ->map(fn (ExamAttempt $attempt) => $this->exams->serializeSummary($attempt))
+                ->map(fn (ExamAttempt $attempt) => array_merge(
+                    $this->exams->serializeSummary($attempt),
+                    $attempt->status === 'in_progress'
+                        ? $this->exams->serializeActiveAttempt($attempt) : [],
+                ))
                 ->all(),
             'meta' => [
                 'current_page' => $paginator->currentPage(),

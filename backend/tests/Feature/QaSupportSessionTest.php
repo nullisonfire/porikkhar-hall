@@ -64,9 +64,17 @@ class QaSupportSessionTest extends TestCase
         // Browser update (UA change), same device cookie: allowed.
         $this->boundRequest($user, 'Mozilla/5.0 Chrome/131.0', '203.0.113.10', 'device-secret-abc')
             ->assertOk();
-        // Dropped device cookie but UA+IP match: re-minted, allowed.
+        // No device cookie, UA+IP identical: REJECTED. This is the
+        // copied-session-cookie-only case (Chrome->Brave sends the
+        // same UA from the same household IP); re-minting here used
+        // to bind the copy and lock the original browser out.
         $this->boundRequest($user, 'Mozilla/5.0 Chrome/120.0', '203.0.113.10', null)
-            ->assertOk()->assertCookie(SessionBinding::DEVICE_COOKIE);
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'session_hijack_detected')
+            ->assertJsonPath('error.reason', 'device_cookie_absent');
+        // Original browser (device cookie present) still works.
+        $this->boundRequest($user, 'Mozilla/5.0 Chrome/120.0', '203.0.113.10', 'device-secret-abc')
+            ->assertOk();
     }
 
     public function test_copied_session_without_device_cookie_still_rejected(): void
@@ -78,9 +86,10 @@ class QaSupportSessionTest extends TestCase
         // Different device cookie presented.
         $this->boundRequest($user, 'Mozilla/5.0 Chrome/120.0', '203.0.113.10', 'someone-elses-device')
             ->assertStatus(401)->assertJsonPath('error.reason', 'device_cookie_mismatch');
-        // IP drift without device cookie.
+        // IP drift without device cookie (absent device is the
+        // primary reason reported).
         $this->boundRequest($user, 'Mozilla/5.0 Chrome/120.0', '198.51.100.7', null)
-            ->assertStatus(401)->assertJsonPath('error.reason', 'ip_changed');
+            ->assertStatus(401)->assertJsonPath('error.reason', 'device_cookie_absent');
     }
 
     public function test_public_bootstrap_endpoints_never_nuke_session(): void
@@ -90,6 +99,136 @@ class QaSupportSessionTest extends TestCase
             $this->boundRequest($user, 'Totally Different', '198.51.100.7', null, $uri)
                 ->assertOk();
         }
+        // Authenticated announcements are gated: a copied session is
+        // rejected there, not served targeted content.
+        $this->boundRequest($user, 'Totally Different', '198.51.100.7', null, '/api/announcements')
+            ->assertStatus(401)->assertJsonPath('error.code', 'session_hijack_detected');
+    }
+
+    public function test_legacy_real_sessions_force_relogin_not_silent_bind(): void
+    {
+        $user = $this->makeUser();
+        $loginKey = 'login_web_'.sha1(\Illuminate\Auth\SessionGuard::class);
+        $ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36';
+
+        // Pre-binding session: guard login key, no stamp at all.
+        // Whoever presents it first (owner or copy) must re-login;
+        // it must not silently bind to the presenter.
+        $this->actingAs($user)->withCredentials()
+            ->withSession([$loginKey => $user->id]);
+        $this->defaultCookies = [];
+        $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10', 'HTTP_USER_AGENT' => $ua])
+            ->getJson('/api/dashboard')
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'session_hijack_detected')
+            ->assertJsonPath('error.reason', 'legacy_session_relogin_required');
+        $this->assertDatabaseHas('security_events', [
+            'user_id' => $user->id, 'type' => 'session_hijack_detected', 'severity' => 'critical',
+        ]);
+
+        // Stamped UA/IP but no device hash (pre-device-binding),
+        // matching UA+IP, no device cookie: still forced re-login,
+        // and no device cookie is minted for the presenter.
+        $this->actingAs($user)->withCredentials()->withSession([
+            $loginKey => $user->id,
+            'auth_ua_hash' => SessionBinding::uaHash($ua),
+            'auth_bound_ip' => '203.0.113.10',
+            'auth_device_label' => 'Chrome on Windows',
+            'auth_login_at' => time(),
+        ]);
+        $this->defaultCookies = [];
+        $response = $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.10', 'HTTP_USER_AGENT' => $ua])
+            ->getJson('/api/dashboard')
+            ->assertStatus(401)
+            ->assertJsonPath('error.reason', 'legacy_session_relogin_required');
+        $response->assertCookieExpired(SessionBinding::DEVICE_COOKIE);
+        $this->assertNull(session('auth_device_hash'));
+    }
+
+    public function test_real_login_copied_session_cookie_only_rejected_original_persists(): void
+    {
+        $user = $this->makeUser();
+        $edgeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+        // Real Brave sends a plain Chrome UA (no Brave token).
+        $braveUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+        $login = $this->withHeaders(['User-Agent' => $edgeUa])
+            ->postJson('/api/auth/login', ['email' => $user->email, 'password' => 'password1234'])
+            ->assertOk();
+        $device = $login->getCookie(SessionBinding::DEVICE_COOKIE);
+        $this->assertNotNull($device);
+        $boundHash = session('auth_device_hash');
+        $this->assertNotEmpty($boundHash);
+
+        // Original Edge browser: session + device cookie, same IP.
+        $this->withCredentials();
+        $this->defaultCookies = [];
+        $this->withCookie(SessionBinding::DEVICE_COOKIE, $device->getValue())
+            ->withHeaders(['User-Agent' => $edgeUa])
+            ->getJson('/api/auth/me')->assertOk();
+
+        // Copied session cookie only, in Brave, same IP, no device
+        // cookie: rejected + security event + owner notification.
+        $this->defaultCookies = [];
+        $this->withHeaders(['User-Agent' => $braveUa])
+            ->getJson('/api/auth/me')
+            ->assertStatus(401)
+            ->assertJsonPath('error.code', 'session_hijack_detected')
+            ->assertJsonPath('error.reason', 'device_cookie_absent');
+        $this->assertDatabaseHas('security_events', [
+            'user_id' => $user->id, 'type' => 'session_hijack_detected', 'severity' => 'critical',
+        ]);
+        $this->assertDatabaseHas('notifications', [
+            'user_id' => $user->id, 'type' => 'session_hijack_detected',
+        ]);
+        // The copy was not bound: device hash unchanged, no re-mint.
+        $this->assertSame($boundHash, session('auth_device_hash'));
+
+        // Original session persists untouched.
+        $this->defaultCookies = [];
+        $this->withCookie(SessionBinding::DEVICE_COOKIE, $device->getValue())
+            ->withHeaders(['User-Agent' => $edgeUa])
+            ->getJson('/api/auth/me')->assertOk();
+    }
+
+    public function test_active_sessions_overview_count_matches_sessions_tab(): void
+    {
+        $admin = $this->makeUser('admin');
+        $this->grant($admin, 'manage_security');
+        $root = $this->makeUser('root');
+        $student = $this->makeUser();
+        $lifetime = (int) config('session.lifetime', 120);
+        $rows = [
+            // Guest session (e.g. /csrf-cookie): never counted.
+            ['id' => 'guest-active', 'user_id' => null, 'last_activity' => time()],
+            // Authenticated + active: counted.
+            ['id' => 'student-active', 'user_id' => $student->id, 'last_activity' => time()],
+            // Authenticated but expired: not counted, not listed.
+            ['id' => 'student-expired', 'user_id' => $student->id, 'last_activity' => time() - ($lifetime + 5) * 60],
+            // Root session: root-only visibility (X-2) in both places.
+            ['id' => 'root-active', 'user_id' => $root->id, 'last_activity' => time()],
+        ];
+        foreach ($rows as $row) {
+            DB::table('sessions')->insert($row + [
+                'ip_address' => '127.0.0.1', 'user_agent' => 'test', 'payload' => '',
+            ]);
+        }
+
+        $overview = $this->actingAs($admin)->getJson('/api/admin/security/overview')->assertOk();
+        $tab = $this->actingAs($admin)->getJson('/api/admin/security/sessions')->assertOk();
+        $this->assertSame(1, $overview->json('security.active_sessions'));
+        $this->assertSame(
+            $overview->json('security.active_sessions'),
+            $tab->json('meta.total'),
+        );
+
+        $rootOverview = $this->actingAs($root)->getJson('/api/admin/security/overview')->assertOk();
+        $rootTab = $this->actingAs($root)->getJson('/api/admin/security/sessions')->assertOk();
+        $this->assertSame(2, $rootOverview->json('security.active_sessions'));
+        $this->assertSame(
+            $rootOverview->json('security.active_sessions'),
+            $rootTab->json('meta.total'),
+        );
     }
 
     public function test_my_conversations_scoped_to_caller_even_for_staff(): void

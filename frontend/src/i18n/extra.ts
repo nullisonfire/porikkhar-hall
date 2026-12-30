@@ -196,6 +196,7 @@ export const bnExtra = {
   'plans.perDays': '{days} দিনের জন্য',
   'plans.buy': 'কিনুন',
   'plans.voucherOptional': 'ছাড়ের ভাউচার কোড (ঐচ্ছিক)',
+  'plans.subsUnknown': 'আপনার বর্তমান প্ল্যান যাচাই করা যায়নি। আবার চেষ্টা করুন।',
   'orders.title': 'আমার অর্ডার',
   'orders.empty': 'এখনো কোনো অর্ডার নেই।',
   'orders.payNow': 'পেমেন্ট জমা দিন',

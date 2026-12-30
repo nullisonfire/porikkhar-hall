@@ -105,9 +105,99 @@ function keyFor(status: number, code: string): MessageKey {
   return 'error.unknown';
 }
 
-interface Options { method?: string; body?: unknown; idempotencyKey?: string; retries?: number; timeoutMs?: number }
+interface Options {
+  method?: string; body?: unknown; idempotencyKey?: string; retries?: number; timeoutMs?: number;
+  /** Set false only for flows that collect the password themselves up
+   *  front (their body already carries current_password, which also
+   *  opts out automatically — see api()). */
+  stepUp?: boolean;
+}
+
+// --- Global step-up (password confirmation) interceptor ---------------------
+// Sensitive admin actions answer 403 step_up_required when the session
+// has not confirmed its password within 15 minutes (backend
+// Support/ConfirmPassword). Most call sites have no password field, so
+// without this the user only saw a "confirm your password" toast with
+// nowhere to type it (maintenance toggle dead-end). The shell registers
+// a handler that shows a password modal; api() retries the original
+// request with current_password injected. The retry callback resolves
+// true on success, false on a wrong password (modal stays open and
+// re-prompts), and throws any other error. The handler resolves false
+// when the user cancels.
+export type StepUpRetry = (password: string) => Promise<boolean>;
+export type StepUpHandler = (retry: StepUpRetry) => Promise<boolean>;
+
+let stepUpHandler: StepUpHandler | null = null;
+
+export function registerStepUpHandler(handler: StepUpHandler): () => void {
+  stepUpHandler = handler;
+  return () => { if (stepUpHandler === handler) stepUpHandler = null; };
+}
+
+function isFormData(body: unknown): body is FormData {
+  return typeof FormData !== 'undefined' && body instanceof FormData;
+}
+
+function isPlainObject(body: unknown): body is Record<string, unknown> {
+  return typeof body === 'object' && body !== null && !Array.isArray(body) && !isFormData(body);
+}
+
+/** True when the caller already collected a password (force-delete,
+ *  voucher mint, …): those flows handle step_up_required locally, so
+ *  the global modal must not double-prompt on top of theirs. */
+export function bodyHasCurrentPassword(body: unknown): boolean {
+  if (isFormData(body)) return String(body.get('current_password') ?? '') !== '';
+  if (isPlainObject(body)) return String(body.current_password ?? '') !== '';
+  return false;
+}
+
+/** Original body + current_password, or null when the body shape cannot
+ *  carry it (primitive/array). FormData is cloned, never mutated. */
+export function withCurrentPassword(body: unknown, password: string): unknown | null {
+  if (body === undefined) return { current_password: password };
+  if (isFormData(body)) {
+    const clone = new FormData();
+    body.forEach((value, key) => { if (key !== 'current_password') clone.append(key, value); });
+    clone.append('current_password', password);
+    return clone;
+  }
+  if (isPlainObject(body)) return { ...body, current_password: password };
+  return null;
+}
 
 export async function api<T>(path: string, opts: Options = {}): Promise<T> {
+  try {
+    return await apiRequest<T>(path, opts);
+  } catch (e) {
+    const method = opts.method ?? 'GET';
+    const eligible = e instanceof ApiError && e.code === 'step_up_required'
+      && stepUpHandler !== null && opts.stepUp !== false
+      && method !== 'GET' && method !== 'HEAD'
+      && !bodyHasCurrentPassword(opts.body)
+      && withCurrentPassword(opts.body, '') !== null;
+    if (!eligible) throw e;
+    let result: T;
+    const completed = await stepUpHandler!(async (password) => {
+      try {
+        result = await apiRequest<T>(path,
+          { ...opts, body: withCurrentPassword(opts.body, password) });
+        return true;
+      } catch (retryError) {
+        if (retryError instanceof ApiError && retryError.code === 'step_up_required') {
+          return false; // wrong password: modal re-prompts
+        }
+        throw retryError;
+      }
+    });
+    if (!completed) {
+      throw new ApiError('step_up_cancelled', 'adm.stepUp.cancelled', 403,
+        (e as ApiError).correlationId);
+    }
+    return result!;
+  }
+}
+
+async function apiRequest<T>(path: string, opts: Options = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const idempotent = method === 'GET' || method === 'HEAD';
   const maxRetries = opts.retries ?? (idempotent ? 2 : 1); // +1 = CSRF-refresh retry

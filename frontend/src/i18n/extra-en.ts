@@ -196,6 +196,7 @@ export const enExtra: Record<ExtraKey, string> = {
   'plans.perDays': 'for {days} days',
   'plans.buy': 'Buy',
   'plans.voucherOptional': 'Discount voucher code (optional)',
+  'plans.subsUnknown': 'Could not verify your current plan. Please try again.',
   'orders.title': 'My orders',
   'orders.empty': 'No orders yet.',
   'orders.payNow': 'Submit payment',

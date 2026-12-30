@@ -7,6 +7,7 @@ use App\Models\AttemptQuestion;
 use App\Models\Chapter;
 use App\Models\Exam;
 use App\Models\ExamAttempt;
+use App\Models\Level;
 use App\Models\Question;
 use App\Models\QuestionOption;
 use App\Models\Subject;
@@ -864,13 +865,66 @@ class ExamService
                 'আপনার একটি পরীক্ষা ইতিমধ্যে চলমান আছে।',
                 [
                     'attempt_id' => (int) $existing->id,
-                    'attempt' => [
-                        'id' => (int) $existing->id,
-                        'deadline_at' => $existing->deadline_at?->toIso8601String(),
-                    ],
+                    'attempt' => $this->serializeActiveAttempt($existing),
                 ],
             );
         }
+    }
+
+    /**
+     * Live-attempt payload for the conflict modal and the history list:
+     * identity, bilingual title, deadline/remaining and progress, so the
+     * client can offer Resume / End without another round-trip. Titles
+     * come from the scheduled/model exam, else the requested subject or
+     * level of an ad-hoc/practice attempt; drills/retries carry `source`
+     * and null titles (client labels them). Never carries answers.
+     *
+     * @return array<string, mixed>
+     */
+    public function serializeActiveAttempt(ExamAttempt $attempt): array
+    {
+        $snapshot = is_array($attempt->config_snapshot) ? $attempt->config_snapshot : [];
+        $requested = is_array($snapshot['requested'] ?? null) ? $snapshot['requested'] : [];
+        $titleEn = null;
+        $titleBn = null;
+        if ($attempt->exam_id !== null) {
+            $exam = Exam::query()->find($attempt->exam_id);
+            $titleEn = $exam?->title_en;
+            $titleBn = $exam?->title_bn;
+        } elseif (! empty($requested['subject_id'])) {
+            $subject = Subject::query()->find((int) $requested['subject_id']);
+            $titleEn = $subject?->name_en;
+            $titleBn = $subject?->name_bn;
+        } elseif (! empty($requested['level_id'])) {
+            $level = Level::query()->find((int) $requested['level_id']);
+            $titleEn = $level?->name_en;
+            $titleBn = $level?->name_bn;
+        }
+
+        $rows = AttemptQuestion::query()
+            ->where('attempt_id', $attempt->id)
+            ->get(['selected_option_ids', 'numeric_answer']);
+        $answered = $rows->filter(fn (AttemptQuestion $aq): bool => (is_array($aq->selected_option_ids) && $aq->selected_option_ids !== [])
+            || $aq->numeric_answer !== null)->count();
+
+        return [
+            'id' => (int) $attempt->id,
+            'exam_id' => $attempt->exam_id !== null ? (int) $attempt->exam_id : null,
+            'mode' => $attempt->mode,
+            'status' => $attempt->status,
+            'source' => $snapshot['source']
+                ?? (isset($snapshot['retry_of_attempt_id']) ? 'retry_incorrect' : null),
+            'title_en' => $titleEn,
+            'title_bn' => $titleBn,
+            'started_at' => $attempt->started_at?->toIso8601String(),
+            'deadline_at' => $attempt->deadline_at?->toIso8601String(),
+            'server_now' => now()->toIso8601String(),
+            'remaining_seconds' => $attempt->deadline_at !== null
+                ? max(0, (int) now()->diffInSeconds($attempt->deadline_at, false))
+                : null,
+            'question_count' => $rows->count(),
+            'answered_count' => $answered,
+        ];
     }
 
     private function assertInProgress(ExamAttempt $attempt): void

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Exam;
 use App\Models\ExamAttempt;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\Support\PorikkharFixtures;
@@ -82,19 +83,153 @@ class ExamFlowTest extends TestCase
     public function test_single_active_attempt_conflict_409(): void
     {
         ['subject' => $subject] = $this->makeCatalog();
+        ['question' => $q1, 'options' => $opts] = $this->makeQuestion($subject);
         $this->makeQuestion($subject);
         $user = $this->makeUser();
 
         $first = $this->actingAs($user)->postJson('/api/exams/attempts', [
-            'subject_id' => $subject->id, 'question_count' => 1, 'duration_minutes' => 30,
+            'subject_id' => $subject->id, 'question_count' => 2, 'duration_minutes' => 30,
         ]);
         $first->assertCreated();
+        $attemptId = $first->json('attempt.id');
+        // One saved answer so answered_count is observable in the 409.
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$attemptId}/autosave", [
+            'answers' => [['question_id' => $q1->id, 'selected_option_ids' => [$opts[0]->id]]],
+        ])->assertOk();
 
         $error = $this->assertErrorEnvelope($this->actingAs($user)->postJson('/api/exams/attempts', [
             'subject_id' => $subject->id, 'question_count' => 1,
         ]), 409, 'active_attempt_exists');
-        $this->assertSame($first->json('attempt.id'), $error['attempt_id'] ?? null);
+        $this->assertSame($attemptId, $error['attempt_id'] ?? null);
         $this->assertSame(1, ExamAttempt::where('user_id', $user->id)->count());
+
+        // Conflict-modal payload: id, bilingual title (requested subject),
+        // deadline/remaining, progress — and no answer keys.
+        $active = $error['attempt'] ?? [];
+        $this->assertSame($attemptId, $active['id'] ?? null);
+        $this->assertSame($subject->name_en, $active['title_en'] ?? null);
+        $this->assertSame($subject->name_bn, $active['title_bn'] ?? null);
+        $this->assertNotEmpty($active['deadline_at'] ?? null);
+        $this->assertNotEmpty($active['server_now'] ?? null);
+        $this->assertGreaterThan(0, $active['remaining_seconds'] ?? 0);
+        $this->assertLessThanOrEqual(30 * 60, $active['remaining_seconds']);
+        $this->assertSame(2, $active['question_count'] ?? null);
+        $this->assertSame(1, $active['answered_count'] ?? null);
+        $this->assertNoKeysRecursive($error, $this->answerKeys);
+    }
+
+    public function test_active_attempt_conflict_carries_scheduled_exam_title(): void
+    {
+        ['level' => $level, 'subject' => $subject] = $this->makeCatalog();
+        $this->makeQuestion($subject);
+        $this->makeQuestion($subject);
+        $exam = Exam::create([
+            'title_en' => 'SSC Model Test 1', 'title_bn' => 'এসএসসি মডেল টেস্ট ১',
+            'mode' => 'scheduled', 'level_id' => $level->id,
+            'starts_at' => now()->subHour(), 'ends_at' => now()->addDay(),
+            'duration_minutes' => 30, 'question_count' => 2,
+            'attempt_limit' => 1, 'status' => 'active',
+        ]);
+        $user = $this->makeUser();
+        $this->actingAs($user)->postJson('/api/exams/attempts', ['exam_id' => $exam->id])
+            ->assertCreated();
+
+        $error = $this->assertErrorEnvelope($this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1,
+        ]), 409, 'active_attempt_exists');
+        $this->assertSame($exam->id, $error['attempt']['exam_id'] ?? null);
+        $this->assertSame('scheduled', $error['attempt']['mode'] ?? null);
+        $this->assertSame('SSC Model Test 1', $error['attempt']['title_en'] ?? null);
+        $this->assertSame('এসএসসি মডেল টেস্ট ১', $error['attempt']['title_bn'] ?? null);
+    }
+
+    /** Modal "End exam": submit grades saved answers, abandon discards;
+     *  either way the blocked start then succeeds. */
+    public function test_ending_active_attempt_unblocks_new_start(): void
+    {
+        ['subject' => $subject] = $this->makeCatalog();
+        ['question' => $q1, 'options' => $opts] = $this->makeQuestion($subject);
+        $this->makeQuestion($subject);
+
+        // Submit path: saved (correct) answer is graded.
+        $user = $this->makeUser();
+        $attemptId = $this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 2, 'duration_minutes' => 30,
+        ])->assertCreated()->json('attempt.id');
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$attemptId}/autosave", [
+            'answers' => [['question_id' => $q1->id, 'selected_option_ids' => [$opts[0]->id]]],
+        ])->assertOk();
+        $this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1,
+        ])->assertStatus(409);
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$attemptId}/submit", [
+            'idempotency_key' => "submit-{$attemptId}",
+        ])->assertOk()->assertJsonPath('attempt.status', 'graded')
+            ->assertJsonPath('attempt.correct_count', 1);
+        $this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1,
+        ])->assertCreated();
+
+        // Abandon path: no result, start unblocked. Another user's
+        // attempt can never be ended (404, no existence leak).
+        $other = $this->makeUser();
+        $otherAttemptId = $this->actingAs($other)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1, 'duration_minutes' => 30,
+        ])->assertCreated()->json('attempt.id');
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$otherAttemptId}/abandon")
+            ->assertStatus(404);
+        $this->actingAs($other)->postJson("/api/exams/attempts/{$otherAttemptId}/abandon")
+            ->assertOk()->assertJsonPath('attempt.status', 'abandoned');
+        $this->actingAs($other)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1,
+        ])->assertCreated();
+    }
+
+    public function test_history_lists_running_attempt_first_with_resume_end_payload(): void
+    {
+        ['subject' => $subject] = $this->makeCatalog();
+        ['question' => $q1, 'options' => $opts] = $this->makeQuestion($subject);
+        $this->makeQuestion($subject);
+        $user = $this->makeUser();
+
+        // One graded attempt in the past…
+        $gradedId = $this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 1, 'duration_minutes' => 30,
+        ])->assertCreated()->json('attempt.id');
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$gradedId}/submit")
+            ->assertOk();
+
+        // …and a running one with a saved answer.
+        $runningId = $this->actingAs($user)->postJson('/api/exams/attempts', [
+            'subject_id' => $subject->id, 'question_count' => 2, 'duration_minutes' => 30,
+        ])->assertCreated()->json('attempt.id');
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$runningId}/autosave", [
+            'answers' => [['question_id' => $q1->id, 'selected_option_ids' => [$opts[0]->id]]],
+        ])->assertOk();
+
+        $history = $this->actingAs($user)->getJson('/api/exams/history')->assertOk();
+        $rows = $history->json('data');
+        $this->assertCount(2, $rows);
+        // Running attempt first, with everything Resume/End needs.
+        $this->assertSame($runningId, $rows[0]['id']);
+        $this->assertSame('in_progress', $rows[0]['status']);
+        $this->assertSame($subject->name_en, $rows[0]['title_en']);
+        $this->assertSame($subject->name_bn, $rows[0]['title_bn']);
+        $this->assertSame(1, $rows[0]['answered_count']);
+        $this->assertSame(2, $rows[0]['question_count']);
+        $this->assertGreaterThan(0, $rows[0]['remaining_seconds']);
+        $this->assertNotEmpty($rows[0]['deadline_at']);
+        $this->assertSame($gradedId, $rows[1]['id']);
+        $this->assertSame('graded', $rows[1]['status']);
+        $this->assertNoKeysRecursive($rows, $this->answerKeys);
+
+        // Ending it from history (abandon) removes it from the list.
+        $this->actingAs($user)->postJson("/api/exams/attempts/{$runningId}/abandon")
+            ->assertOk();
+        $rows = $this->actingAs($user)->getJson('/api/exams/history')
+            ->assertOk()->json('data');
+        $this->assertCount(1, $rows);
+        $this->assertSame($gradedId, $rows[0]['id']);
     }
 
     public function test_autosave_after_deadline_is_rejected_and_attempt_auto_graded(): void
@@ -237,7 +372,7 @@ class ExamFlowTest extends TestCase
         $this->assertSame('in_progress', ExamAttempt::find($attemptId)->status);
     }
 
-    public function test_history_lists_only_own_graded_attempts_and_favourites_are_safe(): void
+    public function test_history_lists_only_own_attempts_and_favourites_are_safe(): void
     {
         ['subject' => $subject] = $this->makeCatalog();
         $q = $this->makeQuestion($subject);
@@ -248,9 +383,11 @@ class ExamFlowTest extends TestCase
             'subject_id' => $subject->id, 'question_count' => 1, 'duration_minutes' => 30,
         ])->assertCreated()->json('attempt.id');
 
-        // In-progress attempts are not history yet.
+        // The running attempt is in history (Resume/End), own only.
         $this->actingAs($user)->getJson('/api/exams/history')
-            ->assertOk()->assertJsonPath('meta.total', 0);
+            ->assertOk()->assertJsonPath('meta.total', 1)
+            ->assertJsonPath('data.0.id', $attemptId)
+            ->assertJsonPath('data.0.status', 'in_progress');
 
         $this->actingAs($user)->postJson("/api/exams/attempts/{$attemptId}/submit")->assertOk();
 

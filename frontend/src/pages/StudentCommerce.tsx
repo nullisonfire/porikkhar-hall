@@ -18,6 +18,7 @@ import {
   unwrapRecord,
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
+import { currentPlanIds } from '../lib/plans';
 import type { MessageKey } from '../i18n/messages';
 
 // --- shared helpers ----------------------------------------------------------
@@ -85,14 +86,19 @@ export function PlansPage() {
   const [buying, setBuying] = useState('');
   const { data, error, loading, reload } = useFetch<unknown>('/catalog/plans?per_page=50');
   const subs = useSoftFetch(me ? '/subscriptions' : null);
-  const activeSub = (subs.data ? unwrapList(subs.data).items : []).find((x) =>
-    ['active', 'approved'].includes(str(x.status))
-    && (!(x.expires_at ?? x.ends_at) || new Date(str(x.expires_at ?? x.ends_at)).getTime() > Date.now()));
-  const plans = unwrapList(data).items.filter((p) => {
+  // Current-plan marking waits until subscriptions are known: while the
+  // fetch is pending/failed, unknown must not render as "Free is your
+  // current plan" for a paying subscriber.
+  const subsKnown = !me || subs.data !== null;
+  const allPlans = unwrapList(data).items;
+  const plans = allPlans.filter((p) => {
     if (filter === 'full') return p.level_id === null || p.level_id === undefined;
     if (filter === 'level') return p.level_id !== null && p.level_id !== undefined;
     return true;
   });
+  const currentIds = me && subsKnown
+    ? currentPlanIds(allPlans, subs.data ? unwrapList(subs.data).items : [])
+    : new Set<string>();
   async function buy(plan: Rec) {
     if (!me) { navigate('/login'); return; }
     setBuying(str(plan.id));
@@ -130,6 +136,16 @@ export function PlansPage() {
         </Field>
       </div>
       <p className="u-meta u-mb-4">{t('plans.voucherHint')}</p>
+      {!!me && subs.failed && (
+        <div className="alert warn u-row u-mb-4" role="alert">
+          <Icon name="alert" size={18} />
+          <span>{t('plans.subsUnknown')}</span>
+          <Button variant="secondary" size="sm" icon="refresh"
+            loading={subs.loading} onClick={subs.reload}>
+            {t('common.retry')}
+          </Button>
+        </div>
+      )}
       <ListState loading={loading} error={error} empty={plans.length === 0}
         onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="card" titleKey="plans.title" bodyKey="plans.emptyBody" />)}>
         <div className="grid cols-3 stagger">
@@ -138,9 +154,7 @@ export function PlansPage() {
             const was = num(plan.compare_at_price ?? plan.promo_price ?? plan.original_price);
             const days = Math.max(1, num(plan.duration_days));
             const popular = plan.is_popular === true || plan.popular === true;
-            const isFreePlan = price <= 0;
-            const isCurrent = !!me && (isFreePlan ? !activeSub
-              : str(activeSub?.plan_id) === str(plan.id));
+            const isCurrent = currentIds.has(str(plan.id));
             const full = plan.level_id === null || plan.level_id === undefined;
             return (
               <article className={`card price-card${popular ? ' popular' : ''}`} key={str(plan.id)}
