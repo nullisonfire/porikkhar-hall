@@ -23,16 +23,24 @@ export class ApiError extends Error {
 // Backend contract: GET /api/csrf-cookie -> { csrf_token } (+ XSRF-TOKEN
 // cookie); mutations send the raw token as X-CSRF-TOKEN.
 let cachedCsrfToken: string | null = null;
+let csrfInFlight: Promise<void> | null = null;
 
 async function ensureCsrf(force = false): Promise<void> {
   if (cachedCsrfToken && !force) return;
-  try {
-    const res = await fetch(`${BASE}/csrf-cookie`, {
-      credentials: 'include', headers: { Accept: 'application/json' },
-    });
-    const data = (await res.json().catch(() => null)) as { csrf_token?: string } | null;
-    if (data?.csrf_token) cachedCsrfToken = data.csrf_token;
-  } catch { /* mutation will surface a typed error if this truly failed */ }
+  // Dedupe concurrent bootstrap calls: parallel /csrf-cookie fetches
+  // race session creation and can rotate the token under a mutation
+  // that already read the older one (419 on Start exam).
+  if (csrfInFlight && !force) return csrfInFlight;
+  csrfInFlight = (async () => {
+    try {
+      const res = await fetch(`${BASE}/csrf-cookie`, {
+        credentials: 'include', headers: { Accept: 'application/json' },
+      });
+      const data = (await res.json().catch(() => null)) as { csrf_token?: string } | null;
+      if (data?.csrf_token) cachedCsrfToken = data.csrf_token;
+    } catch { /* mutation will surface a typed error if this truly failed */ }
+  })();
+  try { await csrfInFlight; } finally { csrfInFlight = null; }
 }
 
 const CODE_KEYS: Record<string, MessageKey> = {
@@ -59,7 +67,32 @@ const CODE_KEYS: Record<string, MessageKey> = {
   subscription_horizon_cap: 'error.subscriptionHorizonCap',
   zero_total_already_claimed: 'error.zeroTotalAlreadyClaimed',
   ai_not_configured: 'adm.import.aiNotConfigured',
+  ai_timeout: 'adm.import.aiTimeout',
+  ai_rate_limited: 'adm.import.aiRateLimited',
+  ai_unavailable: 'adm.import.aiUnavailable',
+  ai_invalid_response: 'adm.import.aiInvalid',
+  ai_input_too_large: 'adm.import.aiTooLarge',
+  maintenance_mode: 'error.maintenance',
+  session_hijack_detected: 'error.sessionHijack',
+  no_questions_available: 'setup.eligibleNone',
+  conversation_closed: 'support.closedNote',
+  font_active: 'adm.app.fontActiveProtected',
+  font_limit_reached: 'adm.app.fontLimit',
+  review_not_available: 'scheduled.reviewLocked',
+  review_participant_only: 'scheduled.participantOnly',
 };
+
+/** Global signals the shell listens for: a 503 maintenance_mode anywhere
+ *  swaps the whole UI to the maintenance screen; a hijack 401 shows the
+ *  security banner. Detail carries the server maintenance payload. */
+export const MAINTENANCE_EVENT = 'ph:maintenance';
+export const HIJACK_EVENT = 'ph:session-hijack';
+/** Any authed call answered 401 unauthenticated: shell must drop the
+ *  signed-in UI immediately instead of looking logged in while every
+ *  action says "log in again" (QA session bug). Login/register
+ *  credential failures do not fire it. */
+export const UNAUTHENTICATED_EVENT = 'ph:unauthenticated';
+export const AI_TIMEOUT_MS = 90_000;
 
 function keyFor(status: number, code: string): MessageKey {
   if (CODE_KEYS[code]) return CODE_KEYS[code];
@@ -72,7 +105,7 @@ function keyFor(status: number, code: string): MessageKey {
   return 'error.unknown';
 }
 
-interface Options { method?: string; body?: unknown; idempotencyKey?: string; retries?: number }
+interface Options { method?: string; body?: unknown; idempotencyKey?: string; retries?: number; timeoutMs?: number }
 
 export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const method = opts.method ?? 'GET';
@@ -84,15 +117,17 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, backoffMs(attempt - 1)));
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? TIMEOUT_MS);
     try {
       const headers: Record<string, string> = { Accept: 'application/json' };
-      if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+      const isForm = typeof FormData !== 'undefined' && opts.body instanceof FormData;
+      if (opts.body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
       if (!idempotent && cachedCsrfToken) headers['X-CSRF-TOKEN'] = cachedCsrfToken;
       if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
       const res = await fetch(`${BASE}${path}`, {
         method, credentials: 'include', signal: ctrl.signal, headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+        body: opts.body === undefined ? undefined
+          : isForm ? opts.body as FormData : JSON.stringify(opts.body),
       });
       const correlationId = res.headers.get('X-Request-Id')
         ?? res.headers.get('X-Correlation-Id') ?? undefined;
@@ -100,20 +135,33 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
       interface ErrorBody {
         code?: string; request_id?: string; correlation_id?: string;
         errors?: Record<string, string[]>; fields?: Record<string, string[]>;
+        maintenance?: unknown; max_chars?: number; received_chars?: number;
       }
       const data = (await res.json().catch(() => null)) as { error?: ErrorBody } | T | null;
       if (!res.ok) {
         const err = (data as { error?: ErrorBody } | null)?.error;
         const code = err?.code ?? `http.${res.status}`;
         // Stale CSRF token (e.g. after login/logout rotation): refresh once.
-        if (res.status === 419 && !idempotent && attempt === 0) {
+        if (res.status === 419 && !idempotent && attempt < maxRetries) {
           await ensureCsrf(true);
           continue;
+        }
+        if (code === 'maintenance_mode' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(MAINTENANCE_EVENT,
+            { detail: err?.maintenance ?? null }));
+        }
+        if (code === 'session_hijack_detected' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(HIJACK_EVENT));
+        }
+        if (res.status === 401 && code === 'unauthenticated'
+          && !path.startsWith('/auth/login') && !path.startsWith('/auth/register')
+          && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent(UNAUTHENTICATED_EVENT));
         }
         lastError = new ApiError(code, keyFor(res.status, code), res.status,
           err?.request_id ?? err?.correlation_id ?? correlationId,
           err?.errors ?? err?.fields, data);
-        if (idempotent && res.status >= 500 && attempt < maxRetries) continue;
+        if (idempotent && res.status >= 500 && code !== 'maintenance_mode' && attempt < maxRetries) continue;
         throw lastError;
       }
       // Auth mutations rotate the session; drop the cached CSRF token.

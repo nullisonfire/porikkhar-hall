@@ -156,6 +156,13 @@ Route::middleware(['auth', 'active.account'])->group(function () {
             ->whereNumber('id')->middleware('throttle:exam-start')->name('attempts.retry-incorrect');
         Route::get('/history', [ExamController::class, 'history'])->name('history');
         Route::get('/available', [ExamController::class, 'available'])->name('available');
+        // Scheduled detail + post-window answer review (participants;
+        // staff anytime). Answers never leak before the window ends.
+        Route::get('/scheduled', [ExamController::class, 'scheduledIndex'])->name('scheduled.index');
+        Route::get('/scheduled/{id}', [ExamController::class, 'scheduledShow'])
+            ->whereNumber('id')->name('scheduled.show');
+        Route::get('/scheduled/{id}/review', [ExamController::class, 'scheduledReview'])
+            ->whereNumber('id')->name('scheduled.review');
         Route::get('/{id}/leaderboard', [ExamController::class, 'leaderboard'])
             ->whereNumber('id')->name('leaderboard');
     });
@@ -359,6 +366,7 @@ Route::middleware(['auth', 'active.account'])->group(function () {
 
     // Student security
     Route::get('/security/overview', [SecurityController::class, 'studentOverview'])->name('security.overview');
+    Route::get('/security/events', [SecurityController::class, 'studentEvents'])->name('security.events');
     Route::post('/security/hijack-reports', [SecurityController::class, 'studentHijackReport'])
         ->middleware('throttle:support-create')->name('security.hijack-reports.store');
     Route::post('/security/incidents/{id}/acknowledge', [SecurityController::class, 'acknowledgeIncident'])
@@ -481,6 +489,22 @@ Route::middleware(['auth', 'active.account'])->group(function () {
             Route::get('/backups/{id}/download', [OpsController::class, 'backupsDownload'])->whereNumber('id')->name('backups.download');
         });
         Route::post('/platform/reset', [OpsController::class, 'platformReset'])->name('platform.reset');
+        // Root-only appearance: platform fonts + snowfall. No permission
+        // gate here on purpose — the controller re-checks role=root, so
+        // no admin grant can ever reach these.
+        Route::prefix('root')->name('root.')->group(function () {
+            Route::get('/fonts', [\App\Http\Controllers\Api\RootAppearanceController::class, 'fontsIndex'])->name('fonts.index');
+            Route::post('/fonts', [\App\Http\Controllers\Api\RootAppearanceController::class, 'fontsStore'])
+                ->middleware('throttle:uploads')->name('fonts.store');
+            Route::post('/fonts/{id}/activate', [\App\Http\Controllers\Api\RootAppearanceController::class, 'fontsActivate'])
+                ->whereNumber('id')->name('fonts.activate');
+            Route::post('/fonts/{id}/deactivate', [\App\Http\Controllers\Api\RootAppearanceController::class, 'fontsDeactivate'])
+                ->whereNumber('id')->name('fonts.deactivate');
+            Route::delete('/fonts/{id}', [\App\Http\Controllers\Api\RootAppearanceController::class, 'fontsDestroy'])
+                ->whereNumber('id')->name('fonts.destroy');
+            Route::get('/appearance', [\App\Http\Controllers\Api\RootAppearanceController::class, 'appearanceShow'])->name('appearance.show');
+            Route::put('/appearance', [\App\Http\Controllers\Api\RootAppearanceController::class, 'appearanceUpdate'])->name('appearance.update');
+        });
         Route::get('/analytics/deep', [OpsController::class, 'analyticsDeep'])
             ->middleware('permission:view_analytics')->name('analytics.deep');
         // AI import + import history. Legacy question AI import needs

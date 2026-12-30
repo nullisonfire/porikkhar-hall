@@ -9,6 +9,7 @@ use App\Http\Middleware\MaintenanceGate;
 use App\Http\Middleware\PolicyGate;
 use App\Http\Middleware\RequestId;
 use App\Http\Middleware\SecurityHeaders;
+use App\Http\Middleware\SessionBindingGate;
 use App\Http\Middleware\SessionLifetimeGate;
 use App\Support\ApiError;
 use App\Support\BilingualValidation;
@@ -73,6 +74,7 @@ return Application::configure(basePath: dirname(__DIR__))
             VerifyCsrfToken::class,
             SecurityHeaders::class,
             EnsureAccountActive::class,
+            SessionBindingGate::class,
             IpRestrictionGate::class,
             MaintenanceGate::class,
             PolicyGate::class,

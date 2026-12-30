@@ -87,15 +87,18 @@ describe('exam screen (demo attempt)', () => {
 });
 
 describe('app shell landmarks', () => {
-  it('skip link, single main landmark, header/footer on landing route', () => {
+  it('skip link + single main; splash until /site resolves (no maintenance flash)', () => {
     stubBrowser('/');
     const html = renderToStaticMarkup(<App />);
     expect(html).toContain('class="skip-link" href="#main"');
     expect(html).toContain('মূল অংশে যান'); // nav.skip
     expect(html.match(/<main[\s>]/g)).toHaveLength(1);
     expect(html).toContain('id="main"');
-    expect(html).toContain('<header');
-    expect(html).toContain('<footer');
+    // First paint is a skeleton: the real frontend (header/footer) only
+    // renders once /site confirms maintenance is off, so students never
+    // see a flash of the platform during maintenance.
+    expect(html).not.toContain('<header');
+    expect(html).not.toContain('<footer');
   });
 });
 

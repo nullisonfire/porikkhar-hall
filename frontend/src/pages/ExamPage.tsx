@@ -15,7 +15,7 @@ import {
 import { Icon } from '../components/icons';
 import { localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
-import { errText, FavouriteButton, fmt, ReportButton, useSoftFetch } from './student-shared';
+import { errText, FavouriteButton, fmt, marksLabel, ReportButton, seedFavourites, useSoftFetch } from './student-shared';
 
 type SaveState = 'saved' | 'saving' | 'offline';
 
@@ -150,10 +150,12 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [imageZoom, setImageZoom] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const favourites = useSoftFetch(isDemo ? null : '/favourites?per_page=50');
+  const favourites = useSoftFetch(isDemo ? null : '/favourites?ids_only=1');
   const favouriteIds = useMemo(() => new Set(
     (favourites.data ? unwrapList(favourites.data).items : [])
-      .map((f) => str(f.question_id))), [favourites.data]);
+      .map((f) => str((f as Rec).question_id ?? f))), [favourites.data]);
+  useEffect(() => { if (favourites.data) seedFavourites(favouriteIds); },
+    [favourites.data, favouriteIds]);
 
   const offsetRef = useRef(0);
   const dirtyRef = useRef(false);
@@ -488,7 +490,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
             })}
           </strong>
           {question.difficulty && <StatusBadge value={question.difficulty} />}
-          <Badge icon="target">{t('exam.marks', { count: fmt(locale, question.marks, 1) })}</Badge>
+          <Badge icon="target">{marksLabel(t, locale, question.marks)}</Badge>
           {question.negative > 0 && (
             <Badge tone="warning">
               {t('exam.negativeMarks', { count: fmt(locale, question.negative, 2) })}
@@ -677,7 +679,7 @@ export function ExamPage({ attemptId }: { attemptId: string }) {
             <p className="ds-stat-value num">{fmt(locale, flagged.size)}</p>
           </div>
           <div>
-            <p className="ds-stat-label">{t('exam.palette')}</p>
+            <p className="ds-stat-label">{t('exam.totalQuestions')}</p>
             <p className="ds-stat-value num">{fmt(locale, attempt.questions.length)}</p>
           </div>
         </div>

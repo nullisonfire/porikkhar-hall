@@ -58,6 +58,17 @@ class AdminControlController extends Controller
     {
         \App\Support\ConfirmPassword::assert($request);
         $v = $request->validate(['settings' => ['required', 'array', 'min:1', 'max:100']]);
+        // Appearance (snowfall) is root-only even though it lives in the
+        // registry: manage_settings admins must not flip it from here.
+        if (! $request->user()?->isRoot()) {
+            foreach (array_keys($v['settings']) as $key) {
+                if (str_starts_with((string) $key, 'appearance.')) {
+                    throw new ApiException('forbidden', 403,
+                        'Only root can change platform appearance.',
+                        'শুধু রুট প্ল্যাটফর্মের চেহারা বদলাতে পারে।');
+                }
+            }
+        }
         $updates = $this->validateSettings($v['settings']);
         $before = array_intersect_key($this->settings->all(), $updates);
         $this->settings->setMany($updates);
@@ -91,6 +102,20 @@ class AdminControlController extends Controller
                 'int' => (int) $validated['value'],
                 default => $validated['value'] ?? null,
             };
+        }
+        // Second pass: cross-field rules the per-key Laravel rules cannot
+        // express (enum membership, safe link-list URLs, size caps).
+        $errors = $this->settings->validateValues($updates);
+        if ($errors !== []) {
+            throw new ApiException(
+                'validation_failed', 422,
+                'Some settings are invalid: '.implode(' ', array_map(
+                    fn (string $k, array $msgs) => $k.': '.implode(' ', $msgs),
+                    array_keys($errors), $errors,
+                )),
+                'কিছু সেটিং সঠিক নয়।',
+                ['errors' => $errors],
+            );
         }
 
         return $updates;

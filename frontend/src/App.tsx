@@ -12,13 +12,19 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { BoundaryFallback, ErrorBoundary, Skeleton } from './components/ui';
+import { BannedGate, PublicFooter, PublicHeader } from './components/shells';
 import {
-  BannedGate, MaintenanceGate, PublicFooter, PublicHeader,
-} from './components/shells';
+  AnnouncementSurfaces, HijackBanner, MaintenanceAdminBanner,
+  MaintenanceScreen, PolicyGate,
+} from './components/surfaces';
+import {
+  authLandingPath, isStaffRole, maintenanceDecision, shouldRedirectFromAuth, siteText,
+} from './lib/site-config';
 import { Icon } from './components/icons';
 import { PwaPrompts } from './components/pwa';
+import { Snowfall } from './components/snowfall';
 import { api } from './lib/api';
-import { localized, str, unwrapList, unwrapRecord } from './lib/adapters';
+import { str, unwrapList } from './lib/adapters';
 import type { Rec } from './lib/adapters';
 import type { Audience, Locale, MessageKey } from './i18n/messages';
 import {
@@ -50,6 +56,7 @@ const LandingPage = pub('LandingPage');
 const CatalogPage = pub('CatalogPage');
 const TermsPage = pub('TermsPage');
 const PrivacyPage = pub('PrivacyPage');
+const RefundPage = pub('RefundPage');
 const ContactPage = pub('ContactPage');
 const MaintenancePage = pub('MaintenancePage');
 const NotFoundPage = pub('NotFoundPage');
@@ -86,6 +93,8 @@ const commerce = (name: string) => lazyPage(
 const DashboardPage = learn('DashboardPage');
 const WrongQuestionsPage = learn('WrongQuestionsPage');
 const ScheduledPage = learn('ScheduledPage');
+const ScheduledDetailPage = learn('ScheduledDetailPage');
+const LeaderboardPage = learn('LeaderboardPage');
 const HistoryPage = learn('HistoryPage');
 const FavouritesPage = learn('FavouritesPage');
 const AnalyticsPage = learn('AnalyticsPage');
@@ -103,11 +112,13 @@ const STUDENT_ROUTES: Record<string, { page: ComponentType; titleKey: MessageKey
   '/dashboard': { page: DashboardPage, titleKey: 'nav.dashboard' },
   '/wrong-questions': { page: WrongQuestionsPage, titleKey: 'nav.wrong' },
   '/security': { page: SecurityPage, titleKey: 'nav.security' },
+  '/account/security': { page: SecurityPage, titleKey: 'nav.security' },
   '/redeem-voucher': { page: RedeemPage, titleKey: 'nav.redeem' },
   '/subscriptions': { page: SubscriptionsPage, titleKey: 'nav.subscriptions' },
   '/plans': { page: PlansPage, titleKey: 'nav.plans' },
   '/my-orders': { page: MyOrdersPage, titleKey: 'nav.myOrders' },
   '/scheduled': { page: ScheduledPage, titleKey: 'nav.scheduled' },
+  '/leaderboard': { page: LeaderboardPage, titleKey: 'nav.leaderboard' },
   '/history': { page: HistoryPage, titleKey: 'nav.history' },
   '/favourites': { page: FavouritesPage, titleKey: 'nav.favourites' },
   '/analytics': { page: AnalyticsPage, titleKey: 'nav.analytics' },
@@ -119,32 +130,6 @@ const STUDENT_ROUTES: Record<string, { page: ComponentType; titleKey: MessageKey
   '/exam/setup': { page: ExamSetupPage, titleKey: 'nav.freeExam' },
   '/catalog': { page: CatalogPage, titleKey: 'nav.classes' },
 };
-
-interface SiteConfig { maintenance: boolean; message?: string; eta?: string }
-function useSiteConfig(): SiteConfig {
-  const { locale } = useApp();
-  const [site, setSite] = useState<SiteConfig>({ maintenance: false });
-  useEffect(() => {
-    let live = true;
-    api<unknown>('/site')
-      .then((d) => {
-        if (!live) return;
-        const root = unwrapRecord(d, 'site', 'data');
-        const m = (root.maintenance ?? {}) as Rec;
-        // Backend: maintenance {enabled, active, message_bn/en, ends_at}.
-        const enabled = m.active === true
-          || (m.active === undefined && m.enabled === true);
-        setSite({
-          maintenance: enabled,
-          message: localized(m, 'message', locale) || localized(root, 'maintenance_message', locale) || undefined,
-          eta: str(m.eta ?? m.ends_at ?? root.maintenance_eta) || undefined,
-        });
-      })
-      .catch(() => { /* endpoint not live yet: maintenance off, honestly */ });
-    return () => { live = false; };
-  }, [locale]);
-  return site;
-}
 
 /** Low-end / reduced-motion degradation (original motion.ts parity).
  * Live-listens to the media query (P1-22) so OS toggles apply without reload. */
@@ -176,6 +161,8 @@ function routeTitleKey(pathname: string): MessageKey {
   if (pathname.startsWith('/catalog')) return 'nav.classes';
   if (pathname === '/terms') return 'nav.terms';
   if (pathname === '/privacy') return 'nav.privacy';
+  if (pathname === '/refund') return 'nav.refund';
+  if (pathname === '/account/security') return 'nav.security';
   if (pathname === '/contact') return 'nav.contact';
   if (pathname === '/maintenance') return 'gate.maintenance.title';
   if (pathname === '/login') return 'auth.login.title';
@@ -184,6 +171,7 @@ function routeTitleKey(pathname: string): MessageKey {
   if (pathname === '/reset-password') return 'auth.reset.title';
   if (pathname === '/verify-email') return 'auth.verify.title';
   if (pathname.startsWith('/results/')) return 'result.title';
+  if (/^\/scheduled\/[^/]+$/.test(pathname)) return 'nav.scheduled';
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return 'shell.admin';
   if (pathname === '/root' || pathname.startsWith('/root/')) return 'shell.root';
   if (/^\/exam\/[^/]+$/.test(pathname) && pathname !== '/exam/setup') return 'exam.title';
@@ -191,9 +179,8 @@ function routeTitleKey(pathname: string): MessageKey {
 }
 
 function Shell() {
-  const { t, me, path, online, locale } = useApp();
+  const { t, me, path, online, locale, site, siteName, navigate } = useApp();
   const pathname = path.split('?')[0].replace(/\/+$/, '') || '/';
-  const site = useSiteConfig();
   useMotionPreference();
   const [unread, setUnread] = useState(0);
   // Lazy catalogues: re-render when one registers; load what this route +
@@ -204,7 +191,11 @@ function Shell() {
     void loadCatalogues(audiencesForPath(pathname), locale);
   }, [pathname, locale]);
   // Page title (bn/en) on every route/locale/catalogue change.
-  const title = `${t(routeTitleKey(pathname))} · ${t('app.name')}`;
+  const brandName = siteName || t('app.name');
+  const seoTitle = siteText(site.site, 'seo_title', locale);
+  const title = pathname === '/' && seoTitle
+    ? seoTitle
+    : `${t(routeTitleKey(pathname))} · ${brandName}`;
   useEffect(() => { document.title = title; }, [title]);
   // Focus management: move focus to #main on navigation (not first paint,
   // so the skip link stays the first tab stop) + announce via live region.
@@ -245,6 +236,8 @@ function Shell() {
   const isAdmin = pathname === '/admin' || pathname.startsWith('/admin/');
   const isRoot = pathname === '/root' || pathname.startsWith('/root/');
   const isCatalog = pathname === '/catalog' || pathname.startsWith('/catalog/');
+  const staff = isStaffRole(me?.user.role);
+  const maintenanceActive = site.maintenance.active;
   const status = str((me?.user as Rec | undefined)?.status);
   const restricted = !!me && (status === 'banned' || status === 'suspended');
 
@@ -253,6 +246,7 @@ function Shell() {
   else if (isCatalog) page = <CatalogPage />;
   else if (pathname === '/terms') page = <TermsPage />;
   else if (pathname === '/privacy') page = <PrivacyPage />;
+  else if (pathname === '/refund') page = <RefundPage />;
   else if (pathname === '/contact') page = <ContactPage />;
   else if (pathname === '/maintenance') page = <MaintenancePage />;
   else if (pathname === '/login') page = <AuthPage mode="login" />;
@@ -263,6 +257,8 @@ function Shell() {
   else if (isExam) page = <ExamPage attemptId={decodeURIComponent(pathname.slice(6))} />;
   else if (pathname.startsWith('/results/')) {
     page = <ResultPage attemptId={decodeURIComponent(pathname.slice(9))} />;
+  } else if (/^\/scheduled\/[^/]+$/.test(pathname)) {
+    page = <ScheduledDetailPage examId={decodeURIComponent(pathname.slice(11))} />;
   } else if (isAdmin || isRoot) page = <AdminPage />;
   else if (STUDENT_ROUTES[pathname]) {
     const P = STUDENT_ROUTES[pathname].page;
@@ -279,12 +275,15 @@ function Shell() {
   const offline = (
     <>
       <div className="visually-hidden" role="status" aria-live="polite">{announcement}</div>
+      <Snowfall />
       <PwaPrompts />
       {!online && (
         <div className="offline-banner" role="status">
           <Icon name="alert" size={17} />{t('common.offline')}
         </div>
       )}
+      <HijackBanner />
+      {!maintenanceActive && !isAuth && <PolicyGate />}
       {online && backOnline && (
         <div className="offline-banner online-banner" role="status">
           <Icon name="checkCircle" size={17} />{t('common.online')}
@@ -293,18 +292,54 @@ function Shell() {
     </>
   );
 
-  // Maintenance gate: root console, login and contact stay reachable.
-  const maintenanceBypass = isRoot || pathname === '/login' || pathname === '/contact'
-    || pathname === '/maintenance' || me?.user.role === 'root';
-  if (site.maintenance && !maintenanceBypass) {
+  // Auth pages: signed-in users go to their landing (safe returnTo/next
+  // honoured) instead of seeing the form again. Unauthenticated staff
+  // login stays reachable during maintenance (below).
+  const shouldAuthRedirect = shouldRedirectFromAuth({
+    signedIn: !!me, pathname, maintenanceActive, role: me?.user.role,
+  });
+  useEffect(() => {
+    if (shouldAuthRedirect) {
+      navigate(authLandingPath(me?.user.role, path.split('?')[1] ?? ''), true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldAuthRedirect]);
+
+  // Splash until first /site resolves: no flash of frontend that then
+  // swaps to the maintenance screen. refreshSite marks loaded on error.
+  if (!site.loaded) {
+    return (
+      <>
+        <a className="skip-link" href="#main">{t('nav.skip')}</a>
+        <main id="main" className="wrap" tabIndex={-1}>
+          <Skeleton rows={4} />
+        </main>
+      </>
+    );
+  }
+
+  // Maintenance: NO frontend routes for non-staff — full-screen screen
+  // only. Sole exception: unauthenticated /login (staff sign-in; student
+  // login is rejected by the API with maintenance_mode). Logged-in
+  // students see the screen + logout on every route incl. /login.
+  if (maintenanceDecision({
+    active: maintenanceActive, role: me?.user.role, pathname, signedIn: !!me,
+  }) === 'screen') {
     return (
       <>
         <a className="skip-link" href="#main">{t('nav.skip')}</a>
         {offline}
         <main id="main" tabIndex={-1}>
-          <MaintenanceGate message={site.message} eta={site.eta} />
+          <MaintenanceScreen maintenance={site.maintenance} />
         </main>
       </>
+    );
+  }
+  if (shouldAuthRedirect) {
+    return (
+      <main id="main" className="wrap" tabIndex={-1}>
+        <Skeleton rows={4} />
+      </main>
     );
   }
   // Banned/suspended gate: contact (appeal) stays reachable.
@@ -353,7 +388,9 @@ function Shell() {
       </>
     );
   }
-  const studentRoute = STUDENT_ROUTES[pathname] ?? (isCatalog ? STUDENT_ROUTES['/catalog'] : undefined);
+  const studentRoute = STUDENT_ROUTES[pathname]
+    ?? (/^\/scheduled\/[^/]+$/.test(pathname) ? STUDENT_ROUTES['/scheduled'] : undefined)
+    ?? (isCatalog ? STUDENT_ROUTES['/catalog'] : undefined);
   if (me && studentRoute && pathname !== '/') {
     return (
       <>
@@ -373,8 +410,12 @@ function Shell() {
       <a className="skip-link" href="#main">{t('nav.skip')}</a>
       {offline}
       <PublicHeader unread={unread} />
+      {maintenanceActive && staff && <MaintenanceAdminBanner />}
       <main id="main" className={fullBleed ? undefined : 'wrap'} tabIndex={-1}
         data-console="student">
+        <div className={fullBleed ? 'wrap announce-wrap' : undefined}>
+          <AnnouncementSurfaces />
+        </div>
         {wrapped}
       </main>
       <PublicFooter />

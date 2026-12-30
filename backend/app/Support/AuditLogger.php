@@ -90,6 +90,23 @@ class AuditLogger
                 }
             }
 
+            // Dedupe identical auth.login rows inside one minute (QA:
+            // duplicate rows same minute from double-submit / parallel
+            // bootstrap retries). Scoped narrowly to auth.login for
+            // the same actor+subject; every other action always logs.
+            if ($action === 'auth.login' && $attributes !== []
+                && \Illuminate\Support\Facades\Schema::hasColumn($table, 'created_at')) {
+                $dupe = AuditLog::query()
+                    ->where('action', 'auth.login')
+                    ->when(isset($attributes['user_id']), fn ($q) => $q->where('user_id', $attributes['user_id']))
+                    ->when(isset($attributes['subject_id']), fn ($q) => $q->where('subject_id', $attributes['subject_id']))
+                    ->where('created_at', '>=', now()->subSeconds(60))
+                    ->exists();
+                if ($dupe) {
+                    return;
+                }
+            }
+
             if ($attributes !== []) {
                 // Hash chain (tamper evidence): each entry binds the
                 // previous entry's hash + its own content.

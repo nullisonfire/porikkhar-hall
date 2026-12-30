@@ -73,10 +73,37 @@ class SecurityController extends Controller
         ]);
     }
 
+    /**
+     * Stable event codes with bn/en labels, so clients never render raw
+     * codes. Unknown codes fall back to a humanized label; the `type`
+     * code itself is the stable contract for localization.
+     *
+     * @var array<string, array{0: string, 1: string}>
+     */
+    private const EVENT_LABELS = [
+        'session_hijack_detected' => ['Suspicious session blocked', 'সন্দেহজনক সেশন বন্ধ করা হয়েছে'],
+        'login_failed' => ['Failed login attempt', 'ব্যর্থ লগ ইন চেষ্টা'],
+        'registered' => ['Account registered', 'অ্যাকাউন্ট নিবন্ধিত'],
+        'password_reset' => ['Password reset', 'পাসওয়ার্ড রিসেট'],
+        'password_changed' => ['Password changed', 'পাসওয়ার্ড বদলানো হয়েছে'],
+        'hijack_reported' => ['Hijack report submitted', 'হাইজ্যাক রিপোর্ট জমা দেওয়া হয়েছে'],
+        'account_blocked_hijack' => ['Account blocked after hijack report', 'হাইজ্যাক রিপোর্টের পর অ্যাকাউন্ট বন্ধ'],
+        'session_revoked_by_admin' => ['Session signed out by admin', 'অ্যাডমিন সেশন বন্ধ করেছেন'],
+        'sessions_revoked_by_admin' => ['All sessions signed out by admin', 'অ্যাডমিন সব সেশন বন্ধ করেছেন'],
+        'sessions_revoked_global' => ['All sessions signed out (emergency)', 'সব সেশন বন্ধ (জরুরি)'],
+        'ip_restriction_created' => ['IP restriction created', 'IP সীমাবদ্ধতা তৈরি'],
+    ];
+
     private function serializeEvent(SecurityEvent $e): array
     {
+        [$labelEn, $labelBn] = self::EVENT_LABELS[$e->type]
+            ?? [\Illuminate\Support\Str::headline(str_replace('_', ' ', (string) $e->type)), (string) $e->type];
+
         return [
-            'id' => (int) $e->id, 'type' => $e->type, 'severity' => $e->severity,
+            'id' => (int) $e->id, 'type' => $e->type, 'code' => $e->type,
+            'title_en' => $labelEn, 'title_bn' => $labelBn,
+            'label_en' => $labelEn, 'label_bn' => $labelBn,
+            'severity' => $e->severity,
             'user_id' => $e->user_id !== null ? (int) $e->user_id : null,
             'user' => $e->relationLoaded('user') && $e->user
                 ? ['id' => (int) $e->user->id, 'name' => $e->user->name, 'email' => $e->user->email] : null,
@@ -286,7 +313,9 @@ class SecurityController extends Controller
                 ->orWhereRaw("users.name LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])
                 ->orWhereRaw("sessions.ip_address LIKE ? ESCAPE '!'", [$this->likeTerm($request->query('q'))])))
             ->orderByDesc('sessions.last_activity')
-            ->select(['sessions.id', 'sessions.user_id', 'sessions.ip_address', 'sessions.user_agent', 'sessions.last_activity', 'users.name as user_name', 'users.email as user_email', 'users.role as user_role']);
+            ->select(['sessions.id', 'sessions.user_id', 'sessions.ip_address', 'sessions.user_agent', 'sessions.last_activity', 'users.name as user_name', 'users.email as user_email', 'users.role as user_role']
+                + (\Illuminate\Support\Facades\Schema::hasColumn('sessions', 'device_label')
+                    ? ['sessions.device_label', 'sessions.bound_ip'] : []));
         $p = $query->paginate($this->perPage($request));
 
         return response()->json([
@@ -295,6 +324,7 @@ class SecurityController extends Controller
                 'user_id' => (int) $s->user_id,
                 'user' => ['id' => (int) $s->user_id, 'name' => $s->user_name, 'email' => $s->user_email, 'role' => $s->user_role],
                 'ip_address' => $s->ip_address, 'user_agent' => $s->user_agent,
+                'bound_ip' => $s->bound_ip ?? null, 'device_label' => $s->device_label ?? null,
                 'last_activity' => date('c', (int) $s->last_activity),
             ])->all(),
             'meta' => $this->meta($p),
@@ -363,15 +393,24 @@ class SecurityController extends Controller
     {
         $user = $request->user();
         $current = $request->session()->getId();
+        $sessionColumns = ['id', 'ip_address', 'user_agent', 'last_activity'];
+        if (\Illuminate\Support\Facades\Schema::hasColumn('sessions', 'device_label')) {
+            $sessionColumns = array_merge($sessionColumns, ['device_label', 'bound_ip']);
+        }
         $sessions = DB::table('sessions')->where('user_id', $user->id)
             ->orderByDesc('last_activity')->limit(50)
-            ->get(['id', 'ip_address', 'user_agent', 'last_activity'])
+            ->get($sessionColumns)
             ->map(fn ($s) => [
                 'fingerprint' => self::sessionFingerprint((string) $s->id),
                 'ip_address' => $s->ip_address, 'user_agent' => $s->user_agent,
+                'bound_ip' => $s->bound_ip ?? null, 'device_label' => $s->device_label ?? null,
                 'last_activity' => date('c', (int) $s->last_activity),
                 'is_current' => $s->id === $current,
             ])->all();
+        $incidents = SecurityEvent::query()->where('user_id', $user->id)
+            ->orderByDesc('id')->limit(20)->get()
+            ->map(fn (SecurityEvent $e) => $this->serializeEvent($e))->all();
+        $settings = app(\App\Services\SettingsService::class);
 
         return response()->json([
             'email_verified_at' => $user->email_verified_at?->toIso8601String(),
@@ -383,13 +422,36 @@ class SecurityController extends Controller
                     'user_agent' => $a->user_agent, 'success' => (bool) $a->success,
                     'created_at' => $a->created_at?->toIso8601String(),
                 ])->all(),
-            'incidents' => SecurityEvent::query()->where('user_id', $user->id)
-                ->orderByDesc('id')->limit(20)->get()
-                ->map(fn (SecurityEvent $e) => $this->serializeEvent($e))->all(),
+            'incidents' => $incidents,
+            'security_events' => $incidents,
+            'session_binding' => [
+                'ua_binding' => $settings->bool('security.ua_binding', true),
+                'device_binding' => $settings->bool('security.device_binding', true),
+                'ip_change_logout' => $settings->bool('security.ip_change_logout', true),
+                'ip_tolerance' => (string) $settings->get('security.ip_tolerance', 'strict'),
+            ],
             'hijack_reports' => HijackReport::query()
                 ->where(fn ($q) => $q->where('reporter_id', $user->id)->orWhere('reported_user_id', $user->id))
                 ->orderByDesc('id')->limit(20)->get()
                 ->map(fn (HijackReport $r) => $this->serializeHijack($r))->all(),
+        ]);
+    }
+
+    /** GET /security/events — own security events, newest first. */
+    public function studentEvents(Request $request): JsonResponse
+    {
+        $request->validate([
+            'type' => ['nullable', 'string', 'max:64'],
+            'severity' => ['nullable', Rule::in(['info', 'warning', 'critical'])],
+        ]);
+        $p = SecurityEvent::query()->where('user_id', $request->user()->id)
+            ->when($request->filled('type'), fn ($q) => $q->where('type', $request->query('type')))
+            ->when($request->filled('severity'), fn ($q) => $q->where('severity', $request->query('severity')))
+            ->orderByDesc('id')->paginate($this->perPage($request));
+
+        return response()->json([
+            'data' => collect($p->items())->map(fn (SecurityEvent $e) => $this->serializeEvent($e))->all(),
+            'meta' => $this->meta($p),
         ]);
     }
 

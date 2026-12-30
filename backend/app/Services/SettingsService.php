@@ -4,8 +4,10 @@ namespace App\Services;
 
 use App\Models\FeatureFlag;
 use App\Models\SystemSetting;
+use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\Rule;
 use Throwable;
 
 /**
@@ -45,8 +47,11 @@ class SettingsService
         'site.accent_color' => ['color', '#0f766e', true, 'Accent colour', 'অ্যাকসেন্ট রং'],
         'site.meta_description_en' => ['text', 'MCQ practice for school, admission, ICAB and ICMAB.', true, 'Meta description (EN)', 'মেটা বিবরণ (EN)'],
         'site.meta_description_bn' => ['text', 'স্কুল, ভর্তি, ICAB ও ICMAB-এর জন্য MCQ অনুশীলন।', true, 'Meta description (BN)', 'মেটা বিবরণ (BN)'],
+        'site.seo_title_en' => ['string', 'Porikkhar Hall — MCQ Exam Practice', true, 'SEO title (EN)', 'SEO শিরোনাম (EN)'],
+        'site.seo_title_bn' => ['string', 'পরীক্ষার হল — MCQ পরীক্ষা অনুশীলন', true, 'SEO title (BN)', 'SEO শিরোনাম (BN)'],
         'site.footer_text_en' => ['text', 'Porikkhar Hall — practice, learn, succeed.', true, 'Footer text (EN)', 'ফুটার টেক্সট (EN)'],
         'site.footer_text_bn' => ['text', 'পরীক্ষার হল — অনুশীলন, শেখা, সাফল্য।', true, 'Footer text (BN)', 'ফুটার টেক্সট (BN)'],
+        'site.footer_links' => ['array', [], true, 'Footer links', 'ফুটার লিংক'],
         'site.social_links' => ['array', [], true, 'Social links', 'সোশ্যাল লিংক'],
         'site.default_locale' => ['string', 'bn', true, 'Default locale', 'ডিফল্ট ভাষা'],
         'landing.hero_title_en' => ['string', 'Prepare smarter, score higher', true, 'Hero title (EN)', 'হিরো শিরোনাম (EN)'],
@@ -54,6 +59,12 @@ class SettingsService
         'landing.hero_subtitle_en' => ['text', 'Timed MCQ exams with instant results in Bangla and English.', true, 'Hero subtitle (EN)', 'হিরো উপশিরোনাম (EN)'],
         'landing.hero_subtitle_bn' => ['text', 'বাংলা ও ইংরেজিতে তাৎক্ষণিক ফলসহ সময়ভিত্তিক MCQ পরীক্ষা।', true, 'Hero subtitle (BN)', 'হিরো উপশিরোনাম (BN)'],
         'landing.hero_image_url' => ['url', null, true, 'Hero image URL', 'হিরো ছবি URL'],
+        'landing.hero_cta_text_en' => ['string', 'Start free exam', true, 'Hero CTA text (EN)', 'হিরো CTA টেক্সট (EN)'],
+        'landing.hero_cta_text_bn' => ['string', 'ফ্রি পরীক্ষা শুরু করুন', true, 'Hero CTA text (BN)', 'হিরো CTA টেক্সট (BN)'],
+        'landing.hero_cta_url' => ['url', '/exam/setup', true, 'Hero CTA URL', 'হিরো CTA URL'],
+        'landing.hero_cta_secondary_text_en' => ['string', 'Browse courses', true, 'Hero secondary CTA text (EN)', 'হিরো দ্বিতীয় CTA টেক্সট (EN)'],
+        'landing.hero_cta_secondary_text_bn' => ['string', 'কোর্স দেখুন', true, 'Hero secondary CTA text (BN)', 'হিরো দ্বিতীয় CTA টেক্সট (BN)'],
+        'landing.hero_cta_secondary_url' => ['url', '/catalog', true, 'Hero secondary CTA URL', 'হিরো দ্বিতীয় CTA URL'],
         'landing.faq' => ['array', [], true, 'FAQ items', 'সাধারণ প্রশ্ন'],
         'landing.features' => ['array', [], true, 'Feature list', 'ফিচার তালিকা'],
         'maintenance.enabled' => ['bool', false, true, 'Maintenance mode', 'রক্ষণাবেক্ষণ মোড'],
@@ -67,7 +78,19 @@ class SettingsService
         'backups.retention_count' => ['int', 14, false, 'Backup retention count', 'ব্যাকআপ সংরক্ষণ সংখ্যা'],
         'cache.version' => ['int', 1, true, 'Cache version', 'ক্যাশ সংস্করণ'],
         'security.login_lockout_threshold' => ['int', 10, false, 'Failed logins before alert', 'সতর্কতার আগে ব্যর্থ লগ ইন'],
+        // Session-hijack binding (SessionBindingGate). Private: never in
+        // the public payload. ip_tolerance strict = any IP change forces
+        // re-login; subnet24 tolerates IPv4 /24 (IPv6 /64) movement.
+        'security.ua_binding' => ['bool', true, false, 'Bind session to browser (user-agent)', 'সেশন ব্রাউজারে আবদ্ধ রাখুন'],
+        'security.device_binding' => ['bool', true, false, 'Bind session to device cookie', 'সেশন ডিভাইস কুকিতে আবদ্ধ রাখুন'],
+        'security.ip_change_logout' => ['bool', true, false, 'Force re-login on IP change', 'IP বদলালে আবার লগ ইন বাধ্যতামূলক'],
+        'security.ip_tolerance' => ['enum:strict,subnet24', 'strict', false, 'IP change tolerance (strict|subnet24)', 'IP বদলের সহনশীলতা'],
         'ops.scheduler_last_run_at' => ['datetime', null, false, 'Scheduler last run', 'শিডিউলার সর্বশেষ চলা'],
+        // Root-only appearance (snowfall overlay). Public so the SPA can
+        // render it; generic settings writes reject appearance.* for
+        // non-root users (see AdminControl/AdminOps guards).
+        'appearance.snowfall_enabled' => ['bool', false, true, 'Snowfall overlay', 'তুষারপাত ওভারলে'],
+        'appearance.snowfall_density' => ['enum:light,medium', 'light', true, 'Snowfall density', 'তুষারপাতের ঘনত্ব'],
     ];
 
     /** @return array<string, mixed> registry defaults merged with stored values */
@@ -106,9 +129,30 @@ class SettingsService
         return (int) $this->get($key, $default);
     }
 
+    /**
+     * Normalize a value for storage: datetime settings are stored as
+     * ISO-8601 (with offset) whatever shape the admin UI sent
+     * (datetime-local has no timezone; it is read in the app timezone),
+     * so the public payload always carries an unambiguous timestamp.
+     */
+    public function normalize(string $key, mixed $value): mixed
+    {
+        $type = self::REGISTRY[$key][0] ?? null;
+        if ($type === 'datetime' && is_string($value) && trim($value) !== '') {
+            try {
+                return Carbon::parse($value)->toIso8601String();
+            } catch (Throwable) {
+                return $value;
+            }
+        }
+
+        return $value;
+    }
+
     /** Typed write; returns the stored (unwrapped) value. */
     public function set(string $key, mixed $value): mixed
     {
+        $value = $this->normalize($key, $value);
         SystemSetting::query()->updateOrCreate(
             ['key' => $key],
             ['value' => ['value' => $value]],
@@ -124,7 +168,7 @@ class SettingsService
         foreach ($values as $key => $value) {
             SystemSetting::query()->updateOrCreate(
                 ['key' => $key],
-                ['value' => ['value' => $value]],
+                ['value' => ['value' => $this->normalize($key, $value)]],
             );
         }
         $this->forget();
@@ -155,21 +199,37 @@ class SettingsService
                 $errors[$key][] = 'Value is too large.';
                 continue;
             }
-            $ok = match ($type) {
-                'string' => is_string($value) && strlen($value) <= 255,
-                'text' => is_string($value) && strlen($value) <= 5000,
-                'bool' => is_bool($value),
-                'int' => is_int($value) && $value >= 0 && $value <= 100000,
-                'color' => is_string($value) && (bool) preg_match('/^#[0-9a-fA-F]{6}$/', $value),
-                'url' => $value === null || (is_string($value) && strlen($value) <= 2048
+            $ok = match (true) {
+                $type === 'string' => is_string($value) && strlen($value) <= 255,
+                $type === 'text' => is_string($value) && strlen($value) <= 5000,
+                $type === 'bool' => is_bool($value),
+                $type === 'int' => is_int($value) && $value >= 0 && $value <= 100000,
+                $type === 'color' => is_string($value) && (bool) preg_match('/^#[0-9a-fA-F]{6}$/', $value),
+                $type === 'url' => $value === null || (is_string($value) && strlen($value) <= 2048
                     && (str_starts_with($value, '/') || (bool) preg_match('#^https://#i', $value))),
-                'email' => is_string($value) && filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
-                'array' => is_array($value) && count($value) <= 100,
-                'datetime' => $value === null || (is_string($value) && strtotime($value) !== false),
+                $type === 'email' => is_string($value) && filter_var($value, FILTER_VALIDATE_EMAIL) !== false,
+                $type === 'array' => is_array($value) && count($value) <= 100,
+                $type === 'datetime' => $value === null || (is_string($value) && strtotime($value) !== false),
+                str_starts_with($type, 'enum:') => is_string($value)
+                    && in_array($value, explode(',', substr($type, 5)), true),
                 default => false,
             };
             if (! $ok) {
                 $errors[$key][] = "Value must be a valid {$type}.";
+                continue;
+            }
+            // Link lists render as hrefs on the public site: only
+            // https / root-relative / mailto targets may be stored, so
+            // a javascript:/data: URL can never reach the SPA.
+            if (in_array($key, ['site.social_links', 'site.footer_links'], true) && is_array($value)) {
+                foreach ($value as $item) {
+                    $url = is_array($item) ? ($item['url'] ?? $item['href'] ?? null) : $item;
+                    if ($url !== null && (! is_string($url) || strlen($url) > 2048
+                        || ! preg_match('#^(https://|/|mailto:)#i', $url))) {
+                        $errors[$key][] = 'Link URLs must start with https://, / or mailto:.';
+                        break;
+                    }
+                }
             }
         }
 
@@ -239,7 +299,16 @@ class SettingsService
 
     // ---- Maintenance -----------------------------------------------------
 
-    /** @return array{enabled: bool, active: bool, message_en: string, message_bn: string, starts_at: ?string, ends_at: ?string} */
+    /**
+     * Maintenance state. Auto-expire semantics (chosen): once ends_at
+     * passes the gate lifts by itself — `active` goes false even though
+     * `enabled` stays true in storage until an admin toggles it off, so
+     * a forgotten maintenance window can never lock students out
+     * forever. Same for a future starts_at: enabled but not yet active.
+     * Consumers must key off `active`, not `enabled`.
+     *
+     * @return array{enabled: bool, active: bool, message_en: string, message_bn: string, starts_at: ?string, ends_at: ?string, server_time: string, timezone: string}
+     */
     public function maintenance(): array
     {
         $enabled = $this->bool('maintenance.enabled');
@@ -250,13 +319,27 @@ class SettingsService
             && ($startsAt === null || $startsAt === '' || $now->greaterThanOrEqualTo($startsAt))
             && ($endsAt === null || $endsAt === '' || $now->lessThan($endsAt));
 
+        $iso = function (mixed $value): ?string {
+            if ($value === null || $value === '') {
+                return null;
+            }
+            try {
+                return Carbon::parse((string) $value)->toIso8601String();
+            } catch (Throwable) {
+                return (string) $value;
+            }
+        };
+
         return [
             'enabled' => $enabled,
             'active' => $active,
             'message_en' => (string) $this->get('maintenance.message_en'),
             'message_bn' => (string) $this->get('maintenance.message_bn'),
-            'starts_at' => $startsAt !== null && $startsAt !== '' ? (string) $startsAt : null,
-            'ends_at' => $endsAt !== null && $endsAt !== '' ? (string) $endsAt : null,
+            'starts_at' => $iso($startsAt),
+            'ends_at' => $iso($endsAt),
+            // For countdown clock-skew correction on the maintenance screen.
+            'server_time' => $now->toIso8601String(),
+            'timezone' => (string) config('app.timezone', 'UTC'),
         ];
     }
 
@@ -290,6 +373,14 @@ class SettingsService
             'maintenance' => $this->maintenance(),
             'flags' => $publicFlags,
             'cache_version' => $this->int('cache.version', 1),
+            // Root appearance: snowfall toggle/density + active platform
+            // fonts (bn/en). The SPA applies fonts via @font-face and
+            // --font-bn/--font-en; defaults are Hind Siliguri / Inter.
+            'appearance' => [
+                'snowfall_enabled' => $this->bool('appearance.snowfall_enabled'),
+                'snowfall_density' => (string) $this->get('appearance.snowfall_density', 'light'),
+            ],
+            'fonts' => \App\Models\PlatformFont::publicPayload(),
         ];
     }
 
@@ -303,6 +394,10 @@ class SettingsService
         $entry = self::REGISTRY[$key] ?? null;
         if ($entry === null) {
             return null;
+        }
+
+        if (str_starts_with($entry[0], 'enum:')) {
+            return ['required', 'string', Rule::in(explode(',', substr($entry[0], 5)))];
         }
 
         return match ($entry[0]) {

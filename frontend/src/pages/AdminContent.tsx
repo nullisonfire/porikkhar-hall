@@ -2,7 +2,7 @@
 // import, import history), exams, reported questions.
 import { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, AI_TIMEOUT_MS } from '../lib/api';
 import { localized, str, unwrapRecord, num } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { formatNumber } from '../i18n/messages';
@@ -18,7 +18,7 @@ import {
   unarchivePayload, usageEntries, useAction, useConsole, useCrud, useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { CascadeValue, FieldDef } from './AdminShared';
-import { BulkImportButton, SampleJsonButton } from '../components/bulk-import';
+import { BulkImportButton, SampleJsonButton, aiErrorText } from '../components/bulk-import';
 import {
   buildQuestionImportBody, cascadeFromQuestion, questionImportErrors,
 } from '../lib/question-import';
@@ -913,7 +913,7 @@ function ImportBatchDetail({ batch, onClose, onDone }: {
 }
 
 function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
-  const { t } = useApp();
+  const { t, locale } = useApp();
   const { variant, toast } = useConsole();
   const [cascade, setCascade] = useState<CascadeValue>(emptyCascade);
   const [text, setText] = useState('');
@@ -924,7 +924,7 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
     setBusy(true); setUnavailable(false);
     try {
       const res = await api<Rec>('/admin/questions/ai-import', {
-        method: 'POST',
+        method: 'POST', timeoutMs: AI_TIMEOUT_MS,
         body: {
           track_id: cascade.track_id ? Number(cascade.track_id) : null,
           level_id: cascade.level_id ? Number(cascade.level_id) : null,
@@ -937,10 +937,10 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       toast(t('adm.q.pendingReview'));
       onBatch(batch);
     } catch (e) {
-      if (isUnavailable(e) || (e instanceof ApiError && (e.status === 403 || e.status === 501))) {
+      if (isUnavailable(e) || (e instanceof ApiError && (e.code === 'ai_not_configured' || e.status === 501))) {
         setUnavailable(true);
       } else {
-        toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+        toast(aiErrorText(t, locale, e, text.length), 'danger');
       }
     } finally { setBusy(false); }
   };
@@ -951,8 +951,17 @@ function AiImport({ onBatch }: { onBatch: (b: Rec) => void }) {
       <CascadePicker value={cascade} onChange={setCascade} requiredSubject />
       <ImportDefaultsLine cascade={cascade} />
       <Field labelKey="adm.q.aiText">
-        <textarea value={text} rows={8} onChange={(e) => setText(e.target.value)} />
+        <textarea value={text} rows={8} disabled={busy}
+          onChange={(e) => setText(e.target.value)} />
       </Field>
+      <p className="u-text-2 u-small">
+        {t('adm.import.aiChars', { count: formatNumber(locale, text.length) })}
+      </p>
+      {busy && (
+        <div className="alert warn u-mt-3" role="status" aria-live="polite">
+          <Icon name="sparkles" size={18} />{t('adm.import.aiWorking')}
+        </div>
+      )}
       <Field labelKey="adm.q.aiCount">
         <input type="number" min="1" max="50" value={count} onChange={(e) => setCount(e.target.value)} />
       </Field>
@@ -1100,7 +1109,9 @@ export function ExamsSection() {
           </>
         )}
         columns={[
-          { key: 'title', labelKey: 'common.titleEn', render: (r) => <strong>{localized(r, 'title', locale)}</strong> },
+          { key: 'title_en', labelKey: 'common.titleEn', render: (r) => (
+            <span><strong>{str(r.title_en) || '—'}</strong>
+              <Subline>{str(r.title_bn)}</Subline></span>) },
           { key: 'mode', labelKey: 'admin.mode' },
           { key: 'status', labelKey: 'common.status' },
           { key: 'starts_at', labelKey: 'admin.windowStart', render: (r) => <DateCell value={r.starts_at} /> },

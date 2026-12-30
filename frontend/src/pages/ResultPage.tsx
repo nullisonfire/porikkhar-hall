@@ -12,10 +12,10 @@ import {
 } from '../components/ui';
 import { BarChart, ProgressRing } from '../components/charts';
 import { Icon } from '../components/icons';
-import { localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
+import { formatDate, localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import {
-  copyText, errText, FavouriteButton, fmt, ReportButton, useSoftFetch,
+  copyText, errText, FavouriteButton, fmt, ReportButton, seedFavourites, useSoftFetch,
 } from './student-shared';
 
 function useCountUp(target: number, durationMs = 900): number {
@@ -49,6 +49,8 @@ interface Result {
   id: string; status: string; mode: string; score: number; total: number;
   correct: number; wrong: number; skipped: number;
   startedAt: string; submittedAt: string; review: ReviewQ[];
+  /** Scheduled/model: answers withheld until the window ends. */
+  reviewAvailable: boolean; reviewAvailableAt: string; examId: string;
 }
 
 function parseResult(raw: Rec, locale: 'bn' | 'en'): Result {
@@ -58,6 +60,9 @@ function parseResult(raw: Rec, locale: 'bn' | 'en'): Result {
     correct: num(raw.correct_count), wrong: num(raw.wrong_count),
     skipped: num(raw.skipped_count),
     startedAt: str(raw.started_at), submittedAt: str(raw.submitted_at),
+    reviewAvailable: raw.review_available !== false,
+    reviewAvailableAt: str(raw.review_available_at),
+    examId: str(raw.exam_id),
     review: (Array.isArray(raw.questions) ? raw.questions as Rec[] : []).map((q) => ({
       id: str(q.id), text: localized(q, 'body', locale),
       type: str(q.type), difficulty: str(q.difficulty),
@@ -85,6 +90,7 @@ const demoResult = (): Result => ({
   correct: 2, wrong: 1, skipped: 0,
   startedAt: new Date(Date.now() - 180_000).toISOString(),
   submittedAt: new Date().toISOString(),
+  reviewAvailable: true, reviewAvailableAt: '', examId: '',
   review: [1, 2, 3].map((n) => ({
     id: `demo-q${n}`, text: `ডেমো প্রশ্ন ${n} (Demo question ${n})`,
     type: 'single_choice', difficulty: 'easy', subjectId: '', chapterId: '',
@@ -115,6 +121,19 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
   const [error, setError] = useState<unknown>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [retrying, setRetrying] = useState(false);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!result || result.reviewAvailable || !result.reviewAvailableAt) return undefined;
+    const id = window.setInterval(() => setTick((v) => v + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [result]);
+  const favourites = useSoftFetch(attemptId === 'demo' ? null : '/favourites?ids_only=1');
+  useEffect(() => {
+    if (favourites.data) {
+      seedFavourites(unwrapList(favourites.data).items
+        .map((f) => str((f as Rec).question_id ?? f)));
+    }
+  }, [favourites.data]);
   const subjects = useSoftFetch('/catalog/subjects?per_page=50');
   const chapters = useSoftFetch('/catalog/chapters?per_page=50');
   const subjectName = useMemo(() => {
@@ -175,21 +194,23 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
       : t('result.seconds', { count: fmt(locale, seconds) });
 
   const breakdown = (key: 'subjectId' | 'chapterId', names: Map<string, string>) => {
-    const groups = new Map<string, { answered: number; correct: number }>();
+    const groups = new Map<string, { answered: number; correct: number; skipped: number }>();
     for (const q of result.review) {
       const id = q[key];
       if (!id) continue;
-      const g = groups.get(id) ?? { answered: 0, correct: 0 };
-      if (outcome(q) !== 'skipped') g.answered += 1;
+      const g = groups.get(id) ?? { answered: 0, correct: 0, skipped: 0 };
+      if (outcome(q) === 'skipped') g.skipped += 1;
+      else g.answered += 1;
       if (outcome(q) === 'correct') g.correct += 1;
       groups.set(id, g);
     }
+    // Include groups where everything was skipped (accuracy 0 of 0
+    // answered) instead of silently dropping them.
     return [...groups.entries()]
-      .filter(([, g]) => g.answered > 0)
       .map(([id, g]) => ({
         label: names.get(id) || id,
-        value: Math.round((g.correct / g.answered) * 100),
-        hint: t('analytics.answeredCount', { count: fmt(locale, g.answered) }),
+        value: g.answered > 0 ? Math.round((g.correct / g.answered) * 100) : 0,
+        hint: `${t('analytics.answeredCount', { count: fmt(locale, g.answered) })} · ${t('result.skipped')}: ${fmt(locale, g.skipped)}`,
       }))
       .sort((a, b) => a.value - b.value);
   };
@@ -229,7 +250,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
           <Badge icon="eyeOff">{t('result.skipped')}: {fmt(locale, result.skipped)}</Badge>
         </p>
         <div className="exam-actions u-justify-center u-mt-0">
-          {result.wrong > 0 && attemptId !== 'demo' && (
+          {result.wrong > 0 && result.reviewAvailable && attemptId !== 'demo' && (
             <Button icon="rotateCcw" loading={retrying} onClick={async () => {
               setRetrying(true);
               try {
@@ -240,7 +261,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
               } catch (e) { push(errText(t, e), 'danger'); setRetrying(false); }
             }}>{t('result.retryWrong')}</Button>
           )}
-          {result.wrong > 0 && (
+          {result.wrong > 0 && result.reviewAvailable && (
             <Button variant="secondary" icon="zap"
               onClick={() => navigate('/wrong-questions')}>
               {t('result.wrongDrill')}
@@ -273,8 +294,14 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
 
       <div className="ds-stat-panel result-stats u-mt-4">
         <div>
-          <p className="ds-stat-label">{t('result.accuracy')}</p>
+          <p className="ds-stat-label">{t('result.accuracyAttempted')}</p>
           <p className="ds-stat-value num">{fmt(locale, accuracy)}%</p>
+          <p className="ds-stat-hint num">
+            {t('result.accuracyOverall', {
+              value: fmt(locale, result.review.length
+                ? Math.round((result.correct / result.review.length) * 100) : 0),
+            })}
+          </p>
         </div>
         <div>
           <p className="ds-stat-label">{t('result.timeTaken')}</p>
@@ -317,6 +344,39 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
         </div>
       )}
 
+      {!result.reviewAvailable ? (
+        <section className="ds-panel u-mt-4" role="status">
+          <p className="u-row">
+            <Icon name="lock" size={18} />
+            <strong>{t('scheduled.reviewLocked')}</strong>
+          </p>
+          {result.reviewAvailableAt && (
+            <p className="u-meta u-mt-2">
+              {t('scheduled.reviewIn', {
+                time: (() => {
+                  const total = Math.max(0, Math.floor(
+                    (Date.parse(result.reviewAvailableAt) - Date.now()) / 1000));
+                  return t('scheduled.countdown', {
+                    days: fmt(locale, Math.floor(total / 86400)),
+                    hours: fmt(locale, Math.floor((total % 86400) / 3600)),
+                    minutes: fmt(locale, Math.floor((total % 3600) / 60)),
+                    seconds: fmt(locale, total % 60),
+                  });
+                })(),
+              })}
+              {' · '}{t('scheduled.reviewAt', { date: formatDate(locale, result.reviewAvailableAt) })}
+            </p>
+          )}
+          {result.examId && (
+            <div className="exam-actions">
+              <Button variant="secondary" icon="calendar"
+                onClick={() => navigate(`/scheduled/${result.examId}`)}>
+                {t('scheduled.detail')}
+              </Button>
+            </div>
+          )}
+        </section>
+      ) : (
       <section className="ds-panel result-review u-mt-4">
         <div className="ds-panel-head result-review-head">
           <div className="u-stack-2">
@@ -411,6 +471,7 @@ export function ResultPage({ attemptId }: { attemptId: string }) {
             );
           })}
       </section>
+      )}
     </div>
   );
 }

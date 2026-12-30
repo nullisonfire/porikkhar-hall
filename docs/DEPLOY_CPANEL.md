@@ -58,7 +58,7 @@ overwrite `.env`. After any `.env` edit: `php artisan config:cache`
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | OAuth client; redirect URI must be `https://<domain>/api/auth/google/callback` and registered in Google Cloud Console. |
 | `R2_*` | Private R2 bucket (uploads + backups). Bucket CORS: site origins only (staging `https://mytube.sectester.xyz` + production), PUT/GET/HEAD, `content-type`, expose `etag` — exact JSON in cloudflare/README.md §2.2. Keep bucket private; avatars display via signed URL unless `R2_PUBLIC_URL` set (§2.2a). After `.env` edits: `php artisan config:cache`. |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | Production boot **fails without the secret** unless `TURNSTILE_OPT_OUT=1` is set deliberately (not recommended). Add every hostname (staging + production) in the Turnstile widget config. |
-| `TRUSTED_PROXIES` | Cloudflare IP ranges **only if** the origin is locked to Cloudflare (see Origin lock). Never `*` — clients could spoof `X-Forwarded-For` and bypass rate limits. Empty = trust none. |
+| `TRUSTED_PROXIES` | Cloudflare IP ranges **only if** the origin is locked to Cloudflare (see Origin lock). Never `*` — clients could spoof `X-Forwarded-For` and bypass rate limits. Empty = trust none. ⚠️ **Required for session IP binding:** behind Cloudflare without this, every request appears to come from a Cloudflare edge IP, so IP-change logout either never fires or fires for everyone when the edge IP rotates. Set it to Cloudflare's published ranges (origin locked first), then verify in admin → Security that session IPs are real client IPs. |
 | `CHAT_RELAY_URL` | Deployed Worker URL (e.g. `https://porikkhar-hall-chat.<account>.workers.dev`). Unset = support chat falls back to polling only. |
 | `CHAT_TOKEN_SECRET` / `CHAT_INTERNAL_SECRET` | Two **different** long random values. Must match the Worker's secrets (`wrangler secret put …`). `CHAT_RELAY_SECRET` is a legacy fallback for the token secret — leave blank once the new pair is set. |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Optional AI question import; unset = feature returns `501 ai_not_configured`. |
@@ -283,6 +283,42 @@ curl -s https://<domain>/api/health; echo
   with Cloudflare's published ranges, kept current) or Authenticated
   Origin Pulls; only then trust `X-Forwarded-For`. Verify rate limits see
   real client IPs, not the Cloudflare edge or a spoofable header.
+
+## Release notes: maintenance / branding / policies / session binding (2026-12-29)
+
+- Migrations in this batch: `2026_12_29_000002_session_binding_columns`
+  (sessions.device_label/bound_ip) and
+  `2026_12_29_000003_ensure_core_policies` (seeds published
+  terms/privacy/refund if missing). Run `php artisan migrate --force`
+  before deploying the frontend; both are additive.
+- Maintenance mode (admin/root → Maintenance): while active, students
+  and guests see only the full-screen maintenance screen (message
+  bn/en + live countdown to the end time, auto-reload when it lifts;
+  no end time = "coming back soon"). The only reachable frontend route
+  is `/login` for staff sign-in; student login is rejected with
+  `503 maintenance_mode`. Admin/root keep the full app and see a
+  maintenance-on banner. It auto-expires at the end time.
+- Branding/landing (admin → Site settings / Content): site name, logo,
+  favicon, SEO/meta/OG, colours (CSS vars), footer text/links, social
+  links, support email, hero title/subtitle/image/CTA + secondary CTA,
+  FAQ/features JSON (empty = built-in text) and landing content blocks
+  all render live after save (≤~15s cache). JSON shapes are shown as
+  examples under each field in the admin form.
+- Policies: terms/privacy/refund live in one tabbed modal. Signed-in
+  users with pending acceptance (including after a version bump) must
+  accept before continuing; registration records acceptance via the
+  checkbox. Public pages: `/terms`, `/privacy`, `/refund`.
+- Session binding (admin → Security → Session binding): device-cookie
+  + browser (UA) + IP binding. A copied session cookie used elsewhere
+  gets `401 session_hijack_detected` and a critical security event;
+  the original device stays signed in. IP tolerance `strict` (default)
+  or `subnet24` for mobile networks. See the `TRUSTED_PROXIES` warning
+  above — IP binding is only as good as the client IP Laravel sees.
+- Announcements render per type: banner strip, modal (dismissal
+  persisted server-side), scrolling ticker (static under
+  reduced-motion). AI import calls use a 90s client timeout and typed
+  errors (`ai_timeout`, `ai_rate_limited`, `ai_unavailable`,
+  `ai_invalid_response`, `ai_input_too_large` with split guidance).
 
 ## Backups: encryption + restore runbook
 

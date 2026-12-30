@@ -6,10 +6,12 @@ import type { ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
 import type { MessageKey } from '../i18n/messages';
-import { formatNumber } from '../i18n/messages';
+import { formatNumber, formatYear } from '../i18n/messages';
 import { Icon } from './icons';
 import type { IconName } from './icons';
 import { Avatar, SlideDrawer } from './ui';
+import { linkLabel, parseSiteLinks, siteText } from '../lib/site-config';
+import { str } from '../lib/adapters';
 
 export interface NavItem {
   href: string; labelKey: MessageKey; icon: IconName; badge?: number;
@@ -24,14 +26,18 @@ export function usePathname(): string {
 }
 
 export function Brand({ subKey, compact }: { subKey?: MessageKey; compact?: boolean }) {
-  const { t, navigate } = useApp();
+  const { t, navigate, site, siteName } = useApp();
+  const name = siteName || t('app.name');
+  const logo = str(site.site.logo_url).trim();
   return (
-    <a className="brand" href="/" aria-label={t('app.name')}
+    <a className="brand" href="/" aria-label={name}
       onClick={(e) => { e.preventDefault(); navigate('/'); }}>
-      <span className="brand-tile" aria-hidden="true"><Icon name="graduation" size={17} /></span>
+      {logo
+        ? <img className="brand-logo" src={logo} alt="" aria-hidden="true" />
+        : <span className="brand-tile" aria-hidden="true"><Icon name="graduation" size={17} /></span>}
       {!compact && (
         <span className="brand-text">
-          <span className="brand-name">{t('app.name')}</span>
+          <span className="brand-name">{name}</span>
           {subKey && <span className="brand-sub">{t(subKey)}</span>}
         </span>
       )}
@@ -93,6 +99,7 @@ export function PublicHeader({ unread }: { unread: number }) {
     ...(isRoot ? [{ href: '/root', labelKey: 'nav.root', icon: 'crown' } as NavItem] : []),
     { href: '/terms', labelKey: 'nav.terms', icon: 'file' },
     { href: '/privacy', labelKey: 'nav.privacy', icon: 'shield' },
+    { href: '/refund', labelKey: 'nav.refund', icon: 'receipt' },
   ];
   return (
     <header className={`header${scrolled ? ' scrolled' : ''}`} data-console="student">
@@ -170,13 +177,19 @@ export function PublicHeader({ unread }: { unread: number }) {
 }
 
 export function PublicFooter() {
-  const { t, navigate, locale } = useApp();
+  const { t, navigate, locale, site, siteName } = useApp();
   const go = (href: string) => (e: React.MouseEvent) => { e.preventDefault(); navigate(href); };
+  const footerText = siteText(site.site, 'footer_text', locale);
+  const tagline = siteText(site.site, 'tagline', locale);
+  const supportEmail = str(site.site.support_email).trim();
+  const footerLinks = parseSiteLinks(site.site.footer_links);
+  const socialLinks = parseSiteLinks(site.site.social_links);
   const cols: { titleKey: MessageKey; links: NavItem[] }[] = [
     { titleKey: 'footer.product', links: [
       { href: '/catalog', labelKey: 'nav.catalog', icon: 'bookOpen' },
       { href: '/exam/setup', labelKey: 'nav.exam', icon: 'target' },
       { href: '/scheduled', labelKey: 'nav.scheduled', icon: 'calendar' },
+      { href: '/leaderboard', labelKey: 'nav.leaderboard', icon: 'trophy' },
       { href: '/plans', labelKey: 'nav.plans', icon: 'card' },
     ] },
     { titleKey: 'nav.catalog', links: [
@@ -191,15 +204,40 @@ export function PublicFooter() {
     { titleKey: 'footer.legal', links: [
       { href: '/terms', labelKey: 'nav.terms', icon: 'file' },
       { href: '/privacy', labelKey: 'nav.privacy', icon: 'shield' },
+      { href: '/refund', labelKey: 'nav.refund', icon: 'receipt' },
     ] },
   ];
+  const extLink = (url: string, label: string, key: string) => {
+    const internal = url.startsWith('/');
+    return (
+      <li key={key}>
+        <a href={url} {...(internal ? { onClick: go(url) }
+          : { target: '_blank', rel: 'noopener noreferrer' })}>
+          {label}
+        </a>
+      </li>
+    );
+  };
   return (
     <footer className="footer" data-console="student">
       <div className="wrap">
         <div className="footer-grid">
           <div>
             <Brand />
-            <p className="footer-blurb">{t('footer.blurb')}</p>
+            <p className="footer-blurb">{footerText || tagline || t('footer.blurb')}</p>
+            {supportEmail && (
+              <p className="footer-support">
+                <span>{t('footer.email')}:</span>{' '}
+                <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
+              </p>
+            )}
+            {socialLinks.length > 0 && (
+              <nav aria-label={t('footer.social')}>
+                <ul className="footer-social">
+                  {socialLinks.map((l, i) => extLink(l.url, linkLabel(l, locale), `social-${i}`))}
+                </ul>
+              </nav>
+            )}
             <div className="footer-lang"><LangThemeToggles /></div>
           </div>
           {cols.map((col) => (
@@ -212,10 +250,22 @@ export function PublicFooter() {
               </ul>
             </nav>
           ))}
+          {footerLinks.length > 0 && (
+            <nav aria-label={t('footer.links')}>
+              <h3>{t('footer.links')}</h3>
+              <ul>
+                {footerLinks.map((l, i) => extLink(l.url, linkLabel(l, locale), `footer-${i}`))}
+              </ul>
+            </nav>
+          )}
         </div>
         <div className="footer-bottom">
-          <span>{t('footer.rights', { year: formatNumber(locale, new Date().getFullYear()) })}</span>
-          <span>{t('footer.note')}</span>
+          <span>{siteName
+            ? t('footer.rightsReserved', {
+              year: formatYear(locale, new Date().getFullYear()), name: siteName,
+            })
+            : t('footer.rights', { year: formatYear(locale, new Date().getFullYear()) })}</span>
+          <span>{tagline || t('footer.note')}</span>
         </div>
       </div>
     </footer>

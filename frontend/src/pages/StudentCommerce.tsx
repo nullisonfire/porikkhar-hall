@@ -84,6 +84,10 @@ export function PlansPage() {
   const [filter, setFilter] = useState('all');
   const [buying, setBuying] = useState('');
   const { data, error, loading, reload } = useFetch<unknown>('/catalog/plans?per_page=50');
+  const subs = useSoftFetch(me ? '/subscriptions' : null);
+  const activeSub = (subs.data ? unwrapList(subs.data).items : []).find((x) =>
+    ['active', 'approved'].includes(str(x.status))
+    && (!x.ends_at || new Date(str(x.ends_at)).getTime() > Date.now()));
   const plans = unwrapList(data).items.filter((p) => {
     if (filter === 'full') return p.level_id === null || p.level_id === undefined;
     if (filter === 'level') return p.level_id !== null && p.level_id !== undefined;
@@ -127,19 +131,23 @@ export function PlansPage() {
       </div>
       <p className="u-meta u-mb-4">{t('plans.voucherHint')}</p>
       <ListState loading={loading} error={error} empty={plans.length === 0}
-        onRetry={reload} skeleton="cards">
+        onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="card" titleKey="plans.title" bodyKey="plans.emptyBody" />)}>
         <div className="grid cols-3 stagger">
           {plans.map((plan) => {
             const price = num(plan.price);
             const was = num(plan.compare_at_price ?? plan.promo_price ?? plan.original_price);
             const days = Math.max(1, num(plan.duration_days));
             const popular = plan.is_popular === true || plan.popular === true;
+            const isFreePlan = price <= 0;
+            const isCurrent = !!me && (isFreePlan ? !activeSub
+              : str(activeSub?.plan_id) === str(plan.id));
             const full = plan.level_id === null || plan.level_id === undefined;
             return (
               <article className={`card price-card${popular ? ' popular' : ''}`} key={str(plan.id)}
                 aria-current={popular ? 'true' : undefined}>
                 <p className="u-row u-mt-0">
                   {popular && <Badge tone="accent" icon="star">{t('plans.popular')}</Badge>}
+                  {isCurrent && <Badge tone="success" icon="checkCircle">{t('plans.current')}</Badge>}
                   {full
                     ? <Badge tone="success">{t('plans.scopeFull')}</Badge>
                     : <Badge>{t('plans.scopeLevel')}</Badge>}
@@ -175,20 +183,19 @@ export function PlansPage() {
                     </span>
                   </li>
                 </ul>
-                <Button variant={popular ? 'primary' : 'secondary'} icon="card"
+                <Button variant={popular ? 'primary' : 'secondary'}
+                  icon={isCurrent ? 'checkCircle' : 'card'}
                   loading={buying === str(plan.id)}
-                  disabled={!!buying && buying !== str(plan.id)}
+                  disabled={isCurrent || (!!buying && buying !== str(plan.id))}
+                  aria-current={isCurrent ? 'true' : undefined}
                   onClick={() => void buy(plan)} className="u-full u-mt-4">
-                  {t('plans.buy')}
+                  {isCurrent ? t('plans.current') : t('plans.buy')}
                 </Button>
               </article>
             );
           })}
         </div>
       </ListState>
-      {!loading && !error && plans.length === 0 && (
-        <EmptyState icon="card" titleKey="plans.title" bodyKey="plans.emptyBody" />
-      )}
     </div>
   );
 }
@@ -511,7 +518,10 @@ export function MyOrdersPage() {
             </Button>
           )} />
         <ListState loading={orders.loading} error={orders.error}
-          empty={list.items.length === 0} onRetry={orders.reload} skeleton="cards">
+          empty={list.items.length === 0} onRetry={orders.reload} skeleton="cards" emptyState={(<EmptyState icon="receipt" titleKey="orders.title" bodyKey="orders.emptyBody"
+            action={(
+              <Button icon="crown" onClick={() => navigate('/plans')}>{t('orders.viewPlans')}</Button>
+            )} />)}>
           <section className="ds-panel">
             <div className="ds-list">
               {list.items.map((o) => {
@@ -553,12 +563,6 @@ export function MyOrdersPage() {
           </section>
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
-        {!orders.loading && !orders.error && list.items.length === 0 && (
-          <EmptyState icon="receipt" titleKey="orders.title" bodyKey="orders.emptyBody"
-            action={(
-              <Button icon="crown" onClick={() => navigate('/plans')}>{t('orders.viewPlans')}</Button>
-            )} />
-        )}
         {selected && <OrderDetail code={selected} onClose={() => setSelected('')} onChanged={orders.reload} />}
       </div>
     </LoginGate>
@@ -587,7 +591,10 @@ export function SubscriptionsPage() {
             </>
           )} />
         <ListState loading={subs.loading} error={subs.error} empty={list.length === 0}
-          onRetry={subs.reload} skeleton="cards">
+          onRetry={subs.reload} skeleton="cards" emptyState={(<EmptyState icon="crown" titleKey="subs.title" bodyKey="subs.emptyBody"
+            action={(
+              <Button icon="crown" onClick={() => navigate('/plans')}>{t('orders.viewPlans')}</Button>
+            )} />)}>
           <div className="u-stack-6">
             {active.length > 0 && (
               <section>
@@ -628,12 +635,6 @@ export function SubscriptionsPage() {
             )}
           </div>
         </ListState>
-        {!subs.loading && !subs.error && list.length === 0 && (
-          <EmptyState icon="crown" titleKey="subs.title" bodyKey="subs.emptyBody"
-            action={(
-              <Button icon="crown" onClick={() => navigate('/plans')}>{t('orders.viewPlans')}</Button>
-            )} />
-        )}
       </div>
     </LoginGate>
   );

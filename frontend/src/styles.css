@@ -45,7 +45,11 @@
   --accent-student-soft: var(--accent-soft); --accent-admin-soft: var(--accent-soft);
   --accent-root-soft: var(--accent-soft);
   /* Type */
-  --font: "Inter", "Hind Siliguri", system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
+  /* Root platform fonts override --font-en/--font-bn at runtime
+     (lib/appearance.ts); bundled defaults stay in the fallback chain. */
+  --font-en: "Inter";
+  --font-bn: "Hind Siliguri";
+  --font: var(--font-en), var(--font-bn), "Inter", "Hind Siliguri", system-ui, -apple-system, "Segoe UI", "Noto Sans Bengali", sans-serif;
   --font-display: var(--font);
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   --text-display: clamp(2.5rem, 5.2vw, 3.5rem);
@@ -1507,3 +1511,185 @@ html[data-motion="reduced"] .exam-actions { backdrop-filter: none; background: v
   .hero-proof { gap: var(--s2) var(--s4); }
   .hero-cta .btn { width: 100%; }
 }
+
+/* --- Fix batch 2026-12-29: maintenance / branding / policies / ticker --- */
+.brand-logo { height: 30px; width: auto; max-width: 140px; object-fit: contain; flex: 0 0 auto; }
+.brand-tile { background: var(--site-primary, var(--text)); color: var(--on-accent, var(--bg)); }
+.hero h1 .grad-text { color: var(--site-accent, var(--accent-text)); }
+.hero-image {
+  display: block; width: 100%; max-height: 480px; object-fit: cover;
+  border-radius: var(--radius-xl); border: 1px solid var(--border);
+}
+.footer-support { margin-top: var(--s3); color: var(--text-2); overflow-wrap: anywhere; }
+.footer-social { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.footer-social a { color: var(--text-2); text-decoration: none; min-height: 32px; display: inline-flex; align-items: center; }
+.footer-social a:hover { color: var(--text); }
+.content-block { height: 100%; }
+.announce-wrap { padding-top: var(--s4); }
+.announce-wrap:empty { padding-top: 0; }
+
+.maintenance-screen {
+  min-height: 100dvh; display: grid; place-items: center;
+  padding: var(--s6) var(--s4); background: var(--bg);
+}
+.maintenance-card {
+  width: 100%; max-width: 560px; text-align: center;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-xl); padding: clamp(24px, 5vw, 44px);
+  box-shadow: var(--shadow);
+}
+.maintenance-brand {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s3); margin-bottom: var(--s6); text-align: start;
+}
+.maintenance-logo { height: 36px; max-width: 180px; }
+.maintenance-lang { display: inline-flex; gap: 6px; margin-inline-start: auto; }
+.maintenance-icon { margin: 0 auto var(--s4); }
+.maintenance-card h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+.maintenance-message { color: var(--text-2); margin-top: var(--s3); overflow-wrap: anywhere; }
+.maintenance-countdown-label {
+  margin-top: var(--s6); color: var(--text-3); font-size: var(--text-small);
+  font-weight: 600;
+}
+.maintenance-countdown {
+  display: flex; justify-content: center; gap: var(--s2);
+  margin: var(--s3) 0; flex-wrap: wrap;
+}
+.maintenance-unit {
+  min-width: 68px; padding: var(--s3) var(--s2);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--radius-lg); display: grid; gap: 2px;
+}
+.maintenance-unit strong {
+  font-size: 1.5rem; line-height: 1.1; font-variant-numeric: tabular-nums;
+}
+.maintenance-unit span { color: var(--text-3); font-size: var(--text-meta); }
+.maintenance-soon {
+  margin-top: var(--s6); font-size: var(--text-body-lg); font-weight: 600;
+  color: var(--accent-text);
+}
+.maintenance-actions { justify-content: center; margin-top: var(--s6); }
+.maintenance-preview {
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.maintenance-preview .maintenance-screen { min-height: 0; padding: var(--s5) var(--s4); }
+.maintenance-admin-banner {
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap;
+  padding: 10px 16px; background: var(--warning-bg); color: var(--text);
+  border-bottom: 1px solid var(--border); font-size: var(--text-small);
+  font-weight: 600;
+}
+.shell-content .maintenance-admin-banner {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  margin-bottom: var(--s4);
+}
+.hijack-banner {
+  display: flex; align-items: flex-start; gap: var(--s3); flex-wrap: wrap;
+  padding: 12px 16px; background: var(--danger-bg); color: var(--text);
+  border-bottom: 1px solid var(--border); font-size: var(--text-small);
+}
+.hijack-alert { align-items: flex-start; }
+
+.policy-tabs {
+  display: flex; gap: 4px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border); margin-bottom: var(--s4);
+}
+.policy-tab {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 8px 14px; background: none; border: 0;
+  border-bottom: 2px solid transparent; font: inherit; font-weight: 600;
+  color: var(--text-2); cursor: pointer;
+}
+.policy-tab:hover { color: var(--text); }
+.policy-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+.policy-body {
+  max-height: 46dvh; overflow-y: auto; padding-inline-end: var(--s2);
+  overflow-wrap: anywhere;
+}
+.policy-body p { margin-bottom: var(--s3); color: var(--text-2); }
+.policy-check { margin-top: var(--s4); }
+.policy-links { display: flex; flex-wrap: wrap; gap: 4px; }
+
+.announce-ticker {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; margin-bottom: var(--s4);
+  border-radius: var(--radius); background: var(--surface-2);
+  border: 1px solid var(--border); font-size: var(--text-small);
+}
+.announce-ticker-viewport { flex: 1; min-width: 0; overflow: hidden; }
+.announce-ticker-track {
+  display: inline-flex; white-space: nowrap;
+  animation: ph-ticker 40s linear infinite;
+}
+.announce-ticker:hover .announce-ticker-track,
+.announce-ticker:focus-within .announce-ticker-track { animation-play-state: paused; }
+.announce-ticker-copy { display: inline-flex; }
+.announce-ticker-item { padding-inline-end: 48px; }
+@keyframes ph-ticker {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+html[lang="bn"] .announce-ticker-track { animation-direction: reverse; }
+@media (prefers-reduced-motion: reduce) {
+  .announce-ticker-track { animation: none; white-space: normal; }
+  .announce-ticker-copy[aria-hidden="true"] { display: none; }
+  .announce-ticker-item { display: block; padding: 2px 0; }
+}
+html[data-motion="reduced"] .announce-ticker-track { animation: none; white-space: normal; }
+html[data-motion="reduced"] .announce-ticker-copy[aria-hidden="true"] { display: none; }
+@media (max-width: 640px) {
+  .maintenance-unit { min-width: 60px; flex: 1 1 60px; }
+  .maintenance-actions .btn { flex: 1 1 auto; }
+  .policy-tab { flex: 1 1 auto; justify-content: center; }
+}
+
+/* --- QA batch 2026-12-29: header / disabled / sidebar / tables --- */
+/* Hamburger is mobile-only: a late cascade rule (.header-cta .icon-btn,
+   .mobile-menu-btn {display:inline-grid}) re-showed it on desktop and
+   crowded the 1920 header (Log out wrapped, Root link overlapped). */
+@media (min-width: 1241px) {
+  .header .mobile-menu-btn { display: none !important; }
+}
+.header-in { flex-wrap: nowrap; }
+.header .nav { flex: 0 1 auto; overflow: hidden; }
+.header-cta { flex: 0 0 auto; flex-wrap: nowrap; }
+.header-cta .btn, .header .nav a { white-space: nowrap; flex: 0 0 auto; }
+.header-logout-btn, .header-dashboard-btn, .header-admin-link { flex: 0 0 auto; }
+.brand { flex: 0 1 auto; overflow: hidden; }
+/* Disabled must LOOK disabled on every variant (Start exam / Buy). */
+.btn[disabled], .btn.secondary[disabled], .btn.ghost[disabled],
+.btn.danger[disabled], .btn.admin[disabled], .btn.root[disabled] {
+  opacity: .55; cursor: not-allowed; box-shadow: none;
+  background: var(--surface-3); border-color: var(--border);
+  color: var(--text-3); filter: grayscale(.4);
+}
+.btn[disabled]:hover { background: var(--surface-3); border-color: var(--border); }
+/* Sidebar: head/foot never clip; nav scrolls between them. */
+.sidebar-head, .side-foot { flex: 0 0 auto; }
+.side-nav { flex: 1 1 auto; min-height: 0; }
+.topbar { flex-wrap: nowrap; }
+.topbar-title { flex: 0 1 auto; }
+.collapse-btn, .shell-menu-btn { flex: 0 0 auto; }
+/* Admin tables: headers don't wrap mid-word; dates stay one line;
+   avatar + name/email align on one row. */
+.table thead th { white-space: nowrap; overflow-wrap: normal; }
+.table td { overflow-wrap: anywhere; }
+.table td .u-row { flex-wrap: nowrap; align-items: center; }
+.table .avatar { flex: 0 0 auto; align-self: center; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit;
+  color: var(--accent-text); text-decoration: underline; cursor: pointer; }
+.date-cell { white-space: nowrap; }
+
+/* Snowfall overlay (root toggle): above content, below drawers/modals. */
+.snowfall-canvas {
+  position: fixed; inset: 0; z-index: 65; pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .snowfall-canvas { display: none; }
+}
+/* Root font console preview sample. */
+.font-preview {
+  font-size: 1.25rem; line-height: 1.6; overflow-wrap: anywhere;
+}
+.font-preview-meta { font-size: var(--text-meta); color: var(--text-2); }

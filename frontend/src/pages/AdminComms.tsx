@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { localized, str, unwrapList, unwrapRecord } from '../lib/adapters';
+import { localized, num, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { Icon } from '../components/icons';
 import {
@@ -70,9 +70,10 @@ export function AnnouncementsSection() {
           </>
         )}
         columns={[
-          { key: 'title', labelKey: 'common.titleEn', render: (r) => (
-            <span><strong>{localized(r, 'title', locale)}</strong>
+          { key: 'title_en', labelKey: 'common.titleEn', render: (r) => (
+            <span><strong>{str(r.title_en) || '—'}</strong>
               {r.is_important ? <> <Badge tone="warning" icon="flag">{t('adm.ann.important')}</Badge></> : null}
+              <Subline>{str(r.title_bn)}</Subline>
               <Subline>{localized(r, 'body', locale).slice(0, 110)}</Subline></span>) },
           { key: 'target_type', labelKey: 'adm.ann.targetType', render: (r) => (
             <span>{str(r.target_type ?? 'all')}
@@ -539,12 +540,69 @@ function ConversationView({ conversation, onClose, onChanged }: {
     if (ok) onChanged();
   };
   const logRef = useRef<HTMLDivElement>(null);
+  const lastId = useRef(0);
+  const merge = (incoming: Rec[]) => setMessages((cur) => {
+    const seen = new Set((cur ?? []).map((m) => str(m.id)));
+    const merged = [...(cur ?? []), ...incoming.filter((m) => !seen.has(str(m.id)))]
+      .sort((a, b) => num(a.id) - num(b.id));
+    if (merged.length) lastId.current = num(merged[merged.length - 1].id);
+    return merged;
+  });
   const load = () => {
-    api<unknown>(`/support/conversations/${str(conversation.id)}/messages?per_page=100`)
-      .then((d) => setMessages(unwrapList(d).items))
-      .catch(() => setMessages([]));
+    api<unknown>(`/support/conversations/${str(conversation.id)}/messages?since_id=${lastId.current}`)
+      .then((d) => merge(unwrapList(d).items))
+      .catch(() => setMessages((cur) => cur ?? []));
   };
-  useEffect(load, [conversation.id]);
+  // Staff realtime: WS relay subscription + polling fallback, so a
+  // student reply appears without reload (QA). Polling runs always
+  // (slower when the socket is live) in case broadcast is silent.
+  useEffect(() => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let live = false;
+    let timer: number | undefined;
+    lastId.current = 0;
+    setMessages(null);
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const d = await api<unknown>(
+          `/support/conversations/${str(conversation.id)}/messages?since_id=${lastId.current}`);
+        if (!cancelled) merge(unwrapList(d).items);
+      } catch { if (!cancelled) setMessages((cur) => cur ?? []); }
+      if (!cancelled) timer = window.setTimeout(poll, live ? 8000 : 3000);
+    };
+    void poll();
+    (async () => {
+      try {
+        const grant = await api<Rec>('/support/chat-token',
+          { method: 'POST', body: { conversation_id: num(conversation.id) } });
+        const url = str(grant.websocket_url);
+        if (!url || cancelled) return;
+        ws = new WebSocket(url, ['ph-chat', str(grant.token)]);
+        ws.onopen = () => { live = true; };
+        ws.onclose = () => { live = false; };
+        ws.onerror = () => ws?.close();
+        ws.onmessage = (ev) => {
+          try {
+            const frame = JSON.parse(String(ev.data)) as Rec;
+            const raw = (frame.message && typeof frame.message === 'object')
+              ? frame.message as Rec : null;
+            if (raw) {
+              merge([{
+                id: raw.id, sender_id: raw.senderId ?? raw.sender_id,
+                body: raw.body, attachment_id: raw.attachmentId ?? raw.attachment_id,
+                created_at: raw.createdAt ?? raw.created_at,
+              }]);
+              onChanged();
+            }
+          } catch { /* ignore malformed frames */ }
+        };
+      } catch { /* polling covers it */ }
+    })();
+    return () => { cancelled = true; ws?.close(); window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversation.id]);
   useEffect(() => {
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [messages]);
@@ -595,11 +653,38 @@ function ConversationView({ conversation, onClose, onChanged }: {
           : messages.length === 0 ? <p className="u-text-2">{t('support.empty')}</p>
           : messages.map((m) => {
             const mine = str(m.sender_id) === str(me?.user.id);
+            const att = (m.attachment && typeof m.attachment === 'object')
+              ? m.attachment as Rec : null;
+            const attUrl = att ? str(att.download_url ?? att.signed_url ?? att.url)
+              : str(m.attachment_url);
+            const attType = att ? str(att.content_type) : '';
+            const attName = att ? str(att.original_name) : '';
             return (
               <div key={str(m.id)} className={`bubble${mine ? ' mine' : ''}`}>
-                <p><PreWrap>{str(m.body)}</PreWrap></p>
+                {str(m.body) && <p><PreWrap>{str(m.body)}</PreWrap></p>}
+                {(att || attUrl) && (
+                  <span className="u-stack-2">
+                    {attUrl && attType.startsWith('image/') && (
+                      <img src={attUrl} alt={attName || t('support.attachment')}
+                        loading="lazy" className="u-full" />
+                    )}
+                    {attUrl && attType.startsWith('video/') && (
+                      <video controls src={attUrl} preload="metadata" className="u-full" />
+                    )}
+                    {attUrl && attType.startsWith('audio/') && (
+                      <audio controls src={attUrl} preload="metadata" className="u-full" />
+                    )}
+                    {attUrl && (
+                      <a href={attUrl} target="_blank" rel="noreferrer" download
+                        className="btn secondary small">
+                        <Icon name="download" size={15} />
+                        {t('support.download')}{attName ? ` · ${attName}` : ''}
+                      </a>
+                    )}
+                  </span>
+                )}
                 <span className="u-meta">
-                  {mine ? t('support.staff') : t('support.you')} · <DateCell value={m.created_at} />
+                  {mine ? t('support.staff') : t('support.student')} · <DateCell value={m.created_at} />
                 </span>
               </div>
             );
@@ -610,17 +695,23 @@ function ConversationView({ conversation, onClose, onChanged }: {
           <CannedReplies onPick={(body) => { setDraft(body); setShowCanned(false); }} />
         </div>
       )}
-      <div className="chat-form">
-        <input className="input" value={draft} placeholder={t('adm.support.messagePlaceholder')}
-          aria-label={t('adm.reply')}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') void send(); }} />
-        <Button variant="secondary" icon="message" onClick={() => setShowCanned((v) => !v)}>
-          {t('adm.support.canned')}
-        </Button>
-        <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim()}
-          onClick={() => void send()}>{t('adm.send')}</Button>
-      </div>
+      {conversation.status === 'closed' ? (
+        <div className="alert warn u-mt-3" role="status">
+          <Icon name="lock" size={17} /><span>{t('support.closedNote')}</span>
+        </div>
+      ) : (
+        <div className="chat-form">
+          <input className="input" value={draft} placeholder={t('adm.support.messagePlaceholder')}
+            aria-label={t('adm.reply')}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') void send(); }} />
+          <Button variant="secondary" icon="message" onClick={() => setShowCanned((v) => !v)}>
+            {t('adm.support.canned')}
+          </Button>
+          <Button variant={variant} icon="send" loading={busy} disabled={!draft.trim()}
+            onClick={() => void send()}>{t('adm.send')}</Button>
+        </div>
+      )}
     </Modal>
   );
 }
@@ -631,6 +722,14 @@ export function SupportSection() {
   const [open, setOpen] = useState<Rec | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [assignFor, setAssignFor] = useState<Rec | null>(null);
+  // Inbox list stays live (new student replies bump last_message_at /
+  // unread) without a manual reload.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (!document.hidden) setReloadKey((v) => v + 1);
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, []);
   const act = async (row: Rec, action: string, body: Rec, reload: () => void) => {
     if (await run(() => api(`/admin/support/conversations/${str(row.id)}/${action}`,
       { method: 'POST', body }), 'common.doneOk')) reload();

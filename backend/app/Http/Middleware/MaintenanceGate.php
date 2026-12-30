@@ -10,18 +10,31 @@ use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
 /**
- * Maintenance mode from system_settings (admin/root bypass so operators
- * can still work; login/health/site/policies stay reachable so the SPA
- * can render the maintenance page and admins can sign in).
+ * Maintenance mode from system_settings.
+ *
+ * When active, non-staff (guests + students) get a typed 503
+ * `maintenance_mode` on every API route except the small allowlist the
+ * SPA needs to render the maintenance page and let staff sign in:
+ * health, CSRF cookie, public site/settings + feature flags, content
+ * blocks, policies, and auth login/logout/me (+ Google OAuth, whose
+ * callback blocks students itself). Catalog and everything else is
+ * closed. Admin/root bypass entirely.
+ *
+ * Student credential login is blocked in AuthController after the
+ * password check (no session is created); this gate covers students
+ * who were already signed in when maintenance started. Auto-expire:
+ * once maintenance.ends_at passes, SettingsService::maintenance()
+ * reports active=false and the gate lifts on its own.
  */
 class MaintenanceGate
 {
     /** @var list<string> */
     private array $except = [
         'api/health', 'api/csrf-cookie', 'api/site', 'api/public/settings',
-        'api/feature-flags', 'api/policies', 'api/policies/*',
+        'api/feature-flags', 'api/content-blocks',
+        'api/policies', 'api/policies/*',
         'api/auth/login', 'api/auth/logout', 'api/auth/me',
-        'api/auth/google/*', 'api/catalog/*',
+        'api/auth/google/*',
     ];
 
     public function handle(Request $request, Closure $next): Response
@@ -41,7 +54,11 @@ class MaintenanceGate
                     503,
                     $maintenance['message_en'],
                     $maintenance['message_bn'],
-                    ['maintenance' => $maintenance],
+                    [
+                        'maintenance' => $maintenance,
+                        'ends_at' => $maintenance['ends_at'],
+                        'starts_at' => $maintenance['starts_at'],
+                    ],
                 );
             }
         } catch (ApiException $e) {

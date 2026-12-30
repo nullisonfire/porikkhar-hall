@@ -49,6 +49,7 @@ class UploadController extends Controller
                 'image/jpeg', 'image/png', 'image/webp', 'image/gif',
                 'application/pdf',
                 'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/x-wav', 'audio/webm',
+                'video/mp4', 'video/webm', 'video/quicktime',
             ],
         ],
     ];
@@ -66,6 +67,9 @@ class UploadController extends Controller
         'audio/wav' => 'wav',
         'audio/x-wav' => 'wav',
         'audio/webm' => 'webm',
+        'video/mp4' => 'mp4',
+        'video/webm' => 'webm',
+        'video/quicktime' => 'mov',
     ];
 
     /** POST /uploads/presign */

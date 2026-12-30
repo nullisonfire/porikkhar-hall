@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  Badge, Button, EmptyState, Field, ListState, Modal,
+  Badge, Button, EmptyState, Field, ListState,
   PageHeader, Pagination, Reveal, SegmentedControl,
   Skeleton, StatusBadge, ToastStack, useFetch, useToasts,
 } from '../components/ui';
@@ -22,9 +22,9 @@ import type { Rec } from '../lib/adapters';
 
 // --- shared helpers ----------------------------------------------------------
 import {
-  AttemptRow, FavouriteButton, LeaderboardTable, LoginGate, PolicyPrompt,
-  QuestionCard, ReportButton, dismissAnnouncement, errText, fmt,
-  greetingKey, readDismissed, useSoftFetch,
+  AttemptRow, FavouriteButton, LeaderboardTable, LoginGate,
+  QuestionCard, ReportButton, errText, fmt,
+  greetingKey, useSoftFetch,
 } from './student-shared';
 
 export function DashboardPage() {
@@ -34,11 +34,6 @@ export function DashboardPage() {
   const subs = useSoftFetch('/subscriptions');
   const tree = useSoftFetch('/catalog/tree');
   const available = useSoftFetch('/exams/available?per_page=20');
-  const announce = useSoftFetch('/announcements?per_page=5');
-  const announceFallback = useSoftFetch(
-    announce.failed ? '/catalog/announcements?per_page=5' : null);
-  const [dismissed, setDismissed] = useState<Set<string>>(readDismissed);
-  const [modalSeen, setModalSeen] = useState(false);
   const [lastAttempt, setLastAttempt] = useState<Rec | null>(null);
 
   const d = dash.data ? unwrapRecord(dash.data, 'dashboard', 'data') : {};
@@ -97,13 +92,6 @@ export function DashboardPage() {
   const board = useSoftFetch(boardExam ? `/exams/${str(boardExam.id)}/leaderboard?per_page=5` : null);
   const boardRows = board.data ? unwrapList(board.data).items : [];
 
-  const announceSource = announce.failed ? announceFallback : announce;
-  const announcements: Rec[] = announceSource.data
-    ? unwrapList(announceSource.data).items : [];
-  const dashAnnounce = (d.announcement ?? null) as Rec | null;
-  const visibleAnnounce = announcements.filter((x) => !dismissed.has(str(x.id)));
-  const banner = visibleAnnounce[0] ?? (dashAnnounce && !dismissed.has(str(dashAnnounce.id)) ? dashAnnounce : null);
-  const modalAnnounce = visibleAnnounce.find((x) => str(x.display_type) === 'modal');
 
   const loading = dash.loading && analytics.loading;
   const nextStep = wrongCount && wrongCount > 0
@@ -140,32 +128,6 @@ export function DashboardPage() {
               )}
           </div>
         </header>
-        <PolicyPrompt />
-        {banner && str(banner.display_type) !== 'modal' && (
-          <section className="announce-banner" role="status">
-            <Icon name="megaphone" size={18} />
-            <div className="u-grow">
-              <span className="ds-panel-title">{localized(banner, 'title', locale)}</span>
-              <p>{localized(banner, 'body', locale)}</p>
-            </div>
-            <button type="button" className="icon-btn" aria-label={t('dash.dismiss')}
-              onClick={() => { dismissAnnouncement(str(banner.id)); setDismissed(readDismissed()); }}>
-              <Icon name="x" size={18} />
-            </button>
-          </section>
-        )}
-        {modalAnnounce && !modalSeen && (
-          <Modal open onClose={() => setModalSeen(true)} titleKey="dash.announceTitle">
-            <h3 className="ds-panel-title">{localized(modalAnnounce, 'title', locale)}</h3>
-            <p>{localized(modalAnnounce, 'body', locale)}</p>
-            <div className="exam-actions">
-              <Button onClick={() => {
-                dismissAnnouncement(str(modalAnnounce.id));
-                setDismissed(readDismissed()); setModalSeen(true);
-              }}>{t('dash.dismiss')}</Button>
-            </div>
-          </Modal>
-        )}
         {loading ? <Skeleton rows={6} variant="table" /> : (
           <div className="stagger u-stack-6">
             {running && (
@@ -373,12 +335,132 @@ export function DashboardPage() {
 
 // --- Scheduled exams + leaderboard ---------------------------------------------
 
+/** Live countdown to answer release (server time corrected by caller). */
+export function useCountdown(targetIso: string, serverNowIso?: string): number {
+  const [remaining, setRemaining] = useState(() => {
+    const target = Date.parse(targetIso);
+    if (Number.isNaN(target)) return 0;
+    const serverNow = serverNowIso ? Date.parse(serverNowIso) : NaN;
+    const skew = Number.isNaN(serverNow) ? 0 : serverNow - Date.now();
+    return Math.max(0, target - (Date.now() + skew));
+  });
+  useEffect(() => {
+    const target = Date.parse(targetIso);
+    if (Number.isNaN(target)) return undefined;
+    const serverNow = serverNowIso ? Date.parse(serverNowIso) : NaN;
+    const skew = Number.isNaN(serverNow) ? 0 : serverNow - Date.now();
+    const tick = () => setRemaining(Math.max(0, target - (Date.now() + skew)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [targetIso, serverNowIso]);
+  return remaining;
+}
+
+export function countdownLabel(
+  t: (key: 'scheduled.countdown', params?: Record<string, string | number>) => string,
+  locale: 'bn' | 'en', remainingMs: number,
+): string {
+  const total = Math.max(0, Math.floor(remainingMs / 1000));
+  return t('scheduled.countdown', {
+    days: fmt(locale, Math.floor(total / 86400)),
+    hours: fmt(locale, Math.floor((total % 86400) / 3600)),
+    minutes: fmt(locale, Math.floor((total % 3600) / 60)),
+    seconds: fmt(locale, total % 60),
+  });
+}
+
+function ScheduledRow({ exam, starting, onStart, onBoard }: {
+  exam: Rec; starting: boolean;
+  onStart: (exam: Rec) => void; onBoard: (exam: Rec) => void;
+}) {
+  const { t, locale, navigate } = useApp();
+  const left = exam.attempts_remaining;
+  const noLeft = left !== null && left !== undefined && num(left) <= 0;
+  const finished = exam.window_finished === true;
+  const participated = exam.participated === true;
+  const result = (exam.result ?? null) as Rec | null;
+  const reviewAt = str(exam.review_available_at);
+  const remaining = useCountdown(reviewAt, str(exam.server_now) || undefined);
+  return (
+    <article className="ds-list-row u-row">
+      <div className="row-main u-stack-2">
+        <h2 className="ds-panel-title">{localized(exam, 'title', locale)}</h2>
+        <p className="u-row">
+          <StatusBadge value={exam.mode} />
+          {finished
+            ? <Badge tone="neutral" icon="checkCircle">{t('scheduled.finished')}</Badge>
+            : exam.is_open
+              ? <Badge tone="success" icon="zap">{t('scheduled.openNow')}</Badge>
+              : <Badge tone="warning" icon="clock">
+                  {t('scheduled.startsIn', { date: formatDate(locale, exam.starts_at) })}
+                </Badge>}
+          {!!exam.negative_marking && (
+            <Badge tone="warning">{t('scheduled.negative')}</Badge>
+          )}
+          {result && (
+            <Badge tone="accent" icon="trophy">
+              {t('scheduled.score', {
+                score: fmt(locale, num(result.score), 1),
+                total: fmt(locale, num(result.max_score), 1),
+              })}
+              {exam.rank !== null && exam.rank !== undefined && (
+                <> · {t('scheduled.rank', {
+                  rank: fmt(locale, num(exam.rank)),
+                  total: fmt(locale, num(exam.participants)),
+                })}</>
+              )}
+            </Badge>
+          )}
+        </p>
+        <p className="u-meta">
+          <Icon name="timer" size={15} /> {t('common.minutes', { count: fmt(locale, num(exam.duration_minutes)) })}
+          {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
+          {left !== null && left !== undefined && !finished
+            && ` · ${t('scheduled.attemptsLeft', { count: fmt(locale, num(left)) })}`}
+          {str(exam.ends_at) && ` · ${t('scheduled.endsAt', { date: formatDate(locale, exam.ends_at) })}`}
+        </p>
+        {participated && !exam.review_available && reviewAt && (
+          <p className="u-meta" role="status">
+            <Icon name="lock" size={15} />{' '}
+            {t('scheduled.reviewIn', { time: countdownLabel(t, locale, remaining) })}
+            {' · '}{t('scheduled.reviewAt', { date: formatDate(locale, reviewAt) })}
+          </p>
+        )}
+      </div>
+      <div className="row-actions">
+        {!finished && (
+          <Button icon="play" disabled={!exam.is_open || noLeft}
+            loading={starting} onClick={() => onStart(exam)}>
+            {noLeft ? t('scheduled.noAttemptsLeft') : t('scheduled.start')}
+          </Button>
+        )}
+        {exam.review_available === true && (
+          <Button icon="eye" onClick={() => navigate(`/scheduled/${str(exam.id)}`)}>
+            {t('scheduled.review')}
+          </Button>
+        )}
+        <Button variant="secondary" icon="calendar"
+          onClick={() => navigate(`/scheduled/${str(exam.id)}`)}>
+          {t('scheduled.detail')}
+        </Button>
+        {!!exam.leaderboard_enabled && (
+          <Button variant="secondary" icon="trophy" onClick={() => onBoard(exam)}>
+            {t('scheduled.leaderboard')}
+          </Button>
+        )}
+      </div>
+    </article>
+  );
+}
+
 export function ScheduledPage() {
   const { t, locale, navigate } = useApp();
   const [toasts, push] = useToasts();
   const [board, setBoard] = useState<Rec | null>(null);
   const [starting, setStarting] = useState('');
-  const { data, error, loading, reload } = useFetch<unknown>('/exams/available?per_page=50');
+  // /exams/scheduled: upcoming + open + finished exams the viewer took.
+  const { data, error, loading, reload } = useFetch<unknown>('/exams/scheduled?per_page=50');
   const exams = unwrapList(data).items;
   const leaderboard = useFetch<unknown>(
     board ? `/exams/${str(board.id)}/leaderboard?per_page=50` : null);
@@ -397,58 +479,20 @@ export function ScheduledPage() {
         <ToastStack items={toasts} />
         <PageHeader titleKey="stu.head.scheduled" bodyKey="scheduled.body" />
         <ListState loading={loading} error={error} empty={exams.length === 0}
-          onRetry={reload} skeleton="table">
-          <div className="ds-panel stagger"><div className="ds-list">
-            {exams.map((exam) => {
-              const left = exam.attempts_remaining;
-              const noLeft = left !== null && left !== undefined && num(left) <= 0;
-              return (
-                <article className="ds-list-row u-row" key={str(exam.id)}>
-                  <div className="row-main u-stack-2">
-                  <h2 className="ds-panel-title">{localized(exam, 'title', locale)}</h2>
-                  <p className="u-row">
-                    <StatusBadge value={exam.mode} />
-                    {exam.is_open
-                      ? <Badge tone="success" icon="zap">{t('scheduled.openNow')}</Badge>
-                      : <Badge tone="warning" icon="clock">
-                          {t('scheduled.startsIn', { date: formatDate(locale, exam.starts_at) })}
-                        </Badge>}
-                    {!!exam.negative_marking && (
-                      <Badge tone="warning">{t('scheduled.negative')}</Badge>
-                    )}
-                  </p>
-                  <p className="u-meta">
-                    <Icon name="timer" size={15} /> {t('common.minutes', { count: fmt(locale, num(exam.duration_minutes)) })}
-                    {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
-                    {left !== null && left !== undefined
-                      && ` · ${t('scheduled.attemptsLeft', { count: fmt(locale, num(left)) })}`}
-                    {str(exam.ends_at) && ` · ${t('scheduled.endsAt', { date: formatDate(locale, exam.ends_at) })}`}
-                  </p>
-                  </div>
-                  <div className="row-actions">
-                    <Button icon="play" disabled={!exam.is_open || noLeft}
-                      loading={starting === str(exam.id)} onClick={() => void start(exam)}>
-                      {noLeft ? t('scheduled.noAttemptsLeft') : t('scheduled.start')}
-                    </Button>
-                    {!!exam.leaderboard_enabled && (
-                      <Button variant="secondary" icon="trophy" onClick={() => setBoard(exam)}>
-                        {t('scheduled.leaderboard')}
-                      </Button>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
-          </div></div>
-        </ListState>
-        {!loading && !error && exams.length === 0 && (
-          <EmptyState icon="calendar" titleKey="stu.head.scheduled" bodyKey="scheduled.emptyBody"
+          onRetry={reload} skeleton="table" emptyState={(<EmptyState icon="calendar" titleKey="stu.head.scheduled" bodyKey="scheduled.emptyBody"
             action={(
               <Button icon="play" onClick={() => navigate('/exam/setup')}>
                 {t('stu.practiceNow')}
               </Button>
-            )} />
-        )}
+            )} />)}>
+          <div className="ds-panel stagger"><div className="ds-list">
+            {exams.map((exam) => (
+              <ScheduledRow key={str(exam.id)} exam={exam}
+                starting={starting === str(exam.id)}
+                onStart={(e) => void start(e)} onBoard={setBoard} />
+            ))}
+          </div></div>
+        </ListState>
         {board && (
           <section className="ds-panel u-mt-6" aria-label={t('leaderboard.title')}>
             <h2 className="ds-panel-title u-mb-4">
@@ -463,6 +507,216 @@ export function ScheduledPage() {
             </div>
           </section>
         )}
+      </div>
+    </LoginGate>
+  );
+}
+
+/**
+ * /scheduled/:id — detail + answer review. Result/rank show immediately;
+ * correct answers + explanations + own choices appear only when the API
+ * releases them (after the window; staff anytime). Before release the
+ * page shows a live countdown and never requests answers it cannot see.
+ */
+export function ScheduledDetailPage({ examId }: { examId: string }) {
+  const { t, locale, navigate, me } = useApp();
+  const [toasts, push] = useToasts();
+  const [starting, setStarting] = useState(false);
+  const detail = useFetch<unknown>(`/exams/scheduled/${examId}`);
+  const exam = detail.data ? unwrapRecord(detail.data, 'exam', 'data') : null;
+  const staff = me?.user.role === 'admin' || me?.user.role === 'root';
+  const canReview = !!exam && (exam.review_available === true || staff);
+  const review = useFetch<unknown>(canReview ? `/exams/scheduled/${examId}/review` : null);
+  const questions: Rec[] = review.data && Array.isArray((review.data as Rec).questions)
+    ? (review.data as Rec).questions as Rec[] : [];
+  const reviewAt = exam ? str(exam.review_available_at) : '';
+  const remaining = useCountdown(reviewAt, exam ? str(exam.server_now) || undefined : undefined);
+  // When the countdown hits zero, refetch detail so review unlocks live.
+  const [unlocked, setUnlocked] = useState(false);
+  useEffect(() => {
+    if (reviewAt && remaining === 0 && !unlocked) {
+      setUnlocked(true);
+      detail.reload();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [remaining, reviewAt]);
+
+  async function start() {
+    if (!exam) return;
+    setStarting(true);
+    try {
+      const res = await api<Rec>('/exams/attempts',
+        { method: 'POST', body: { exam_id: num(exam.id) } });
+      navigate(`/exam/${str(unwrapRecord(res, 'attempt').id)}`);
+    } catch (e) { push(errText(t, e), 'danger'); } finally { setStarting(false); }
+  }
+
+  const result = exam ? (exam.result ?? null) as Rec | null : null;
+  const myAttempts: Rec[] = exam && Array.isArray(exam.my_attempts)
+    ? exam.my_attempts as Rec[] : [];
+  const left = exam?.attempts_remaining;
+  const noLeft = left !== null && left !== undefined && num(left) <= 0;
+
+  return (
+    <LoginGate>
+      <div className="page">
+        <ToastStack items={toasts} />
+        <Button variant="ghost" size="sm" icon="arrowLeft"
+          onClick={() => navigate('/scheduled')}>
+          {t('scheduled.backToList')}
+        </Button>
+        <ListState loading={detail.loading} error={detail.error} empty={!exam}
+          onRetry={detail.reload} skeleton="table">
+          {exam && (
+            <>
+              <header className="page-head"><div><h1>{localized(exam, 'title', locale)}</h1></div></header>
+              <section className="ds-panel u-stack-4">
+                <p className="u-row">
+                  <StatusBadge value={exam.mode} />
+                  {exam.window_finished === true
+                    ? <Badge tone="neutral" icon="checkCircle">{t('scheduled.finished')}</Badge>
+                    : exam.is_open
+                      ? <Badge tone="success" icon="zap">{t('scheduled.openNow')}</Badge>
+                      : <Badge tone="warning" icon="clock">
+                          {t('scheduled.startsIn', { date: formatDate(locale, exam.starts_at) })}
+                        </Badge>}
+                  {!!exam.negative_marking && (
+                    <Badge tone="warning">{t('scheduled.negative')}</Badge>
+                  )}
+                </p>
+                <p className="u-meta">
+                  <Icon name="timer" size={15} /> {t('common.minutes', { count: fmt(locale, num(exam.duration_minutes)) })}
+                  {' · '}{t('common.questions', { count: fmt(locale, num(exam.question_count)) })}
+                  {str(exam.ends_at) && ` · ${t('scheduled.endsAt', { date: formatDate(locale, exam.ends_at) })}`}
+                  {' · '}{t('scheduled.participants', { count: fmt(locale, num(exam.participants)) })}
+                </p>
+                {result && (
+                  <p className="u-row" role="status">
+                    <Badge tone="accent" icon="trophy">
+                      {t('scheduled.yourResult')}: {t('scheduled.score', {
+                        score: fmt(locale, num(result.score), 1),
+                        total: fmt(locale, num(result.max_score), 1),
+                      })}
+                    </Badge>
+                    {exam.rank !== null && exam.rank !== undefined && (
+                      <Badge tone="neutral" icon="award">
+                        {t('scheduled.rank', {
+                          rank: fmt(locale, num(exam.rank)),
+                          total: fmt(locale, num(exam.participants)),
+                        })}
+                      </Badge>
+                    )}
+                  </p>
+                )}
+                {myAttempts.length > 0 && (
+                  <div>
+                    <h2 className="ds-panel-title u-mb-2">{t('scheduled.myAttempts')}</h2>
+                    <div className="ds-list">
+                      {myAttempts.map((a) => (
+                        <div key={str(a.id)} className="ds-list-row u-row">
+                          <StatusBadge value={a.status} />
+                          <span className="u-meta">
+                            {formatDate(locale, a.submitted_at ?? a.started_at)}
+                          </span>
+                          {a.score !== null && a.score !== undefined && (
+                            <span className="u-meta">
+                              {t('scheduled.score', {
+                                score: fmt(locale, num(a.score), 1),
+                                total: fmt(locale, num(a.max_score), 1),
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {exam.window_finished !== true && (
+                  <div className="exam-actions">
+                    <Button icon="play" disabled={!exam.is_open || noLeft}
+                      loading={starting} onClick={() => void start()}>
+                      {noLeft ? t('scheduled.noAttemptsLeft') : t('scheduled.start')}
+                    </Button>
+                  </div>
+                )}
+              </section>
+
+              {exam.participated === true && exam.review_available !== true && reviewAt && (
+                <section className="ds-panel u-mt-4" role="status">
+                  <p className="u-row">
+                    <Icon name="lock" size={18} />
+                    <strong>{t('scheduled.reviewLocked')}</strong>
+                  </p>
+                  <p className="u-meta u-mt-2">
+                    {t('scheduled.reviewIn', { time: countdownLabel(t, locale, remaining) })}
+                    {' · '}{t('scheduled.reviewAt', { date: formatDate(locale, reviewAt) })}
+                  </p>
+                </section>
+              )}
+
+              {canReview && (
+                <section className="u-mt-6" aria-label={t('scheduled.answersTitle')}>
+                  <h2 className="ds-panel-title u-mb-4">{t('scheduled.answersTitle')}</h2>
+                  <ListState loading={review.loading} error={review.error}
+                    empty={questions.length === 0} onRetry={review.reload} skeleton="table">
+                    <div className="u-stack-4">
+                      {questions.map((q, i) => (
+                        <div key={str(q.id)}>
+                          <p className="u-meta u-mb-2">{fmt(locale, i + 1)}.</p>
+                          <QuestionCard q={q} reveal />
+                        </div>
+                      ))}
+                    </div>
+                  </ListState>
+                </section>
+              )}
+            </>
+          )}
+        </ListState>
+      </div>
+    </LoginGate>
+  );
+}
+
+// --- Leaderboard (own route so nav can surface it) -------------------------------
+export function LeaderboardPage() {
+  const { t, locale } = useApp();
+  const [boardId, setBoardId] = useState('');
+  const { data, error, loading, reload } = useFetch<unknown>('/exams/available?per_page=50');
+  const exams = unwrapList(data).items.filter((e) => e.leaderboard_enabled === true);
+  const board = exams.find((e) => str(e.id) === boardId) ?? exams[0];
+  const leaderboard = useFetch<unknown>(
+    board ? `/exams/${str(board.id)}/leaderboard?per_page=50` : null);
+  const rows = leaderboard.data ? unwrapList(leaderboard.data).items : [];
+  return (
+    <LoginGate>
+      <div className="page">
+        <PageHeader titleKey="leaderboard.title" bodyKey="leaderboard.body" />
+        <ListState loading={loading} error={error} empty={exams.length === 0}
+          onRetry={reload} skeleton="table"
+          emptyState={(
+            <EmptyState icon="trophy" titleKey="leaderboard.title"
+              bodyKey="dash.leaderboardEmpty" />
+          )}>
+          <div className="ds-toolbar">
+            <Field labelKey="leaderboard.exam">
+              <select value={board ? str(board.id) : ''}
+                onChange={(e) => setBoardId(e.target.value)}>
+                {exams.map((e) => (
+                  <option key={str(e.id)} value={str(e.id)}>
+                    {localized(e, 'title', locale)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <section className="ds-panel" aria-label={t('leaderboard.title')}>
+            <ListState loading={leaderboard.loading} error={leaderboard.error}
+              empty={rows.length === 0} onRetry={leaderboard.reload} skeleton="table">
+              <LeaderboardTable rows={rows} />
+            </ListState>
+          </section>
+        </ListState>
       </div>
     </LoginGate>
   );
@@ -493,13 +747,14 @@ export function WrongQuestionsPage() {
   const mastered = num(mastery.mastered_count);
   const masteryPct = everWrong > 0 ? Math.round((mastered / everWrong) * 100) : 0;
 
+  const drillCap = list.total > 0 ? Math.min(drillCount, list.total) : drillCount;
   async function drill() {
     setDrilling(true);
     try {
       const res = await api<Rec>('/wrong-questions/drill', {
         method: 'POST',
         body: {
-          count: drillCount,
+          count: Math.max(1, drillCap),
           subject_id: subjectId ? num(subjectId) : undefined,
         },
       });
@@ -551,10 +806,15 @@ export function WrongQuestionsPage() {
                   </p>
                   <div className="ds-toolbar u-mt-4">
                     <Field labelKey="wrong.drillCount">
-                      <select value={drillCount} onChange={(e) => setDrillCount(num(e.target.value))}>
-                        {[5, 10, 20, 30, 50].map((n) => (
-                          <option key={n} value={n}>{fmt(locale, n)}</option>
-                        ))}
+                      <select value={drillCap} onChange={(e) => setDrillCount(num(e.target.value))}>
+                        {[5, 10, 20, 30, 50]
+                          .filter((n) => list.total === 0 || n <= list.total)
+                          .concat(list.total > 0 && ![5, 10, 20, 30, 50].includes(list.total)
+                            ? [list.total] : [])
+                          .sort((a, b) => a - b)
+                          .map((n) => (
+                            <option key={n} value={n}>{fmt(locale, n)}</option>
+                          ))}
                       </select>
                     </Field>
                     <Button icon="zap" loading={drilling} disabled={list.total === 0}
@@ -683,7 +943,10 @@ export function HistoryPage() {
           </label>
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
-          onRetry={reload} skeleton="table">
+          onRetry={reload} skeleton="table" emptyState={(<EmptyState icon="history" titleKey="stu.head.history" bodyKey="hist.emptyBody"
+            action={(
+              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
+            )} />)}>
           {filtered.length === 0
             ? <p className="muted" role="status">{t('hist.noMatch')}</p>
             : (
@@ -693,12 +956,6 @@ export function HistoryPage() {
             )}
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
-        {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="history" titleKey="stu.head.history" bodyKey="hist.emptyBody"
-            action={(
-              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
-            )} />
-        )}
       </div>
     </LoginGate>
   );
@@ -752,7 +1009,10 @@ export function FavouritesPage() {
           </Field>
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
-          onRetry={reload} skeleton="cards">
+          onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="heart" titleKey="stu.head.favourites" bodyKey="fav.emptyBody"
+            action={(
+              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
+            )} />)}>
           {filtered.length === 0
             ? <p className="muted" role="status">{t('hist.noMatch')}</p>
             : (
@@ -790,12 +1050,6 @@ export function FavouritesPage() {
             )}
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
-        {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="heart" titleKey="stu.head.favourites" bodyKey="fav.emptyBody"
-            action={(
-              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
-            )} />
-        )}
       </div>
     </LoginGate>
   );
@@ -809,8 +1063,13 @@ export function AnalyticsPage() {
   const { data, error, loading, reload } = useFetch<Rec>('/analytics/summary');
   const stats = data ? unwrapRecord(data, 'analytics', 'data') : {};
   const bySubject: Rec[] = Array.isArray(stats.by_subject) ? stats.by_subject as Rec[] : [];
-  const daily: Rec[] = Array.isArray(stats.daily_last_14_days)
+  const daily14: Rec[] = Array.isArray(stats.daily_last_14_days)
     ? stats.daily_last_14_days as Rec[] : [];
+  // Exams older than 14 days still chart: fall back to the most
+  // recent graded days the API returns alongside the 14-day window.
+  const dailyRecent: Rec[] = Array.isArray(stats.daily_recent)
+    ? stats.daily_recent as Rec[] : [];
+  const daily = daily14.length >= 2 ? daily14 : dailyRecent;
   const empty = !loading && !error && num(stats.total_attempts) === 0;
   const accuracy = num(stats.accuracy_percent);
   const sorted = [...bySubject].sort((x, y) => num(x.accuracy_percent) - num(y.accuracy_percent));
@@ -824,13 +1083,16 @@ export function AnalyticsPage() {
   const subjectRows = (rows: Rec[]) => rows.map((s) => ({
     label: localized(s, 'name', locale) || str(s.subject_id),
     value: num(s.accuracy_percent),
-    hint: t('analytics.answeredCount', { count: fmt(locale, num(s.answered_total ?? s.answered)) }),
+    hint: `${t('analytics.answeredCount', { count: fmt(locale, num(s.answered_total ?? s.answered)) })}${s.skipped_total !== undefined ? ` · ${t('result.skipped')}: ${fmt(locale, num(s.skipped_total))}` : ''}`,
   }));
   return (
     <LoginGate>
       <div className="page">
         <PageHeader titleKey="stu.head.analytics" bodyKey="analytics.body" />
-        <ListState loading={loading} error={error} empty={empty} onRetry={reload} skeleton="table">
+        <ListState loading={loading} error={error} empty={empty} onRetry={reload} skeleton="table" emptyState={(<EmptyState icon="chart" titleKey="stu.head.analytics" bodyKey="analytics.emptyBody"
+            action={(
+              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
+            )} />)}>
           <div className="stagger u-stack-6">
             <section className="ds-panel grid cols-2 cols-2-wide">
               <div className="u-row u-justify-center">
@@ -866,7 +1128,7 @@ export function AnalyticsPage() {
                     { value: '14', label: t('analytics.window14') },
                   ]} />
               </div>
-              {points.length >= 2
+              {points.length >= 1
                 ? <LineChart points={points} ariaLabel={t('analytics.dailyChart')} height={190} />
                 : <p className="muted u-small">{t('dash.weeklyEmpty')}</p>}
             </section>
@@ -898,12 +1160,6 @@ export function AnalyticsPage() {
             )}
           </div>
         </ListState>
-        {empty && (
-          <EmptyState icon="chart" titleKey="stu.head.analytics" bodyKey="analytics.emptyBody"
-            action={(
-              <Button icon="play" onClick={() => navigate('/exam/setup')}>{t('stu.startExam')}</Button>
-            )} />
-        )}
       </div>
     </LoginGate>
   );
@@ -971,7 +1227,10 @@ export function QuestionBankPage() {
           </Field>
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
-          onRetry={reload} skeleton="cards">
+          onRetry={reload} skeleton="cards" emptyState={(<EmptyState icon="bookOpen" titleKey="qbank.emptyTitle" bodyKey="qbank.emptyBody"
+            action={(
+              <Button icon="crown" onClick={() => navigate('/plans')}>{t('nav.plans')}</Button>
+            )} />)}>
           <div className="grid cols-2 cols-2-wide stagger">
             {list.items.map((q) => (
               <QuestionCard key={str(q.id)} q={q} footer={(
@@ -986,12 +1245,6 @@ export function QuestionBankPage() {
           </div>
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
-        {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="bookOpen" titleKey="qbank.emptyTitle" bodyKey="qbank.emptyBody"
-            action={(
-              <Button icon="crown" onClick={() => navigate('/plans')}>{t('nav.plans')}</Button>
-            )} />
-        )}
       </div>
     </LoginGate>
   );

@@ -51,6 +51,7 @@ const AuditSection = lazySection(() => import('./AdminOps'), 'AuditSection');
 const BackupsSection = lazySection(() => import('./AdminOps'), 'BackupsSection');
 const ContentSection = lazySection(() => import('./AdminOps'), 'ContentSection');
 const DangerSection = lazySection(() => import('./AdminOps'), 'DangerSection');
+const AppearanceSection = lazySection(() => import('./AdminOps'), 'AppearanceSection');
 const FlagsSection = lazySection(() => import('./AdminOps'), 'FlagsSection');
 const MaintenanceSection = lazySection(() => import('./AdminOps'), 'MaintenanceSection');
 const OpsSection = lazySection(() => import('./AdminOps'), 'OpsSection');
@@ -128,6 +129,8 @@ const SECTIONS: SectionDef[] = [
     permissions: ['manage_content'], render: () => <ContentSection /> },
   { id: 'audit', labelKey: 'adm.sec.audit', icon: 'list', group: 'adm.group.oversight',
     permissions: ['view_audit_logs'], render: () => <AuditSection /> },
+  { id: 'appearance', labelKey: 'adm.sec.appearance', icon: 'type', group: 'adm.group.ops',
+    permissions: [], rootOnly: true, render: () => <AppearanceSection /> },
   { id: 'danger', labelKey: 'adm.sec.danger', icon: 'alert', group: 'adm.group.governance',
     permissions: [], rootOnly: true, render: () => <DangerSection /> },
 ];
@@ -141,7 +144,7 @@ const ALIASES: Record<string, string> = {
   'payment-verification': 'payments', 'hijack-reports': 'security',
   'question-reports': 'reports', 'feature-flags': 'flags',
   'landing': 'content', 'content-blocks': 'content',
-  'contact-messages': 'contact', 'danger-zone': 'danger',
+  'contact-messages': 'contact', 'danger-zone': 'danger', fonts: 'appearance', snowfall: 'appearance',
 };
 
 function sectionFromPath(pathname: string): string {
@@ -196,7 +199,7 @@ function DashboardSection() {
   const go = (to: string) => () => navigate(`${base}/${to}`);
   const primary: StatItem[] = [
     { labelKey: 'admin.stats.users', value: <NumCell value={stats.users_total} />,
-      hint: `${t('adm.dash.signups7d')}: ${formatNumber(locale, Number(stats.users_new_7d) || 0)}`,
+      hint: `${t('adm.dash.students')}: ${formatNumber(locale, Number(stats.students_total) || 0)} · ${t('adm.dash.signups7d')}: ${formatNumber(locale, Number(stats.users_new_7d) || 0)}`,
       onClick: go('users') },
     { labelKey: 'adm.dash.revenue', value: <MoneyCell value={stats.revenue_approved} />,
       onClick: go('payments') },

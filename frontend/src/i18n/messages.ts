@@ -210,7 +210,18 @@ export function translate(
   key: MessageKey,
   params: Record<string, string | number> = {},
 ): string {
-  const template = catalogues[locale][key] ?? bn[key] ?? key;
+  let template = catalogues[locale][key] ?? bn[key] ?? key;
+  // Plural forms: "one|other" segments chosen by the count param
+  // (formatted bn/en digits both parse). E.g. en '{count} mark|marks'
+  // -> "1 mark" / "2 marks"; bn templates need no separator.
+  if (template.includes('|') && 'count' in params) {
+    const digits = String(params.count)
+      .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+      .replace(/[^0-9.]/g, '');
+    const n = Number(digits);
+    const parts = template.split('|');
+    template = Number.isFinite(n) && n === 1 ? parts[0] : (parts[1] ?? parts[0]);
+  }
   return template.replace(/\{(\w+)\}/g, (_, name: string) =>
     name in params ? String(params[name]) : `{${name}}`,
   );
@@ -218,4 +229,10 @@ export function translate(
 
 export function formatNumber(locale: Locale, value: number): string {
   return new Intl.NumberFormat(locale === 'bn' ? 'bn-BD' : 'en-GB').format(value);
+}
+
+/** Year without thousands grouping (2026, never 2,026; bn digits kept). */
+export function formatYear(locale: Locale, year: number): string {
+  return new Intl.NumberFormat(locale === 'bn' ? 'bn-BD' : 'en-GB',
+    { useGrouping: false }).format(year);
 }

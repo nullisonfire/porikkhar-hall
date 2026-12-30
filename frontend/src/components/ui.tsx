@@ -538,13 +538,17 @@ export function DataTable({ columns, rows, rowKey = 'id', ariaLabel }: {
 }
 
 /** Loading / error / empty / content switch used by every list page. */
-export function ListState({ loading, error, empty, onRetry, children, skeleton }: {
+export function ListState({ loading, error, empty, onRetry, children, skeleton, emptyState }: {
   loading: boolean; error: unknown; empty: boolean;
   onRetry?: () => void; children: ReactNode; skeleton?: 'lines' | 'cards' | 'table';
+  /** Custom empty UI rendered INSTEAD of the generic one — pages must
+   *  not also render their own empty block after ListState (QA:
+   *  duplicate empty states). */
+  emptyState?: ReactNode;
 }) {
   if (loading) return <Skeleton rows={4} variant={skeleton} />;
   if (error) return <ErrorState error={error} onRetry={onRetry} />;
-  if (empty) return <EmptyState />;
+  if (empty) return <>{emptyState ?? <EmptyState />}</>;
   return <>{children}</>;
 }
 

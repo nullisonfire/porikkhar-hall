@@ -549,14 +549,17 @@ class ExamService
      *
      * @return array<string, mixed>
      */
-    public function serializeAttempt(ExamAttempt $attempt): array
+    public function serializeAttempt(ExamAttempt $attempt, bool $forceReview = false): array
     {
         $graded = $attempt->status === 'graded';
         // Scheduled/model review (correct answers, explanations) is withheld
         // until the exam window ends, closing the answer oracle (S-11).
-        $reviewAvailable = $graded;
+        // $forceReview is only for callers that already authorized review
+        // (staff anytime, or a participant after the window ended —
+        // including an abandoned attempt, whose choices still show).
+        $reviewAvailable = $graded || $forceReview;
         $reviewAvailableAt = null;
-        if ($graded && $attempt->exam_id !== null) {
+        if (! $forceReview && $graded && $attempt->exam_id !== null) {
             $exam = Exam::query()->find($attempt->exam_id);
             if ($exam !== null && in_array($exam->mode, ['scheduled', 'model_test'], true)
                 && $exam->ends_at !== null && now()->lessThan($exam->ends_at)) {
@@ -702,6 +705,136 @@ class ExamService
             'skipped_count' => (int) $attempt->skipped_count,
             'current_index' => (int) ($attempt->current_index ?? 0),
         ];
+    }
+
+    // ---- Scheduled/model detail + answer review --------------------------
+
+    /** Window finished = ends_at set and passed. No ends_at = open-ended. */
+    public static function windowFinished(Exam $exam): bool
+    {
+        return $exam->ends_at !== null && ! now()->lessThan($exam->ends_at);
+    }
+
+    /**
+     * Review release state for a scheduled/model exam. Answers release
+     * when the window finishes; an open-ended exam (no ends_at) releases
+     * to a participant once their own attempt is graded (existing
+     * serializeAttempt behaviour), so review is available then too.
+     *
+     * @return array{available: bool, available_at: ?string, window_finished: bool}
+     */
+    public static function reviewState(Exam $exam): array
+    {
+        $finished = self::windowFinished($exam);
+
+        return [
+            'available' => $finished || $exam->ends_at === null,
+            'available_at' => (! $finished && $exam->ends_at !== null)
+                ? $exam->ends_at->toIso8601String() : null,
+            'window_finished' => $finished,
+        ];
+    }
+
+    /**
+     * Best graded attempt per participant, ranked (score desc, fastest,
+     * earliest — same order as the leaderboard). Minimal columns only.
+     *
+     * @return list<array{user_id: int, attempt_id: int, score: float, max_score: float, duration_seconds: ?int, submitted_at: ?string}>
+     */
+    public function bestAttempts(Exam $exam): array
+    {
+        $driver = DB::connection()->getDriverName();
+        $duration = $driver === 'mysql'
+            ? 'TIMESTAMPDIFF(SECOND, started_at, submitted_at)'
+            : "(strftime('%s', submitted_at) - strftime('%s', started_at))";
+        $ranked = DB::table('exam_attempts')
+            ->where('exam_id', $exam->id)->where('status', 'graded')->whereNull('invalidated_at')
+            ->selectRaw("exam_attempts.id, exam_attempts.user_id, exam_attempts.score,
+                exam_attempts.max_score, exam_attempts.submitted_at,
+                {$duration} as duration_seconds,
+                ROW_NUMBER() OVER (PARTITION BY user_id
+                    ORDER BY score DESC, {$duration} ASC, submitted_at ASC, id ASC) as rn");
+        $rows = DB::query()->fromSub($ranked, 'ranked')->where('rn', 1)
+            ->orderByDesc('score')->orderBy('duration_seconds')
+            ->orderBy('submitted_at')->orderBy('id')->get();
+
+        return $rows->map(fn ($r): array => [
+            'user_id' => (int) $r->user_id,
+            'attempt_id' => (int) $r->id,
+            'score' => (float) ($r->score ?? 0),
+            'max_score' => (float) ($r->max_score ?? 0),
+            'duration_seconds' => $r->duration_seconds !== null ? max(0, (int) $r->duration_seconds) : null,
+            'submitted_at' => $r->submitted_at !== null ? date('c', strtotime((string) $r->submitted_at)) : null,
+        ])->all();
+    }
+
+    /**
+     * The viewer's result + rank for an exam (visible before the window
+     * ends — only answers/explanations wait). Null when no graded attempt.
+     *
+     * @return ?array{attempt_id: int, score: float, max_score: float, rank: int, participants: int}
+     */
+    public function resultAndRank(Exam $exam, int $userId): ?array
+    {
+        $best = $this->bestAttempts($exam);
+        foreach ($best as $i => $row) {
+            if ($row['user_id'] === $userId) {
+                return [
+                    'attempt_id' => $row['attempt_id'],
+                    'score' => $row['score'],
+                    'max_score' => $row['max_score'],
+                    'rank' => $i + 1,
+                    'participants' => count($best),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Scheduled exam card/detail shape for one viewer: window state,
+     * participation, own result/rank, review release (countdown target).
+     * Never carries questions or answers.
+     *
+     * @return array<string, mixed>
+     */
+    public function serializeScheduled(Exam $exam, User $viewer): array
+    {
+        $attempts = ExamAttempt::query()
+            ->where('exam_id', $exam->id)->where('user_id', $viewer->id)
+            ->orderByDesc('id')->get();
+        // An expired in-progress attempt auto-grades so result/review
+        // reflect reality after the deadline.
+        foreach ($attempts as $attempt) {
+            if ($attempt->isExpired()) {
+                $this->expireIfNeeded($attempt);
+            }
+        }
+        $attempts = $attempts->map(fn (ExamAttempt $a) => $a->refresh());
+        $review = self::reviewState($exam);
+        $limit = (int) $exam->attempt_limit;
+        $used = $attempts->count();
+        $result = $this->resultAndRank($exam, (int) $viewer->id);
+        $latest = $attempts->first();
+
+        return array_merge(\App\Support\ExamSerializer::make($exam), [
+            'window_finished' => $review['window_finished'],
+            'participated' => $used > 0,
+            'attempts_used' => $used,
+            'attempts_remaining' => $limit > 0 ? max(0, $limit - $used) : null,
+            'my_attempts' => $attempts->map(fn (ExamAttempt $a) => $this->serializeSummary($a))->all(),
+            'latest_attempt_id' => $latest !== null ? (int) $latest->id : null,
+            'result' => $result,
+            'rank' => $result['rank'] ?? null,
+            'participants' => $result['participants']
+                ?? ExamAttempt::query()->where('exam_id', $exam->id)
+                    ->where('status', 'graded')->whereNull('invalidated_at')
+                    ->distinct()->count('user_id'),
+            'review_available' => $review['available'] && $used > 0,
+            'review_available_at' => $review['available_at'],
+            'server_now' => now()->toIso8601String(),
+        ]);
     }
 
     /**

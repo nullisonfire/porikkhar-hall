@@ -11,6 +11,8 @@ import { Turnstile, turnstileBlocksSubmit } from '../components/turnstile';
 import type { TurnstileState } from '../components/turnstile';
 import { Icon } from '../components/icons';
 import type { MessageKey } from '../i18n/messages';
+import { PolicyModal } from '../components/surfaces';
+import { siteText } from '../lib/site-config';
 
 /** Monochrome Google "G" mark (one-accent system; no brand hexes). */
 function GoogleMark() {
@@ -26,7 +28,8 @@ function GoogleMark() {
 function AuthLayout({ titleKey, sub, children }: {
   titleKey: MessageKey; sub?: ReactNode; children: ReactNode;
 }) {
-  const { t, navigate } = useApp();
+  const { t, navigate, site, siteName, locale } = useApp();
+  const tagline = siteText(site.site, 'tagline', locale);
   const benefits: MessageKey[] = ['auth.benefit1', 'auth.benefit2', 'auth.benefit3'];
   const options: MessageKey[] = [
     'landing.mock.opt1', 'landing.mock.opt2', 'landing.mock.opt3', 'landing.mock.opt4',
@@ -36,9 +39,9 @@ function AuthLayout({ titleKey, sub, children }: {
     <div className="auth-wrap page" data-console="student">
       <aside className="auth-side" aria-hidden="true">
         <div>
-          <p className="eyebrow">{t('app.name')}</p>
+          <p className="eyebrow">{siteName || t('app.name')}</p>
           <h2>{t('auth.side.title')}</h2>
-          <p className="u-mt-3">{t('app.tagline')}</p>
+          <p className="u-mt-3">{tagline || t('app.tagline')}</p>
         </div>
         {/* Quiet product panel: the real exam UI shape with the generic
             example question (illustrative only, no invented numbers). */}
@@ -115,7 +118,7 @@ function PasswordField({ value, onChange, autoComplete, error, hint }: {
     <label className="field">
       <span>{t('auth.password')}</span>
       <span className="pw-wrap u-rel">
-        <input type={show ? 'text' : 'password'} value={value} required minLength={10}
+        <input name="password" type={show ? 'text' : 'password'} value={value} required minLength={10}
           autoComplete={autoComplete} aria-invalid={!!error}
           aria-describedby={describedBy}
           onChange={(e) => onChange(e.target.value)} />
@@ -180,17 +183,23 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [captchaState, setCaptchaState] = useState<TurnstileState>('pending');
   const [captchaReset, setCaptchaReset] = useState(0);
+  const [accepted, setAccepted] = useState(false);
+  const [acceptError, setAcceptError] = useState(false);
+  const [policyTab, setPolicyTab] = useState<string | null>(null);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
       if (mode === 'register') {
+        if (!accepted) { setAcceptError(true); setBusy(false); return; }
         // Verification-first (S-08): register returns a generic 201 with
         // no session/user for new AND duplicate emails — never auto-login.
+        // accept_terms/accept_policies record acceptance of the current
+        // terms+privacy+refund versions server-side.
         await api('/auth/register', {
           method: 'POST',
-          body: { name, email, password, password_confirmation: password, 'cf-turnstile-response': captchaToken ?? undefined },
+          body: { name, email, password, password_confirmation: password, accept_terms: true, accept_policies: true, 'cf-turnstile-response': captchaToken ?? undefined },
         });
         setRegistered(true);
         return;
@@ -218,7 +227,6 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
     );
   }
   const fieldError = (field: string) => error?.fields?.[field]?.[0];
-  const agree = t('auth.agree', { terms: t('nav.terms'), privacy: t('nav.privacy') });
   return (
     <AuthLayout titleKey={mode === 'login' ? 'auth.login.title' : 'auth.register.title'}
       sub={t('app.tagline')}>
@@ -227,11 +235,11 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         {mode === 'login' && error?.code === 'email_not_verified' && (
           <ResendVerification email={email} />
         )}
-        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
+        <form onSubmit={onSubmit} method="post" aria-busy={busy || undefined}>
           {mode === 'register' && (
             <label className="field">
               <span>{t('auth.name')}</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} required
+              <input name="name" value={name} onChange={(e) => setName(e.target.value)} required
                 autoComplete="name" aria-invalid={!!fieldError('name')}
                 aria-describedby={fieldError('name') ? 'auth-name-error' : undefined} />
               {fieldError('name') && (
@@ -241,8 +249,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
           )}
           <label className="field">
             <span>{t('auth.email')}</span>
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
-              autoComplete="email" inputMode="email" aria-invalid={!!fieldError('email')}
+            <input name="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+              autoComplete={mode === 'login' ? 'username' : 'email'} inputMode="email" aria-invalid={!!fieldError('email')}
               aria-describedby={fieldError('email') ? 'auth-email-error' : undefined} />
             {fieldError('email') && (
               <span id="auth-email-error" className="field-error" role="alert">{fieldError('email')}</span>
@@ -258,6 +266,27 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
                 {t('auth.forgot')}
               </a>
             </p>
+          )}
+          {mode === 'register' && (
+            <div className="field">
+              <label className="ds-check">
+                <input type="checkbox" checked={accepted}
+                  aria-invalid={acceptError || undefined}
+                  onChange={(e) => { setAccepted(e.target.checked); setAcceptError(false); }} />
+                <span>{t('auth.acceptPolicies')}</span>
+              </label>
+              <p className="auth-legal policy-links">
+                {(['terms', 'privacy', 'refund'] as const).map((kind) => (
+                  <button key={kind} type="button" className="btn ghost small"
+                    onClick={() => setPolicyTab(kind)}>
+                    {t(kind === 'terms' ? 'nav.terms' : kind === 'privacy' ? 'nav.privacy' : 'nav.refund')}
+                  </button>
+                ))}
+              </p>
+              {acceptError && (
+                <span className="field-error" role="alert">{t('auth.acceptRequired')}</span>
+              )}
+            </div>
           )}
           <Turnstile onToken={setCaptchaToken} onStateChange={setCaptchaState}
             resetSignal={captchaReset} />
@@ -279,15 +308,8 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
             {t(mode === 'login' ? 'nav.register' : 'nav.login')}
           </a>
         </p>
-        {mode === 'register' && (
-          <p className="auth-legal">
-            {agree.split(t('nav.terms'))[0]}
-            <a href="/terms" onClick={(e) => { e.preventDefault(); navigate('/terms'); }}>{t('nav.terms')}</a>
-            {agree.split(t('nav.terms'))[1]?.split(t('nav.privacy'))[0]}
-            <a href="/privacy" onClick={(e) => { e.preventDefault(); navigate('/privacy'); }}>{t('nav.privacy')}</a>
-            {agree.split(t('nav.privacy'))[1]}
-          </p>
-        )}
+        <PolicyModal open={policyTab !== null} mode="view"
+          initialKind={policyTab ?? 'terms'} onClose={() => setPolicyTab(null)} />
       </div>
     </AuthLayout>
   );
@@ -325,7 +347,7 @@ export function ForgotPasswordPage() {
           <Button onClick={() => navigate('/login')}>{t('nav.login')}</Button>
         </div>
       ) : (
-        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
+        <form onSubmit={onSubmit} method="post" aria-busy={busy || undefined}>
           <ErrorAlert error={error} />
           <label className="field">
             <span>{t('auth.email')}</span>
@@ -383,7 +405,7 @@ export function ResetPasswordPage() {
           <Button onClick={() => navigate('/login')}>{t('nav.login')}</Button>
         </div>
       ) : (
-        <form onSubmit={onSubmit} aria-busy={busy || undefined}>
+        <form onSubmit={onSubmit} method="post" aria-busy={busy || undefined}>
           <ErrorAlert error={error} />
           <label className="field">
             <span>{t('auth.email')}</span>

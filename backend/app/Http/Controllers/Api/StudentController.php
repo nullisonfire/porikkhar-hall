@@ -49,28 +49,34 @@ class StudentController extends Controller {
             'data'=>$n->data,'read_at'=>$n->read_at?->toIso8601String(),'created_at'=>$n->created_at?->toIso8601String()];
     }
 
-    /** Targeted announcements: all, my role, or a level I subscribe to. */
+    /**
+     * Targeted announcements: all, my role, or a level I subscribe to.
+     * Optional ?type=banner|modal|ticker (alias ?display_type=) so each
+     * surface can fetch its own queue; dismissed rows are excluded.
+     */
     public function announcements(Request $request): JsonResponse {
+        $request->validate([
+            'type'=>['nullable',Rule::in(['banner','modal','ticker'])],
+            'display_type'=>['nullable',Rule::in(['banner','modal','ticker'])],
+        ]);
         $user = $request->user();
         $levelIds = Subscription::query()->where('user_id',$user->id)->active()
             ->whereNotNull('level_id')->pluck('level_id')->all();
         $hasAnySub = Subscription::query()->where('user_id',$user->id)->active()->exists();
         $dismissed = DB::table('announcement_dismissals')->where('user_id',$user->id)->pluck('announcement_id');
+        $type = $request->query('type') ?: $request->query('display_type');
         $p = Announcement::query()->published()->whereNotIn('id', $dismissed)
-            ->where(fn($q)=>$q->whereNull('ends_at')->orWhere('ends_at','>=',now()))
-            ->where(function($q) use ($user,$levelIds,$hasAnySub){
-                $q->where('target_type','all')->orWhereNull('target_type')
-                  ->orWhere(fn($q2)=>$q2->where('target_type','role')->where('target_role',$user->role))
-                  ->orWhere(fn($q2)=>$q2->where('target_type','level')
-                      ->where(fn($q3)=>$q3->whereIn('target_level_id',$levelIds ?: [0])
-                          ->when($hasAnySub, fn($q4)=>$q4->orWhereNull('target_level_id'))));
-            })
-            ->orderByDesc('published_at')->orderByDesc('id')->paginate($this->perPage($request));
+            ->visibleTo($user, $levelIds, $hasAnySub)
+            ->when($type, fn($q)=>$q->where('display_type',$type))
+            ->paginate($this->perPage($request));
         return response()->json(['data'=>collect($p->items())->map(fn(Announcement $a)=>[
             'id'=>(int)$a->id,'title_en'=>$a->title_en,'title_bn'=>$a->title_bn,
             'body_en'=>$a->body_en,'body_bn'=>$a->body_bn,
-            'display_type'=>$a->display_type ?? 'banner','is_important'=>(bool)($a->is_important ?? false),
+            'display_type'=>$a->display_type ?? 'banner','type'=>$a->display_type ?? 'banner',
+            'is_important'=>(bool)($a->is_important ?? false),
+            'target_type'=>$a->target_type ?? 'all',
             'published_at'=>$a->published_at?->toIso8601String(),
+            'ends_at'=>$a->ends_at?->toIso8601String(),'is_dismissed'=>false,
         ])->all(),'meta'=>$this->meta($p)]);
     }
 
@@ -201,12 +207,16 @@ class StudentController extends Controller {
             ->join('subjects','subjects.id','=','questions.subject_id')
             ->where('exam_attempts.user_id',$uid)->where('exam_attempts.status','graded')
             ->groupBy('subjects.id','subjects.name_en','subjects.name_bn')
+            // Same definition as dashboard focus_subjects + overall
+            // accuracy: "answered" excludes skipped (is_correct null);
+            // skipped is reported separately, never in the denominator.
             ->selectRaw("subjects.id as subject_id, subjects.name_en, subjects.name_bn,
-                COUNT(*) as answered_total,
+                SUM(CASE WHEN attempt_questions.is_correct IS NOT NULL THEN 1 ELSE 0 END) as answered_total,
+                SUM(CASE WHEN attempt_questions.is_correct IS NULL THEN 1 ELSE 0 END) as skipped_total,
                 SUM(CASE WHEN attempt_questions.is_correct=1 THEN 1 ELSE 0 END) as correct_total")
             ->orderByDesc('answered_total')->limit(50)->get()
             ->map(fn($r)=>['subject_id'=>(int)$r->subject_id,'name_en'=>$r->name_en,'name_bn'=>$r->name_bn,
-                'answered_total'=>(int)$r->answered_total,'correct_total'=>(int)$r->correct_total,
+                'answered_total'=>(int)$r->answered_total,'skipped_total'=>(int)($r->skipped_total??0),'correct_total'=>(int)$r->correct_total,
                 'accuracy_percent'=>$r->answered_total>0?round($r->correct_total*100.0/$r->answered_total,2):null])->all();
         $daily = DB::table('exam_attempts')->where('user_id',$uid)->where('status','graded')
             ->where('submitted_at','>=',now()->subDays(13)->startOfDay())
@@ -214,6 +224,15 @@ class StudentController extends Controller {
             ->selectRaw("DATE(submitted_at) as day, COUNT(*) as attempts,
                 AVG(CASE WHEN max_score>0 THEN score*100.0/max_score END) as avg_score_percent")
             ->orderBy('day')->get()
+            ->map(fn($r)=>['day'=>(string)$r->day,'attempts'=>(int)$r->attempts,
+                'avg_score_percent'=>$r->avg_score_percent!==null?round((float)$r->avg_score_percent,2):null])->all();
+        // Most recent 14 graded DAYS (any date) so the chart still has
+        // data when the last exam was >14 days ago.
+        $dailyRecent = DB::table('exam_attempts')->where('user_id',$uid)->where('status','graded')
+            ->groupByRaw('DATE(submitted_at)')
+            ->selectRaw("DATE(submitted_at) as day, COUNT(*) as attempts,
+                AVG(CASE WHEN max_score>0 THEN score*100.0/max_score END) as avg_score_percent")
+            ->orderByDesc('day')->limit(14)->get()->reverse()->values()
             ->map(fn($r)=>['day'=>(string)$r->day,'attempts'=>(int)$r->attempts,
                 'avg_score_percent'=>$r->avg_score_percent!==null?round((float)$r->avg_score_percent,2):null])->all();
         $days = DB::table('exam_attempts')->where('user_id',$uid)->where('status','graded')
@@ -230,7 +249,7 @@ class StudentController extends Controller {
             'avg_score_percent'=>isset($totals->avg_score_percent)&&$totals->avg_score_percent!==null?round((float)$totals->avg_score_percent,2):null,
             'correct_total'=>$correct,'wrong_total'=>$wrong,'skipped_total'=>(int)($totals->skipped_total??0),
             'accuracy_percent'=>($correct+$wrong)>0?round($correct*100.0/($correct+$wrong),2):null,
-            'streak_days'=>$streak,'by_subject'=>$bySubject,'daily_last_14_days'=>$daily,
+            'streak_days'=>$streak,'by_subject'=>$bySubject,'daily_last_14_days'=>$daily,'daily_recent'=>$dailyRecent,
         ]]);
     }
 }

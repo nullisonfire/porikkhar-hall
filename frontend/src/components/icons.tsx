@@ -107,6 +107,7 @@ const P: Record<string, string[]> = {
   languages: ['M4 6h9M8.5 4v2c0 3.5-2 6.8-4.5 8.5M6 9.5c1 2.3 3 4.3 5.5 5.5', 'M12.5 20l4.5-9 4.5 9M14 16.5h6'],
   arrowUpRight: ['M6 18 18 6', 'M9 6h9v9'],
   circleDot: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2z'],
+  snowflake: ['M12 2v20M4 6l16 12M20 6L4 18', 'M12 2l-2.5 2.5M12 2l2.5 2.5M12 22l-2.5-2.5M12 22l2.5-2.5', 'M4 6l3.6.4M4 6l.4 3.6M20 18l-3.6-.4M20 18l-.4-3.6', 'M20 6l-3.6.4M20 6l-.4 3.6M4 18l3.6-.4M4 18l.4-3.6'],
 };
 
 export type IconName = keyof typeof P;

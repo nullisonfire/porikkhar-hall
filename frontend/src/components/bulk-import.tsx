@@ -16,7 +16,7 @@
 // the result summary. Every string goes through t() (bn/en).
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, AI_TIMEOUT_MS } from '../lib/api';
 import { str } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import { questionImportErrors } from '../lib/question-import';
@@ -47,7 +47,7 @@ export const isSensitiveImportKind = (kind: BulkImportKind): boolean =>
   AI_EXCLUDED.has(kind);
 
 export type BulkImportApiFn = (
-  path: string, opts?: { method?: string; body?: unknown }) => Promise<unknown>;
+  path: string, opts?: { method?: string; body?: unknown; timeoutMs?: number }) => Promise<unknown>;
 type ApiFn = BulkImportApiFn;
 
 // --- Built-in fallback templates (server template wins when reachable) ---
@@ -346,6 +346,29 @@ export async function runBulkImport(
 export const isAiNotConfigured = (e: unknown): boolean =>
   e instanceof ApiError && (e.code === 'ai_not_configured' || e.status === 501);
 
+type Translate = (key: MessageKey, params?: Record<string, string | number>) => string;
+
+/** Typed AI failure -> localized guidance. ai_input_too_large carries
+ *  max_chars/received_chars in error.* (split guidance with numbers);
+ *  a client-side abort maps to the timeout text, never a raw code. */
+export function aiErrorText(
+  t: Translate, locale: 'bn' | 'en', e: unknown, sentChars = 0,
+): string {
+  if (e instanceof ApiError) {
+    if (e.code === 'ai_input_too_large') {
+      const err = ((e.data as Rec | undefined)?.error ?? {}) as Rec;
+      const max = Number(err.max_chars) || 0;
+      const received = Number(err.received_chars) || sentChars;
+      return t('adm.import.aiTooLarge', {
+        max: formatNumber(locale, max), received: formatNumber(locale, received),
+      });
+    }
+    if (e.code === 'network.timeout') return t('adm.import.aiTimeout');
+    return t(e.messageKey);
+  }
+  return t('adm.import.aiFailed');
+}
+
 export interface AiProposal {
   importId: string | number | null; proposalText: string;
   /** Server-side validation counts/errors for the proposal, when sent. */
@@ -358,7 +381,7 @@ export async function runAiProposal(
   kind: BulkImportKind, text: string, apiFn: ApiFn = api as ApiFn,
 ): Promise<AiProposal> {
   const res = await apiFn(`/admin/ai-import/${kind}`, {
-    method: 'POST', body: { text },
+    method: 'POST', body: { text }, timeoutMs: AI_TIMEOUT_MS,
   });
   const bag = summaryBag(res);
   const proposal = bag.proposal ?? bag.items ?? bag.data ?? bag;
@@ -550,7 +573,7 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
   onImported?: (summary: ImportSummary) => void;
   apiFn?: ApiFn;
 }) {
-  const { t } = useApp();
+  const { t, locale } = useApp();
   const hintId = useId();
   const aiSupported = aiImportSupported(kind);
   const [tab, setTab] = useState<'json' | 'ai'>('json');
@@ -609,7 +632,7 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
       setPreview(null); setResult(null);
     } catch (e) {
       if (isAiNotConfigured(e)) setAiDisabled(true);
-      else setError(t('adm.import.aiFailed'));
+      else setError(aiErrorText(t, locale, e, aiText.length));
     } finally { setBusy(null); }
   };
 
@@ -673,9 +696,17 @@ export function BulkImportPanel({ kind, onImported, apiFn = api as ApiFn }: {
         </div>
       )}
       <Field labelKey="adm.import.aiTextLabel">
-        <textarea value={aiText} rows={6} disabled={aiDisabled}
+        <textarea value={aiText} rows={6} disabled={aiDisabled || busy === 'ai'}
           onChange={(e) => setAiText(e.target.value)} />
       </Field>
+      <p className="u-text-2 u-small">
+        {t('adm.import.aiChars', { count: formatNumber(locale, aiText.length) })}
+      </p>
+      {busy === 'ai' && (
+        <div className="alert warn u-mt-3" role="status" aria-live="polite">
+          <Icon name="sparkles" size={18} />{t('adm.import.aiWorking')}
+        </div>
+      )}
       <div className="row-actions u-mt-3">
         <Button variant="secondary" size="sm" icon="sparkles" loading={busy === 'ai'}
           disabled={aiDisabled || !aiText.trim() || busy !== null}

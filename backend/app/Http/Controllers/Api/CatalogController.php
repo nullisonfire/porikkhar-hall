@@ -36,9 +36,36 @@ class CatalogController extends Controller
                 ->with(['subjects' => fn ($q2) => $q2->where('is_active', true)->orderBy('sort_order')->orderBy('id')
                     ->with(['chapters' => fn ($q3) => $q3->where('is_active', true)->orderBy('sort_order')->orderBy('id')])])])
             ->get();
-        $node = function ($m, ?string $childKey = null, $children = null): array {
+        // Live question counts per chapter (one grouped query), rolled
+        // up to subject/level/track so clients can hide or mark empty
+        // tracks/levels instead of offering e.g. an empty ICAB track
+        // in exam setup (QA). Counts are published-question counts;
+        // per-user eligible counts still come from eligible-count.
+        $chapterCounts = [];
+        try {
+            $chapterCounts = \Illuminate\Support\Facades\DB::table('questions')
+                ->whereIn('status', \App\Models\Question::LIVE_STATUSES)
+                ->whereNotNull('chapter_id')
+                ->groupBy('chapter_id')
+                ->selectRaw('chapter_id, COUNT(*) as c')
+                ->pluck('c', 'chapter_id')
+                ->map(fn ($c) => (int) $c)->all();
+            // Questions without a chapter still count for their subject.
+            $subjectCounts = \Illuminate\Support\Facades\DB::table('questions')
+                ->whereIn('status', \App\Models\Question::LIVE_STATUSES)
+                ->groupBy('subject_id')
+                ->selectRaw('subject_id, COUNT(*) as c')
+                ->pluck('c', 'subject_id')
+                ->map(fn ($c) => (int) $c)->all();
+        } catch (Throwable) {
+            $subjectCounts = [];
+        }
+        $node = function ($m, ?string $childKey = null, $children = null, ?int $questionsCount = null) use ($chapterCounts): array {
             $data = ['id' => (int) $m->id, 'name_en' => $m->name_en, 'name_bn' => $m->name_bn,
                 'slug' => $m->slug ?? null, 'sort_order' => (int) ($m->sort_order ?? 0)];
+            $data['questions_count'] = $questionsCount
+                ?? (isset($m->subject_id) ? (int) ($chapterCounts[(int) $m->id] ?? 0) : 0);
+            $data['question_count'] = $data['questions_count'];
             foreach (['track_id','level_id','subject_id'] as $fk) {
                 if (isset($m->$fk)) $data[$fk] = (int) $m->$fk;
             }
@@ -46,12 +73,17 @@ class CatalogController extends Controller
             if ($childKey !== null) $data[$childKey] = $children;
             return $data;
         };
+        $subjectCount = fn ($subject) => (int) ($subjectCounts[(int) $subject->id] ?? 0);
+        $levelCount = fn ($level) => $level->subjects->sum($subjectCount);
         $data = $tracks->map(fn ($track) => $node($track, 'levels',
             $track->levels->map(fn ($level) => $node($level, 'subjects',
                 $level->subjects->map(fn ($subject) => $node($subject, 'chapters',
-                    $subject->chapters->map(fn ($chapter) => $node($chapter))->all()
-                ))->all()
-            ))->all()
+                    $subject->chapters->map(fn ($chapter) => $node($chapter))->all(),
+                    $subjectCount($subject),
+                ))->all(),
+                $levelCount($level),
+            ))->all(),
+            $track->levels->sum($levelCount),
         ))->all();
         return response()->json(['data' => $data])->header('Cache-Control', 'public, max-age=300');
     }
@@ -96,8 +128,15 @@ class CatalogController extends Controller
 
     public function announcements(Request $request): JsonResponse
     {
+        $request->validate([
+            'type' => ['nullable', 'in:banner,modal,ticker'],
+            'display_type' => ['nullable', 'in:banner,modal,ticker'],
+        ]);
         // Public catalog: only untargeted announcements, ever (S-19).
+        // ?type=banner|modal|ticker fetches one surface's queue.
+        $type = $request->query('type') ?: $request->query('display_type');
         $query = Announcement::query()
+            ->when($type, fn (Builder $q) => $q->where('display_type', $type))
             ->where(fn (Builder $q) => $q->whereNull('target_type')->orWhere('target_type', 'all'));
 
         // Respect a publication window when the schema has one.
@@ -261,6 +300,11 @@ class CatalogController extends Controller
             'body_en', 'body_bn', 'published_at', 'ends_at', 'display_type', 'is_important',
             'description_en', 'description_bn', 'icon', 'color'];
         $attributes = array_intersect_key($model->attributesToArray(), array_flip($allowed));
+        if ($model instanceof Announcement) {
+            // `type` mirrors display_type (banner|modal|ticker).
+            $attributes['display_type'] = $attributes['display_type'] ?? 'banner';
+            $attributes['type'] = $attributes['display_type'];
+        }
 
         return $attributes;
     }

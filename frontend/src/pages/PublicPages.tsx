@@ -12,9 +12,13 @@ import { Badge, Button, EmptyState, ErrorState, Reveal, Skeleton } from '../comp
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import { GateScreen } from '../components/shells';
+import { MaintenanceScreen } from '../components/surfaces';
 import { Turnstile, turnstileBlocksSubmit } from '../components/turnstile';
 import type { TurnstileState } from '../components/turnstile';
 import { formatNumber } from '../i18n/messages';
+import {
+  contentBlocksFor, parseFaq, parseFeatures, safeHref, siteText,
+} from '../lib/site-config';
 import type { MessageKey } from '../i18n/messages';
 
 // --- Catalog tree (GET /catalog/tree, cached per session) -------------------
@@ -72,6 +76,7 @@ const countAll = (tracks: TreeNode[], key: 'levels' | 'subjects' | 'chapters'): 
     : key === 'subjects' ? (t.levels ?? []).reduce((a, l) => a + (l.subjects?.length ?? 0), 0)
     : (t.levels ?? []).reduce((a, l) => a + (l.subjects ?? [])
       .reduce((b, s) => b + (s.chapters?.length ?? 0), 0), 0)), 0);
+const FEATURE_ICONS: IconName[] = ['target', 'zap', 'rotateCcw', 'users', 'languages', 'gauge', 'sparkles', 'bookOpen', 'graduation', 'shield', 'checkCircle', 'timer'];
 const TRACK_ICONS: IconName[] = ['sparkles', 'bookOpen', 'graduation', 'building', 'scale', 'target'];
 
 // --- Landing ------------------------------------------------------------------
@@ -151,17 +156,24 @@ function ProductPanel() {
 }
 
 export function LandingPage() {
-  const { t, locale, navigate, me } = useApp();
+  const { t, locale, navigate, me, site } = useApp();
   const { tracks, error, reload } = useCatalogTree();
   const [plans, setPlans] = useState<Rec[] | null>(null);
-  const [cms, setCms] = useState<Rec | null>(null);
-  useEffect(() => {
-    api<unknown>('/site')
-      .then((d) => setCms((unwrapRecord(d).landing ?? null) as Rec | null))
-      .catch(() => setCms(null));
-  }, []);
-  const heroTitle = cms ? localized(cms, 'hero_title', locale) : '';
-  const heroSub = cms ? localized(cms, 'hero_subtitle', locale) : '';
+  const cms = site.landing;
+  const heroTitle = siteText(cms, 'hero_title', locale);
+  const heroSub = siteText(cms, 'hero_subtitle', locale);
+  const heroImage = str(cms.hero_image_url).trim();
+  const ctaText = siteText(cms, 'hero_cta_text', locale);
+  const ctaUrl = safeHref(cms.hero_cta_url) ?? '/exam/setup';
+  const cta2Text = siteText(cms, 'hero_cta_secondary_text', locale);
+  const cta2Url = safeHref(cms.hero_cta_secondary_url) ?? '/catalog';
+  const goCta = (url: string) => {
+    if (url.startsWith('/')) navigate(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  };
+  const cmsFeatures = parseFeatures(cms.features);
+  const cmsFaq = parseFaq(cms.faq);
+  const landingBlocks = contentBlocksFor(site.contentBlocks, 'landing');
   const [plansError, setPlansError] = useState<unknown>(null);
   useEffect(() => {
     api<unknown>('/catalog/plans?per_page=50')
@@ -193,12 +205,12 @@ export function LandingPage() {
             <h1>{heroTitle || <>{t('landing.hero.headline')} <span className="grad-text">{t('landing.hero.headline2')}</span></>}</h1>
             <p className="hero-sub">{heroSub || t('landing.hero.sub')}</p>
             <div className="hero-cta">
-              <Button size="lg" icon="play" onClick={() => navigate('/exam/setup')}>
-                {t('landing.cta.start')}
+              <Button size="lg" icon="play" onClick={() => goCta(ctaUrl)}>
+                {ctaText || t('landing.cta.start')}
               </Button>
               <Button size="lg" variant="secondary" iconEnd="arrowRight"
-                onClick={() => navigate('/catalog')}>
-                {t('landing.cta.catalog')}
+                onClick={() => goCta(cta2Url)}>
+                {cta2Text || t('landing.cta.catalog')}
               </Button>
             </div>
             <p className="hero-trust"><Icon name="checkCircle" size={17} /><span>{t('landing.trust')}</span></p>
@@ -211,9 +223,16 @@ export function LandingPage() {
               </div>
             )}
           </div>
-          <Reveal className="u-mt-8">
-            <div className="hero-mock-wrap"><ProductPanel /></div>
-          </Reveal>
+          {heroImage ? (
+            <Reveal className="u-mt-8">
+              <img className="hero-image" src={heroImage} alt={t('landing.heroImageAlt')}
+                loading="eager" decoding="async" />
+            </Reveal>
+          ) : (
+            <Reveal className="u-mt-8">
+              <div className="hero-mock-wrap"><ProductPanel /></div>
+            </Reveal>
+          )}
         </div>
       </section>
 
@@ -226,14 +245,27 @@ export function LandingPage() {
             </div>
           </Reveal>
           <div className="grid cols-3">
-            {benefits.map((b, i) => (
-              <Reveal key={b.title} delay={(i % 3) * 60}>
-                <article className="feature-card">
-                  <span className="icon-tile" aria-hidden="true"><Icon name={b.icon} size={20} /></span>
-                  <h3>{t(b.title)}</h3><p>{t(b.body)}</p>
-                </article>
-              </Reveal>
-            ))}
+            {cmsFeatures.length > 0
+              ? cmsFeatures.map((f, i) => (
+                <Reveal key={`${f.titleEn}-${i}`} delay={(i % 3) * 60}>
+                  <article className="feature-card">
+                    <span className="icon-tile" aria-hidden="true">
+                      <Icon name={(FEATURE_ICONS.includes(f.icon as IconName)
+                        ? f.icon : 'sparkles') as IconName} size={20} />
+                    </span>
+                    <h3>{locale === 'bn' ? f.titleBn || f.titleEn : f.titleEn || f.titleBn}</h3>
+                    <p>{locale === 'bn' ? f.bodyBn || f.bodyEn : f.bodyEn || f.bodyBn}</p>
+                  </article>
+                </Reveal>
+              ))
+              : benefits.map((b, i) => (
+                <Reveal key={b.title} delay={(i % 3) * 60}>
+                  <article className="feature-card">
+                    <span className="icon-tile" aria-hidden="true"><Icon name={b.icon} size={20} /></span>
+                    <h3>{t(b.title)}</h3><p>{t(b.body)}</p>
+                  </article>
+                </Reveal>
+              ))}
           </div>
         </div>
       </section>
@@ -356,15 +388,44 @@ export function LandingPage() {
             </div>
           </Reveal>
           <div className="faq">
-            {faqs.map(([q, a]) => (
-              <details key={q}>
-                <summary>{t(q)}<Icon name="chevronDown" size={18} /></summary>
-                <p>{t(a)}</p>
-              </details>
-            ))}
+            {cmsFaq.length > 0
+              ? cmsFaq.map((f, i) => (
+                <details key={`${f.qEn}-${i}`}>
+                  <summary>
+                    {locale === 'bn' ? f.qBn || f.qEn : f.qEn || f.qBn}
+                    <Icon name="chevronDown" size={18} />
+                  </summary>
+                  <p>{locale === 'bn' ? f.aBn || f.aEn : f.aEn || f.aBn}</p>
+                </details>
+              ))
+              : faqs.map(([q, a]) => (
+                <details key={q}>
+                  <summary>{t(q)}<Icon name="chevronDown" size={18} /></summary>
+                  <p>{t(a)}</p>
+                </details>
+              ))}
           </div>
         </div>
       </section>
+
+      {landingBlocks.length > 0 && (
+        <section className="section">
+          <div className="wrap">
+            <div className="grid cols-2">
+              {landingBlocks.map((b) => (
+                <Reveal key={str(b.id ?? b.key)}>
+                  <article className="card content-block">
+                    <h3>{localized(b, 'title', locale)}</h3>
+                    {localized(b, 'body', locale).split(/\n{2,}/).map((p, i) => (
+                      <p key={i} className="muted u-mt-2">{p}</p>
+                    ))}
+                  </article>
+                </Reveal>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       <section className="section u-pt-0">
         <div className="wrap">
@@ -373,8 +434,8 @@ export function LandingPage() {
               <h2>{t('landing.cta.title')}</h2>
               <p>{t('landing.cta.body')}</p>
               <div className="hero-cta u-row u-mt-0 u-justify-center">
-                <Button size="lg" icon="play" onClick={() => navigate('/exam/setup')}>
-                  {t('landing.cta.start')}
+                <Button size="lg" icon="play" onClick={() => goCta(ctaUrl)}>
+                  {ctaText || t('landing.cta.start')}
                 </Button>
                 {!me && (
                   <Button size="lg" variant="secondary" onClick={() => navigate('/register')}>
@@ -606,10 +667,22 @@ export function CatalogPage() {
             aria-label={t('common.search')} placeholder={t('catalog.searchPlaceholder')}
             onChange={(e) => setQuery(e.target.value)} />
         </div>
-        <Badge icon="layers">{t('catalog.allTracks')}: {fmt(tracks.length)}</Badge>
+        <Badge icon="layers">
+          {q
+            ? t('catalog.filteredCount', { shown: fmt(visible.length), total: fmt(tracks.length) })
+            : `${t('catalog.allTracks')}: ${fmt(tracks.length)}`}
+        </Badge>
       </div>
       {visible.length === 0
-        ? <EmptyState icon="search" />
+        ? (
+          <EmptyState icon="search" titleKey="catalog.noResults"
+            bodyKey="catalog.noResultsBody"
+            action={q ? (
+              <Button variant="secondary" icon="x" onClick={() => setQuery('')}>
+                {t('catalog.clearSearch')}
+              </Button>
+            ) : undefined} />
+        )
         : (
           <div className="grid cols-3 stagger">
             {visible.map((track, i) => {
@@ -645,7 +718,7 @@ export function CatalogPage() {
 }
 
 // --- Terms / privacy ------------------------------------------------------------
-function PolicyPage({ kind }: { kind: 'terms' | 'privacy' }) {
+function PolicyPage({ kind }: { kind: 'terms' | 'privacy' | 'refund' }) {
   const { t, locale } = useApp();
   const [remote, setRemote] = useState<Rec | null>(null);
   useEffect(() => {
@@ -657,12 +730,16 @@ function PolicyPage({ kind }: { kind: 'terms' | 'privacy' }) {
   const remoteBody = remote ? localized(remote, 'body', locale) : '';
   const paras: MessageKey[] = kind === 'terms'
     ? ['policy.terms.b1', 'policy.terms.b2', 'policy.terms.b3']
-    : ['policy.privacy.b1', 'policy.privacy.b2', 'policy.privacy.b3'];
+    : kind === 'refund'
+      ? ['policy.refund.b1', 'policy.refund.b2', 'policy.refund.b3']
+      : ['policy.privacy.b1', 'policy.privacy.b2', 'policy.privacy.b3'];
+  const remoteTitle = remote ? localized(remote, 'title', locale) : '';
   return (
     <div className="page prose">
       <p className="eyebrow">{t('footer.legal')}</p>
       <h1 className="policy-title">
-        {t(kind === 'terms' ? 'policy.terms.title' : 'policy.privacy.title')}
+        {remoteTitle || t(kind === 'terms' ? 'policy.terms.title'
+          : kind === 'refund' ? 'policy.refund.title' : 'policy.privacy.title')}
       </h1>
       {!!remote?.updated_at && (
         <p className="muted">{t('policy.updated', {
@@ -678,10 +755,12 @@ function PolicyPage({ kind }: { kind: 'terms' | 'privacy' }) {
 }
 export function TermsPage() { return <PolicyPage kind="terms" />; }
 export function PrivacyPage() { return <PolicyPage kind="privacy" />; }
+export function RefundPage() { return <PolicyPage kind="refund" />; }
 
 // --- Contact ---------------------------------------------------------------------
 export function ContactPage() {
-  const { t, me, navigate } = useApp();
+  const { t, me, navigate, site } = useApp();
+  const supportEmail = str(site.site.support_email).trim();
   const [form, setForm] = useState({ name: me?.user.name ?? '', email: me?.user.email ?? '', subject: '', message: '' });
   const [state, setState] = useState<'idle' | 'busy' | 'sent' | 'unavailable' | 'error'>('idle');
   const [error, setError] = useState<ApiError | null>(null);
@@ -690,6 +769,15 @@ export function ContactPage() {
   const [captchaReset, setCaptchaReset] = useState(0);
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    // Field validation FIRST, captcha second (QA): a captcha-disabled
+    // submit button previously swallowed native validation entirely.
+    const formEl = e.currentTarget as HTMLFormElement;
+    if (!formEl.checkValidity()) { formEl.reportValidity(); return; }
+    if (turnstileBlocksSubmit(captchaState)) {
+      setError(new ApiError('captcha_failed', 'error.captcha', 422));
+      setState('error');
+      return;
+    }
     setState('busy'); setError(null);
     try {
       await api('/contact', {
@@ -744,8 +832,7 @@ export function ContactPage() {
                 <textarea value={form.message} onChange={set('message')} required minLength={10} maxLength={5000} /></label>
               <Turnstile onToken={setCaptchaToken} onStateChange={setCaptchaState}
                 resetSignal={captchaReset} />
-              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} className="u-full"
-                disabled={turnstileBlocksSubmit(captchaState)}>
+              <Button type="submit" size="lg" icon="send" loading={state === 'busy'} className="u-full">
                 {t('contact.send')}
               </Button>
             </form>
@@ -757,6 +844,12 @@ export function ContactPage() {
             <div>
               <p className="stat-label">{t('support.title')}</p>
               <p className="muted u-mt-2">{t('support.body')}</p>
+              {supportEmail && (
+                <p className="u-mt-2">
+                  <span className="muted">{t('footer.email')}:</span>{' '}
+                  <a href={`mailto:${supportEmail}`}>{supportEmail}</a>
+                </p>
+              )}
               <Button size="sm" variant="secondary" onClick={() => navigate('/support')}>{t('nav.support')}</Button>
             </div>
           </article>
@@ -768,16 +861,8 @@ export function ContactPage() {
 
 // --- Maintenance / 404 -------------------------------------------------------------
 export function MaintenancePage() {
-  const { t, navigate } = useApp();
-  return (
-    <GateScreen icon="wrench" titleKey="gate.maintenance.title" body={t('gate.maintenance.body')}
-      actions={(
-        <>
-          <Button icon="refresh" onClick={() => window.location.reload()}>{t('common.retry')}</Button>
-          <Button variant="secondary" icon="mail" onClick={() => navigate('/contact')}>{t('nav.contact')}</Button>
-        </>
-      )} />
-  );
+  const { site } = useApp();
+  return <MaintenanceScreen maintenance={site.maintenance} />;
 }
 
 export function NotFoundPage() {

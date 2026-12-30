@@ -10,13 +10,13 @@ import type { FormEvent, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   Avatar, Badge, Button, EmptyState, Field, MathText, Modal,
-  ProgressBar, SafeImage, Skeleton, StatusBadge, ToastStack, useToasts,
+  ProgressBar, SafeImage, Skeleton, StatusBadge,
 } from '../components/ui';
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import { api, ApiError } from '../lib/api';
 import {
-  formatDate, localized, num, statusKey, str, unwrapList,
+  formatDate, localized, num, statusKey, str,
   unwrapRecord,
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
@@ -27,6 +27,13 @@ import type { MessageKey } from '../i18n/messages';
 export const fmt = (locale: 'bn' | 'en', n: number, digits = 0): string =>
   new Intl.NumberFormat(locale === 'bn' ? 'bn-BD' : 'en-GB',
     { maximumFractionDigits: digits }).format(n);
+
+/** "1 mark" vs "2 marks" (bn form is invariant). */
+export const marksLabel = (
+  t: (k: MessageKey, p?: Record<string, string | number>) => string,
+  locale: 'bn' | 'en', marks: number,
+): string => t(marks === 1 ? 'exam.markOne' : 'exam.marks',
+  { count: fmt(locale, marks, 1) });
 
 export function errText(t: (k: MessageKey) => string, e: unknown): string {
   return e instanceof ApiError ? t(e.messageKey) : t('common.error.body');
@@ -256,24 +263,56 @@ export function ReportButton({ questionId }: { questionId: string }) {
   );
 }
 
+// Single source of truth for favourite state across exam / result /
+// favourites / wrong-questions (QA: result page always showed
+// not-favourited, exam list capped at 50). Pages seed the store from
+// their fetch; toggles are optimistic with rollback and broadcast to
+// every mounted button for the same question.
+const favouriteStore = new Set<string>();
+const favouriteSeeded = new Set<string>();
+const favouriteListeners = new Set<() => void>();
+export function seedFavourites(ids: Iterable<string>, replace = false): void {
+  if (replace) { favouriteStore.clear(); favouriteSeeded.clear(); }
+  for (const id of ids) { favouriteStore.add(String(id)); favouriteSeeded.add(String(id)); }
+  favouriteListeners.forEach((fn) => fn());
+}
+export function markFavouriteKnown(id: string, fav: boolean): void {
+  favouriteSeeded.add(String(id));
+  if (fav) favouriteStore.add(String(id)); else favouriteStore.delete(String(id));
+  favouriteListeners.forEach((fn) => fn());
+}
+
 export function FavouriteButton({ questionId, initial = false, onChange }: {
   questionId: string; initial?: boolean; onChange?: (fav: boolean) => void;
 }) {
   const { t } = useApp();
-  const [fav, setFav] = useState(initial);
+  const [, force] = useState(0);
   const [busy, setBusy] = useState(false);
-  useEffect(() => setFav(initial), [initial]);
+  useEffect(() => {
+    const fn = () => force((n) => n + 1);
+    favouriteListeners.add(fn);
+    return () => { favouriteListeners.delete(fn); };
+  }, []);
+  useEffect(() => {
+    if (!favouriteSeeded.has(questionId) && initial) markFavouriteKnown(questionId, true);
+  }, [questionId, initial]);
+  const fav = favouriteSeeded.has(questionId)
+    ? favouriteStore.has(questionId) : initial;
   return (
     <Button variant={fav ? 'secondary' : 'ghost'} size="sm" icon="heart" loading={busy}
       aria-pressed={fav}
       onClick={async () => {
+        const next = !fav;
+        markFavouriteKnown(questionId, next); // optimistic, synced everywhere
+        onChange?.(next);
         setBusy(true);
         try {
           if (fav) await api(`/favourites/${questionId}`, { method: 'DELETE' });
           else await api('/favourites', { method: 'POST', body: { question_id: num(questionId) } });
-          setFav(!fav); onChange?.(!fav);
-        } catch { /* state unchanged on failure — honest, no fake toggle */ }
-        finally { setBusy(false); }
+        } catch {
+          markFavouriteKnown(questionId, fav); // rollback
+          onChange?.(fav);
+        } finally { setBusy(false); }
       }}>
       {fav ? t('exam.favourited') : t('exam.favourite')}
     </Button>
@@ -289,6 +328,8 @@ export function QuestionCard({ q, reveal, footer }: {
   const options = Array.isArray(q.options) ? q.options as Rec[] : [];
   const correctIds = new Set(
     (Array.isArray(q.correct_option_ids) ? q.correct_option_ids : []).map(String));
+  const selectedIds = new Set(
+    (Array.isArray(q.selected_option_ids) ? q.selected_option_ids : []).map(String));
   const explanation = localized(q, 'explanation', locale);
   return (
     <article className="ds-panel">
@@ -296,7 +337,7 @@ export function QuestionCard({ q, reveal, footer }: {
         {str(q.difficulty) && <StatusBadge value={q.difficulty} />}
         {q.marks !== undefined && q.marks !== null && (
           <Badge tone="neutral" icon="target">
-            {t('exam.marks', { count: fmt(locale, num(q.marks), 1) })}
+            {marksLabel(t, locale, num(q.marks))}
           </Badge>
         )}
         {num(q.negative_marks) > 0 && (
@@ -318,15 +359,35 @@ export function QuestionCard({ q, reveal, footer }: {
         <ol className="u-stack-2 u-mt-4">
           {options.map((o) => {
             const isCorrect = !!reveal && (o.is_correct === true || correctIds.has(str(o.id)));
+            const isSelected = !!reveal && selectedIds.has(str(o.id));
             return (
               <li key={str(o.id)}
-                style={isCorrect ? { color: 'var(--success)' } : undefined}>
+                className={isCorrect ? 'right' : isSelected ? 'wrong' : undefined}
+                style={isCorrect ? { color: 'var(--success)' }
+                  : isSelected ? { color: 'var(--danger)' } : undefined}>
                 <MathText text={localized(o, 'body', locale)} />
                 {isCorrect && <> <Icon name="checkCircle" size={16} /></>}
+                {isSelected && !isCorrect && <> <Icon name="x" size={16} /></>}
+                {isSelected && (
+                  <span className="u-text-2"> ({t('result.yourAnswer')})</span>
+                )}
+                {isCorrect && !isSelected && selectedIds.size > 0 && (
+                  <span className="u-text-2"> ({t('result.correctAnswer')})</span>
+                )}
               </li>
             );
           })}
         </ol>
+      )}
+      {reveal && str(q.type) === 'numeric' && (
+        <p className="u-small u-mt-3">
+          {q.selected_numeric_answer !== null && q.selected_numeric_answer !== undefined
+            ? t('result.yourNumeric', { value: str(q.selected_numeric_answer) })
+            : t('result.noAnswer')}
+          {q.correct_numeric_answer !== null && q.correct_numeric_answer !== undefined && (
+            <> · {t('result.correctNumeric', { value: str(q.correct_numeric_answer) })}</>
+          )}
+        </p>
       )}
       {reveal && explanation && (
         <>
@@ -339,48 +400,6 @@ export function QuestionCard({ q, reveal, footer }: {
       )}
       {footer}
     </article>
-  );
-}
-
-/** Policy acceptance prompt — only when the backend says acceptance is due. */
-export function PolicyPrompt() {
-  const { t, locale, navigate } = useApp();
-  const [toasts, push] = useToasts();
-  const [dismissed, setDismissed] = useState(false);
-  const status = useSoftFetch('/policies/status');
-  const rows = status.data ? unwrapList(status.data).items : [];
-  const due = rows.filter((r) => r.requires_acceptance === true && r.accepted !== true);
-  if (dismissed || status.failed || due.length === 0) return null;
-  return (
-    <section className="ds-panel u-mb-6" role="alertdialog" aria-label={t('policy.promptTitle')}>
-      <ToastStack items={toasts} />
-      <h2 className="ds-panel-title u-row">
-        <Icon name="shieldAlert" size={20} />{t('policy.promptTitle')}
-      </h2>
-      <p className="muted u-small u-mt-2">{t('policy.promptBody')}</p>
-      <ul className="u-stack-2 u-mt-2">
-        {due.map((r) => (
-          <li key={str(r.kind)}>
-            {localized(r, 'title', locale) || str(r.kind)}{' '}
-            <button type="button" className="btn ghost small"
-              onClick={() => navigate(str(r.kind) === 'privacy' ? '/privacy' : '/terms')}>
-              {t('profile.policyView')}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <div className="exam-actions">
-        <Button icon="check" onClick={async () => {
-          try {
-            for (const r of due) {
-              await api('/policies/accept', { method: 'POST', body: { kind: str(r.kind) } });
-            }
-            push(t('policy.acceptedOk')); status.reload();
-          } catch (e) { push(errText(t, e), 'danger'); }
-        }}>{t('policy.acceptAll')}</Button>
-        <Button variant="secondary" onClick={() => setDismissed(true)}>{t('policy.later')}</Button>
-      </div>
-    </section>
   );
 }
 

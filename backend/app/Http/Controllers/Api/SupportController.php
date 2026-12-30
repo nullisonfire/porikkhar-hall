@@ -83,18 +83,27 @@ class SupportController extends Controller
         ], 201);
     }
 
-    /** GET /support/conversations — own; manage_support sees all. */
+    /**
+     * GET /support/conversations — "My conversations" is ALWAYS scoped
+     * to the caller, staff included (QA privacy bug: a root/admin saw
+     * other users' threads in their own list because manage_support
+     * widened this endpoint). Staff see everyone's threads only via
+     * the explicit ?scope=all (manage_support required; silently
+     * downgraded to mine otherwise) or the admin inbox endpoint.
+     */
     public function indexConversations(Request $request): JsonResponse
     {
         $request->validate([
             'status' => ['nullable', Rule::in(['open', 'pending', 'closed'])],
+            'scope' => ['nullable', Rule::in(['mine', 'all'])],
         ]);
 
         $user = $request->user();
         $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+        $all = $request->query('scope') === 'all' && $this->canManage($user);
 
         $paginator = SupportConversation::query()
-            ->when(! $this->canManage($user), fn ($q) => $q->where('user_id', $user->id))
+            ->when(! $all, fn ($q) => $q->where('user_id', $user->id))
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
             ->orderByRaw('last_message_at IS NULL, last_message_at DESC')
             ->orderByDesc('id')
@@ -226,11 +235,18 @@ class SupportController extends Controller
             ->limit(100)
             ->get();
 
+        // Polling an open thread counts as reading it (same as show),
+        // so unread badges clear without a reload.
+        SupportMessage::query()->where('conversation_id', $conversation->id)
+            ->where('sender_id', '!=', $request->user()->id)->whereNull('read_at')
+            ->update(['read_at' => now()]);
+
         return response()->json([
             'data' => $messages->map(fn (SupportMessage $m) => $this->serializeMessage($m))->all(),
             'meta' => [
                 'conversation_id' => (int) $conversation->id,
                 'status' => $conversation->status,
+                'unread_count' => 0,
                 'last_id' => $messages->isNotEmpty() ? (int) $messages->last()->id : $sinceId,
             ],
         ]);
@@ -390,30 +406,47 @@ class SupportController extends Controller
     /** @return array<string, mixed> */
     private function serializeMessage(SupportMessage $message): array
     {
+        $attachment = $this->serializeAttachment($message);
+
         return [
             'id' => (int) $message->id,
             'conversation_id' => (int) $message->conversation_id,
             'sender_id' => (int) $message->sender_id,
             'body' => $message->body,
             'attachment_id' => $message->attachment_id !== null ? (int) $message->attachment_id : null,
-            'attachment_url' => $this->signedAttachmentUrl($message),
+            // Full attachment object (type/name/size + short-lived
+            // signed URL) so clients can preview images/video/audio
+            // inline and always offer a download. Previously only a
+            // bare attachment_url was sent and the UI rendered a
+            // dead badge. Signed URL is minted per response (5 min);
+            // polling refreshes it.
+            'attachment' => $attachment,
+            'attachment_url' => $attachment['download_url'] ?? null,
             'read_at' => $message->read_at?->toIso8601String(),
             'created_at' => $message->created_at?->toIso8601String(),
         ];
     }
 
-    private function signedAttachmentUrl(SupportMessage $message): ?string
+    /** @return array<string, mixed>|null */
+    private function serializeAttachment(SupportMessage $message): ?array
     {
         if ($message->attachment_id === null) {
             return null;
         }
         $attachment = Attachment::query()->find($message->attachment_id);
-        $signer = \App\Services\R2Signer::fromEnv();
-        if ($attachment === null || $signer === null) {
+        if ($attachment === null) {
             return null;
         }
+        $signer = \App\Services\R2Signer::fromEnv();
 
-        return $signer->presignGet($attachment->r2_key, 300);
+        return [
+            'id' => (int) $attachment->id,
+            'content_type' => $attachment->content_type,
+            'original_name' => $attachment->original_name,
+            'size_bytes' => $attachment->size_bytes !== null ? (int) $attachment->size_bytes : null,
+            'download_url' => $signer?->presignGet($attachment->r2_key, 300),
+            'signed_url' => $signer?->presignGet($attachment->r2_key, 300),
+        ];
     }
 
     private static function base64UrlEncode(string $value): string

@@ -60,7 +60,13 @@ class SiteController extends Controller
                 'requires_acceptance' => (bool) $p->requires_acceptance,
             ])->all();
 
-        return response()->json($payload)->header('Cache-Control', 'public, max-age=60');
+        $payload['server_time'] = now()->toIso8601String();
+        $payload['timezone'] = (string) config('app.timezone', 'UTC');
+
+        // Short cache: maintenance/branding toggles must reach clients
+        // quickly (a 60s public cache delayed maintenance on/off).
+        return response()->json($payload)
+            ->header('Cache-Control', 'public, max-age=15, stale-while-revalidate=30');
     }
 
     /** GET /feature-flags — public flags only. */
@@ -103,28 +109,64 @@ class SiteController extends Controller
 
     // ---- Policies --------------------------------------------------------
 
-    /** GET /policies — latest published version per kind (summary). */
-    public function policiesIndex(): JsonResponse
+    /**
+     * GET /policies — latest published version per kind (terms/privacy/
+     * refund/…), full bn/en content, and — when signed in — whether the
+     * current user accepted that exact version. Per-user payloads are
+     * never publicly cacheable.
+     */
+    public function policiesIndex(Request $request): JsonResponse
     {
         $rows = Policy::query()->where('status', 'published')->orderByDesc('version')->get()
             ->unique('kind')->values();
+        $accepted = $this->acceptancesFor($request, $rows->pluck('id')->all());
 
-        return response()->json(['data' => $rows->map(fn (Policy $p) => $this->serializePolicy($p, false))->all()])
-            ->header('Cache-Control', 'public, max-age=300');
+        $response = response()->json(['data' => $rows->map(
+            fn (Policy $p) => $this->serializePolicy($p, true, $accepted[$p->id] ?? null, $request->user() !== null)
+        )->all()]);
+
+        return $request->user() !== null
+            ? $response->header('Cache-Control', 'private, no-store')
+            : $response->header('Cache-Control', 'public, max-age=300');
     }
 
-    /** GET /policies/{kind} — latest published full text. */
-    public function policyShow(string $kind): JsonResponse
+    /** GET /policies/{kind} — latest published full text + accepted flag. */
+    public function policyShow(Request $request, string $kind): JsonResponse
     {
         $policy = Policy::query()->where('kind', $kind)->where('status', 'published')
             ->orderByDesc('version')->first()
             ?? $this->notFound('Policy not found.', 'নীতিমালা পাওয়া যায়নি।');
+        $accepted = $this->acceptancesFor($request, [$policy->id]);
 
-        return response()->json(['policy' => $this->serializePolicy($policy, true)])
-            ->header('Cache-Control', 'public, max-age=300');
+        $response = response()->json(['policy' => $this->serializePolicy(
+            $policy, true, $accepted[$policy->id] ?? null, $request->user() !== null
+        )]);
+
+        return $request->user() !== null
+            ? $response->header('Cache-Control', 'private, no-store')
+            : $response->header('Cache-Control', 'public, max-age=300');
     }
 
-    public function serializePolicy(Policy $p, bool $full): array
+    /**
+     * @param  list<int>  $policyIds
+     * @return array<int, PolicyAcceptance> keyed by policy_id
+     */
+    private function acceptancesFor(Request $request, array $policyIds): array
+    {
+        if ($request->user() === null || $policyIds === []) {
+            return [];
+        }
+        try {
+            return PolicyAcceptance::query()
+                ->where('user_id', $request->user()->id)
+                ->whereIn('policy_id', $policyIds)
+                ->get()->keyBy('policy_id')->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    public function serializePolicy(Policy $p, bool $full, ?PolicyAcceptance $acceptance = null, bool $withAcceptance = false): array
     {
         $data = [
             'id' => (int) $p->id, 'kind' => $p->kind, 'version' => (int) $p->version,
@@ -137,6 +179,14 @@ class SiteController extends Controller
         if ($full) {
             $data['body_en'] = $p->body_en;
             $data['body_bn'] = $p->body_bn;
+        }
+        if ($withAcceptance) {
+            // Accepted = this exact policy row (kind + version); a version
+            // bump publishes a new row, so accepted flips back to false
+            // and PolicyGate requires re-acceptance.
+            $data['accepted'] = $acceptance !== null;
+            $data['accepted_at'] = $acceptance?->accepted_at?->toIso8601String();
+            $data['accepted_version'] = $acceptance !== null ? (int) $acceptance->version : null;
         }
 
         return $data;
@@ -163,9 +213,12 @@ class SiteController extends Controller
                 return [
                     'kind' => $p->kind, 'policy_id' => (int) $p->id,
                     'version' => (int) $p->version,
+                    'title_en' => $p->title_en, 'title_bn' => $p->title_bn,
                     'requires_acceptance' => (bool) $p->requires_acceptance,
                     'accepted' => $row !== null,
+                    'accepted_version' => $row !== null ? (int) $row->version : null,
                     'accepted_at' => $row?->accepted_at?->toIso8601String(),
+                    'pending' => (bool) $p->requires_acceptance && $row === null,
                 ];
             })->all();
         } catch (Throwable) {
@@ -173,37 +226,68 @@ class SiteController extends Controller
         }
     }
 
-    /** POST /policies/accept (auth) {kind} or {policy_id}. */
+    /**
+     * POST /policies/accept (auth).
+     *
+     * Shapes: {all: true} or {} — accept every currently published
+     * policy (terms + privacy + refund + any other kind) at its current
+     * version in one call; {kinds: ['terms', …]} — those kinds;
+     * legacy {kind} / {policy_id} — a single policy. Acceptance is
+     * recorded per user + policy row (kind + version), so publishing a
+     * new version requires fresh acceptance (PolicyGate enforces it
+     * for requires_acceptance policies).
+     */
     public function policyAccept(Request $request): JsonResponse
     {
         $v = $request->validate([
+            'all' => ['sometimes', 'boolean'],
+            'kinds' => ['sometimes', 'array', 'max:20'],
+            'kinds.*' => ['string', 'max:64'],
             'kind' => ['nullable', 'string', 'max:64'],
             'policy_id' => ['nullable', 'integer', 'min:1'],
         ]);
-        if (empty($v['kind']) && empty($v['policy_id'])) {
-            throw new ApiException('validation_failed', 422, 'Provide a policy kind or id.', 'নীতিমালার ধরন বা আইডি দিন।');
+
+        if (! empty($v['policy_id'])) {
+            $policies = Policy::query()->where('status', 'published')
+                ->whereKey((int) $v['policy_id'])->get();
+        } else {
+            $kinds = $v['kinds'] ?? (! empty($v['kind']) ? [$v['kind']] : null);
+            $policies = Policy::query()->where('status', 'published')
+                ->when($kinds !== null, fn ($q) => $q->whereIn('kind', $kinds))
+                ->orderByDesc('version')->get()->unique('kind')->values();
+            if ($kinds !== null && $policies->count() !== count(array_unique($kinds))) {
+                $this->notFound('Policy not found.', 'নীতিমালা পাওয়া যায়নি।');
+            }
         }
-        $policy = ! empty($v['policy_id'])
-            ? Policy::query()->where('status', 'published')->find((int) $v['policy_id'])
-            : Policy::query()->where('kind', $v['kind'])->where('status', 'published')->orderByDesc('version')->first();
-        if ($policy === null) {
+        if ($policies->isEmpty()) {
             $this->notFound('Policy not found.', 'নীতিমালা পাওয়া যায়নি।');
         }
 
-        $acceptance = PolicyAcceptance::query()->updateOrCreate(
-            ['user_id' => $request->user()->id, 'policy_id' => $policy->id],
-            [
-                'kind' => $policy->kind, 'version' => $policy->version,
-                'ip_address' => $request->ip(), 'accepted_at' => now(),
-            ],
-        );
-        AuditLogger::log($request, 'policy.accepted', Policy::class, $policy->id, ['kind' => $policy->kind, 'version' => $policy->version]);
+        $acceptances = DB::transaction(function () use ($request, $policies): array {
+            $out = [];
+            foreach ($policies as $policy) {
+                $acceptance = PolicyAcceptance::query()->updateOrCreate(
+                    ['user_id' => $request->user()->id, 'policy_id' => $policy->id],
+                    [
+                        'kind' => $policy->kind, 'version' => $policy->version,
+                        'ip_address' => $request->ip(), 'accepted_at' => now(),
+                    ],
+                );
+                AuditLogger::log($request, 'policy.accepted', Policy::class, $policy->id, ['kind' => $policy->kind, 'version' => $policy->version]);
+                $out[] = [
+                    'kind' => $acceptance->kind, 'version' => (int) $acceptance->version,
+                    'policy_id' => (int) $policy->id,
+                    'accepted_at' => $acceptance->accepted_at?->toIso8601String(),
+                ];
+            }
+
+            return $out;
+        });
 
         return $this->ok('Policy accepted.', 'নীতিমালায় সম্মতি দেওয়া হয়েছে।', [
-            'acceptance' => [
-                'kind' => $acceptance->kind, 'version' => (int) $acceptance->version,
-                'accepted_at' => $acceptance->accepted_at?->toIso8601String(),
-            ],
+            // Legacy single-acceptance shape kept for existing clients.
+            'acceptance' => $acceptances[0],
+            'acceptances' => $acceptances,
             'data' => self::acceptanceStatus((int) $request->user()->id),
         ]);
     }

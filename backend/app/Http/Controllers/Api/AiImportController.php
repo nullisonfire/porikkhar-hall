@@ -16,7 +16,9 @@ use App\Support\QuestionCascade;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -33,6 +35,24 @@ use Throwable;
 class AiImportController extends Controller
 {
     use ControlPlaneHelpers;
+
+    /**
+     * Origin-timeout guardrails (Cloudflare 502 root cause): the
+     * provider call used to allow 60s inside a shared-cPanel request
+     * whose PHP/LSAPI limit is commonly ~30s, so the origin died
+     * mid-request and Cloudflare returned its own 502. Now: input
+     * capped, connect 5s / total 25s, output tokens capped, one retry
+     * on provider 5xx, and every failure is typed JSON.
+     */
+    private const MAX_INPUT_CHARS = 20000;
+
+    private const CONNECT_TIMEOUT_SECONDS = 5;
+
+    private const TIMEOUT_SECONDS = 25;
+
+    private const MAX_OUTPUT_TOKENS = 8192;
+
+    private const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
     /**
      * Generalized AI import kinds => permission required (same permission
@@ -90,12 +110,13 @@ class AiImportController extends Controller
             'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
             'subject_id' => ['required', 'integer', 'min:1', 'exists:subjects,id'],
             'chapter_id' => ['nullable', 'integer', 'min:1', 'exists:chapters,id'],
-            'text' => ['nullable', 'string', 'max:50000'],
+            'text' => ['nullable', 'string', 'max:200000'],
             'image_attachment_id' => ['nullable', 'integer', 'min:1'],
             'count' => ['nullable', 'integer', 'min:1', 'max:50'],
             'difficulty' => ['nullable', Rule::in(['easy', 'medium', 'hard'])],
             'language' => ['nullable', Rule::in(['bn', 'en', 'both'])],
         ]);
+        $this->assertInputSize($v['text'] ?? null);
         if (empty($v['text']) && empty($v['image_attachment_id'])) {
             throw new ApiException('validation_failed', 422, 'Provide text or an image attachment to extract questions from.', 'প্রশ্ন বের করতে টেক্সট বা ছবি দিন।');
         }
@@ -135,21 +156,7 @@ class AiImportController extends Controller
         }
 
         $model = (string) (config('services.gemini.model') ?: 'gemini-2.0-flash');
-        try {
-            $response = Http::timeout(60)
-                ->withHeaders(['x-goog-api-key' => $apiKey, 'Content-Type' => 'application/json'])
-                ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
-                    'contents' => [['parts' => $parts]],
-                    'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0.2],
-                ]);
-        } catch (Throwable) {
-            throw new ApiException('ai_unavailable', 502, 'AI service is unreachable right now.', 'AI সেবা এখন পাওয়া যাচ্ছে না।');
-        }
-        if (! $response->successful()) {
-            throw new ApiException('ai_unavailable', 502, 'AI service returned an error.', 'AI সেবা ত্রুটি দিয়েছে।');
-        }
-
-        $text = (string) $response->json('candidates.0.content.parts.0.text', '');
+        $text = $this->callGemini($parts, $model, $apiKey, 'questions');
         $drafts = $this->parseDrafts($text, $v);
         if ($drafts === []) {
             throw new ApiException('ai_no_questions', 422, 'No valid questions could be extracted.', 'কোনো সঠিক প্রশ্ন বের করা যায়নি।');
@@ -202,7 +209,7 @@ class AiImportController extends Controller
         }
 
         $v = $request->validate([
-            'text' => ['required', 'string', 'min:1', 'max:50000'],
+            'text' => ['required', 'string', 'min:1', 'max:200000'],
             'locale' => ['nullable', Rule::in(['bn', 'en', 'both'])],
             'defaults' => ['nullable', 'array'],
             'track_id' => ['nullable', 'integer', 'min:1'],
@@ -210,6 +217,7 @@ class AiImportController extends Controller
             'subject_id' => ['nullable', 'integer', 'min:1'],
             'chapter_id' => ['nullable', 'integer', 'min:1'],
         ]);
+        $this->assertInputSize($v['text']);
         $locale = $v['locale'] ?? 'both';
 
         // Questions proposals may carry the UI cascade as defaults
@@ -249,21 +257,14 @@ class AiImportController extends Controller
             ."Preferred locale: {$locale}.";
 
         $model = (string) (config('services.gemini.model') ?: 'gemini-2.0-flash');
-        try {
-            $response = Http::timeout(60)
-                ->withHeaders(['x-goog-api-key' => (string) config('services.gemini.api_key'), 'Content-Type' => 'application/json'])
-                ->post("https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent", [
-                    'contents' => [['parts' => [['text' => $prompt], ['text' => $v['text']]]]],
-                    'generationConfig' => ['responseMimeType' => 'application/json', 'temperature' => 0.2],
-                ]);
-        } catch (Throwable) {
-            throw new ApiException('ai_unavailable', 502, 'AI service is unreachable right now.', 'AI সেবা এখন পাওয়া যাচ্ছে না।');
-        }
-        if (! $response->successful()) {
-            throw new ApiException('ai_unavailable', 502, 'AI service returned an error.', 'AI সেবা ত্রুটি দিয়েছে।');
-        }
+        $aiText = $this->callGemini(
+            [['text' => $prompt], ['text' => $v['text']]],
+            $model,
+            (string) config('services.gemini.api_key'),
+            $kind,
+        );
 
-        $decoded = $this->decodeAiJson((string) $response->json('candidates.0.content.parts.0.text', ''));
+        $decoded = $this->decodeAiJson($aiText);
         if ($decoded === null) {
             throw new ApiException('ai_invalid_response', 422,
                 'AI returned invalid JSON. Please try again.',
@@ -307,6 +308,142 @@ class AiImportController extends Controller
                 'import_batch' => $this->serializeBatch($batch, false)],
             201,
         );
+    }
+
+
+    /** Reject oversized input before spending a provider call. */
+    private function assertInputSize(?string $text): void
+    {
+        if ($text === null || $text === '') {
+            return;
+        }
+        $chars = mb_strlen($text);
+        if ($chars > self::MAX_INPUT_CHARS) {
+            throw new ApiException(
+                'ai_input_too_large', 422,
+                'Input is too large for one AI import (max '.self::MAX_INPUT_CHARS.' characters). '
+                    .'Please split it into smaller parts and import them one by one.',
+                'একবারে AI আমদানির জন্য লেখাটি অনেক বড় (সর্বোচ্চ '.self::MAX_INPUT_CHARS.' অক্ষর)। '
+                    .'ছোট ছোট অংশে ভাগ করে একে একে আমদানি করুন।',
+                ['max_chars' => self::MAX_INPUT_CHARS, 'received_chars' => $chars],
+            );
+        }
+    }
+
+    /**
+     * One Gemini generateContent call with origin-safe timeouts.
+     *
+     * Returns the candidate text. Every failure is a typed ApiException
+     * (never an unhandled 500/HTML): ai_timeout (504) when the provider
+     * is too slow, ai_rate_limited (429) on provider quota, and
+     * ai_unavailable (502) otherwise. Provider 5xx and fast connection
+     * failures retry once with backoff; a timeout is never retried
+     * (the time budget is already spent). Failures are logged with
+     * kind/model/status/duration — never the key or payload.
+     *
+     * @param  list<array<string, mixed>>  $parts
+     */
+    private function callGemini(array $parts, string $model, string $apiKey, string $kind): string
+    {
+        // Best-effort: give PHP enough room for the 25s provider budget
+        // plus parsing, where the host allows raising the limit.
+        try {
+            $limit = (int) ini_get('max_execution_time');
+            if ($limit > 0 && $limit < 35 && function_exists('set_time_limit')) {
+                @set_time_limit(35);
+            }
+        } catch (Throwable) {
+        }
+
+        $url = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent";
+        $payload = [
+            'contents' => [['parts' => $parts]],
+            'generationConfig' => [
+                'responseMimeType' => 'application/json',
+                'temperature' => 0.2,
+                'maxOutputTokens' => self::MAX_OUTPUT_TOKENS,
+            ],
+        ];
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $started = microtime(true);
+            try {
+                $response = Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
+                    ->timeout(self::TIMEOUT_SECONDS)
+                    ->withHeaders(['x-goog-api-key' => $apiKey, 'Content-Type' => 'application/json'])
+                    ->post($url, $payload);
+            } catch (ConnectionException $e) {
+                $durationMs = (int) round((microtime(true) - $started) * 1000);
+                $isTimeout = str_contains(strtolower($e->getMessage()), 'timed out')
+                    || str_contains($e->getMessage(), 'cURL error 28');
+                Log::warning('AI import provider connection failed', [
+                    'kind' => $kind, 'model' => $model, 'attempt' => $attempt,
+                    'timeout' => $isTimeout, 'duration_ms' => $durationMs,
+                ]);
+                if ($isTimeout) {
+                    throw new ApiException('ai_timeout', 504,
+                        'AI service took too long to respond. Please try again with less text.',
+                        'AI সেবা সাড়া দিতে অনেক সময় নিয়েছে। কম লেখা দিয়ে আবার চেষ্টা করুন।',
+                        ['kind' => $kind]);
+                }
+                if ($attempt === 0) {
+                    usleep(300_000);
+                    continue;
+                }
+                throw new ApiException('ai_unavailable', 502,
+                    'AI service is unreachable right now.',
+                    'AI সেবা এখন পাওয়া যাচ্ছে না।', ['kind' => $kind]);
+            } catch (Throwable $e) {
+                Log::warning('AI import provider call failed', [
+                    'kind' => $kind, 'model' => $model, 'attempt' => $attempt,
+                    'error' => $e->getMessage(),
+                ]);
+                throw new ApiException('ai_unavailable', 502,
+                    'AI service is unreachable right now.',
+                    'AI সেবা এখন পাওয়া যাচ্ছে না।', ['kind' => $kind]);
+            }
+
+            $durationMs = (int) round((microtime(true) - $started) * 1000);
+            if ($response->successful()) {
+                $text = (string) $response->json('candidates.0.content.parts.0.text', '');
+                if ($text === '') {
+                    $reason = (string) ($response->json('candidates.0.finishReason')
+                        ?? $response->json('promptFeedback.blockReason') ?? 'empty');
+                    Log::warning('AI import empty candidate', [
+                        'kind' => $kind, 'model' => $model, 'reason' => $reason,
+                        'duration_ms' => $durationMs,
+                    ]);
+                    throw new ApiException('ai_invalid_response', 422,
+                        'AI returned no usable content. Please try again with clearer material.',
+                        'AI ব্যবহারযোগ্য কিছু দেয়নি। পরিষ্কার উপকরণ দিয়ে আবার চেষ্টা করুন।',
+                        ['kind' => $kind, 'reason' => $reason]);
+                }
+
+                return $text;
+            }
+
+            Log::warning('AI import provider error', [
+                'kind' => $kind, 'model' => $model, 'attempt' => $attempt,
+                'status' => $response->status(), 'duration_ms' => $durationMs,
+            ]);
+            if ($response->status() >= 500 && $attempt === 0) {
+                usleep(300_000);
+                continue;
+            }
+            if ($response->status() === 429) {
+                throw new ApiException('ai_rate_limited', 429,
+                    'AI service quota is exhausted right now. Please try again later.',
+                    'AI সেবার কোটা এখন শেষ। পরে আবার চেষ্টা করুন।',
+                    ['kind' => $kind, 'provider_status' => 429]);
+            }
+            throw new ApiException('ai_unavailable', 502,
+                'AI service returned an error.',
+                'AI সেবা ত্রুটি দিয়েছে।',
+                ['kind' => $kind, 'provider_status' => $response->status()]);
+        }
+
+        // Unreachable: the loop always returns or throws.
+        throw new ApiException('ai_unavailable', 502, 'AI service is unreachable right now.', 'AI সেবা এখন পাওয়া যাচ্ছে না।');
     }
 
     private function assertKindPermission(Request $request, string $kind): void
@@ -725,12 +862,19 @@ class AiImportController extends Controller
         if ($signer === null) {
             throw new ApiException('storage_not_configured', 501, 'File storage is not configured yet.', 'ফাইল সংরক্ষণ এখনো চালু হয়নি।');
         }
+        if ((int) ($attachment->size_bytes ?? 0) > self::MAX_IMAGE_BYTES) {
+            throw new ApiException('ai_input_too_large', 422,
+                'Image is too large for AI import (max 5 MB). Please upload a smaller image.',
+                'AI আমদানির জন্য ছবিটি অনেক বড় (সর্বোচ্চ 5 MB)। ছোট ছবি আপলোড করুন।',
+                ['max_bytes' => self::MAX_IMAGE_BYTES]);
+        }
         try {
-            $response = Http::timeout(30)->get($signer->presignGet($attachment->r2_key, 300));
+            $response = Http::connectTimeout(self::CONNECT_TIMEOUT_SECONDS)
+                ->timeout(10)->get($signer->presignGet($attachment->r2_key, 300));
         } catch (Throwable) {
             throw new ApiException('ai_unavailable', 502, 'Could not read the uploaded image.', 'আপলোড করা ছবি পড়া যায়নি।');
         }
-        if (! $response->successful() || strlen($response->body()) > 10 * 1024 * 1024) {
+        if (! $response->successful() || strlen($response->body()) > self::MAX_IMAGE_BYTES) {
             throw new ApiException('validation_failed', 422, 'Image could not be read or is too large.', 'ছবি পড়া যায়নি বা অনেক বড়।');
         }
 

@@ -237,6 +237,200 @@ class ExamController extends Controller
     }
 
     /**
+     * GET /exams/scheduled — scheduled/model exams for the viewer:
+     * upcoming + open (like /available) PLUS finished ones they took
+     * part in, so answers/result/rank stay reachable after the window.
+     * Staff also see finished exams they did not take.
+     */
+    public function scheduledIndex(Request $request): JsonResponse
+    {
+        $perPage = max(1, min((int) $request->query('per_page', 20), 50));
+        $user = $request->user();
+        $staff = $user->isAdmin();
+
+        $paginator = Exam::query()
+            ->where('status', 'active')
+            ->whereIn('mode', ['scheduled', 'model_test'])
+            ->where(function ($q) use ($user, $staff): void {
+                $q->where(fn ($w) => $w->whereNull('ends_at')->orWhere('ends_at', '>=', now()));
+                if ($staff) {
+                    $q->orWhereNotNull('id');
+                } else {
+                    $q->orWhereIn('id', ExamAttempt::query()
+                        ->where('user_id', $user->id)->whereNotNull('exam_id')
+                        ->select('exam_id'));
+                }
+            })
+            ->orderByRaw('ends_at IS NULL, ends_at DESC')
+            ->orderByDesc('id')
+            ->paginate($perPage);
+
+        return response()->json([
+            'data' => collect($paginator->items())
+                ->map(fn (Exam $exam) => $this->exams->serializeScheduled($exam, $user))
+                ->all(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ]);
+    }
+
+    private function scheduledExam(int $id): Exam
+    {
+        $exam = Exam::query()->find($id);
+        if ($exam === null || $exam->status !== 'active'
+            || ! in_array($exam->mode, ['scheduled', 'model_test'], true)) {
+            throw new ApiException('exam_not_found', 404, 'Exam not found.', 'পরীক্ষাটি পাওয়া যায়নি।');
+        }
+
+        return $exam;
+    }
+
+    private function participated(Exam $exam, int $userId): bool
+    {
+        return ExamAttempt::query()
+            ->where('exam_id', $exam->id)->where('user_id', $userId)->exists();
+    }
+
+    /**
+     * GET /exams/scheduled/{id} — detail: window, own attempts, result
+     * and rank (visible immediately), review release countdown. A
+     * finished exam's detail is participant/staff only. No answers here.
+     */
+    public function scheduledShow(Request $request, int $id): JsonResponse
+    {
+        $exam = $this->scheduledExam($id);
+        $user = $request->user();
+        if (ExamService::windowFinished($exam)
+            && ! $user->isAdmin()
+            && ! $this->participated($exam, (int) $user->id)) {
+            throw new ApiException(
+                'review_participant_only', 403,
+                'Only participants can view this finished exam.',
+                'শুধু অংশগ্রহণকারীরা এই শেষ হওয়া পরীক্ষা দেখতে পারবে।',
+            );
+        }
+
+        return response()->json(['exam' => $this->exams->serializeScheduled($exam, $user)]);
+    }
+
+    /**
+     * GET /exams/scheduled/{id}/review — correct answers + explanations
+     * + own choices. Release rule: participants only after the window
+     * finishes (before that: 403 review_not_available with the release
+     * time and NO answer keys anywhere); staff anytime (own attempt, a
+     * chosen ?attempt_id=, or the fixed question set); non-participants
+     * are blocked even after the window.
+     */
+    public function scheduledReview(Request $request, int $id): JsonResponse
+    {
+        $request->validate(['attempt_id' => ['nullable', 'integer', 'min:1']]);
+        $exam = $this->scheduledExam($id);
+        $user = $request->user();
+        $staff = $user->isAdmin();
+        $review = ExamService::reviewState($exam);
+
+        if (! $staff) {
+            if (! $this->participated($exam, (int) $user->id)) {
+                throw new ApiException(
+                    'review_participant_only', 403,
+                    'Only participants can view the answers for this exam.',
+                    'শুধু অংশগ্রহণকারীরা এই পরীক্ষার উত্তর দেখতে পারবে।',
+                );
+            }
+            if (! $review['available']) {
+                throw new ApiException(
+                    'review_not_available', 403,
+                    'Answers will be available after the exam window ends.',
+                    'পরীক্ষার সময় শেষ হলে উত্তর দেখা যাবে।',
+                    [
+                        'review_available_at' => $review['available_at'],
+                        'server_now' => now()->toIso8601String(),
+                    ],
+                );
+            }
+        }
+
+        // Pick the attempt to review: staff may target any attempt of
+        // this exam; otherwise the viewer's best graded attempt, else
+        // their latest attempt (abandoned choices still show post-window).
+        $attempt = null;
+        if ($staff && $request->filled('attempt_id')) {
+            $attempt = ExamAttempt::query()
+                ->where('exam_id', $exam->id)
+                ->find((int) $request->query('attempt_id'));
+            if ($attempt === null) {
+                throw new ApiException('attempt_not_found', 404, 'Attempt not found.', 'প্রচেষ্টাটি পাওয়া যায়নি।');
+            }
+        } else {
+            $result = $this->exams->resultAndRank($exam, (int) $user->id);
+            if ($result !== null) {
+                $attempt = ExamAttempt::query()->find($result['attempt_id']);
+            }
+            $attempt ??= ExamAttempt::query()
+                ->where('exam_id', $exam->id)->where('user_id', $user->id)
+                ->orderByDesc('id')->first();
+            if ($attempt !== null && $attempt->isExpired()) {
+                $attempt = $this->exams->expireIfNeeded($attempt);
+            }
+        }
+
+        $detail = $this->exams->serializeScheduled($exam, $user);
+        if ($attempt !== null) {
+            $serialized = $this->exams->serializeAttempt($attempt, forceReview: true);
+
+            return response()->json([
+                'exam' => $detail,
+                'attempt' => $serialized,
+                'questions' => $serialized['questions'],
+                'result' => $detail['result'],
+                'rank' => $detail['rank'],
+                'review_available' => true,
+                'review_available_at' => null,
+            ]);
+        }
+
+        // Staff with no attempt of their own: the fixed question set
+        // (pooled exams have per-attempt sets; pass ?attempt_id= there).
+        $questions = $exam->questions()->with('options')->get()
+            ->map(fn (Question $q): array => [
+                'id' => (int) $q->id,
+                'type' => $q->type,
+                'difficulty' => $q->difficulty,
+                'subject_id' => $q->subject_id !== null ? (int) $q->subject_id : null,
+                'chapter_id' => $q->chapter_id !== null ? (int) $q->chapter_id : null,
+                'body_en' => $q->body_en,
+                'body_bn' => $q->body_bn,
+                'marks' => (float) $q->marks,
+                'negative_marks' => (float) $q->negative_marks,
+                'options' => $q->options->map(fn (QuestionOption $o): array => [
+                    'id' => (int) $o->id, 'body_en' => $o->body_en, 'body_bn' => $o->body_bn,
+                    'is_correct' => (bool) $o->is_correct,
+                ])->values()->all(),
+                'selected_option_ids' => [],
+                'selected_numeric_answer' => null,
+                'correct_option_ids' => $q->options->where('is_correct', true)
+                    ->pluck('id')->map(fn ($i) => (int) $i)->values()->all(),
+                'correct_numeric_answer' => $q->numeric_answer !== null ? (float) $q->numeric_answer : null,
+                'explanation_en' => $q->explanation_en,
+                'explanation_bn' => $q->explanation_bn,
+            ])->all();
+
+        return response()->json([
+            'exam' => $detail,
+            'attempt' => null,
+            'questions' => $questions,
+            'result' => $detail['result'],
+            'rank' => $detail['rank'],
+            'review_available' => true,
+            'review_available_at' => null,
+        ]);
+    }
+
+    /**
      * GET /exams/{id}/leaderboard — best graded attempt per student.
      * Privacy: display name only (no email, no user id). 403 when the
      * exam has leaderboards disabled, 404 when missing/not active.
@@ -304,9 +498,18 @@ class ExamController extends Controller
     }
 
 
-    /** GET /favourites */
+    /** GET /favourites (?ids_only=1 = every favourited question id,
+     *  for consistent favourite state in exam/result without the
+     *  50-row page cap hiding older favourites) */
     public function favouritesIndex(Request $request): JsonResponse
     {
+        if ($request->boolean('ids_only')) {
+            $ids = Favourite::query()->where('user_id', $request->user()->id)
+                ->orderByDesc('id')->limit(5000)->pluck('question_id')
+                ->map(fn ($id) => (int) $id)->all();
+
+            return response()->json(['data' => $ids, 'question_ids' => $ids]);
+        }
         $perPage = max(1, min((int) $request->query('per_page', 20), 50));
 
         $paginator = Favourite::query()

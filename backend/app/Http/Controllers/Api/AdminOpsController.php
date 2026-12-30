@@ -802,7 +802,7 @@ class AdminOpsController extends Controller {
         return response()->json(['data'=>collect($p->items())->map(fn($a)=>$this->serializeAnnouncement($a))->all(),'meta'=>$this->meta($p)]);
     }
     public function announcementsStore(Request $request): JsonResponse {
-        $data=$request->validate($this->announcementRules());
+        $data=$this->normalizeAnnouncementType($request->validate($this->announcementRules()));
         $this->assertAnnouncementShape($data);
         $a=Announcement::create($data);
         AuditLogger::log($request,'announcement.created',Announcement::class,$a->id,['target_type'=>$a->target_type]);
@@ -810,7 +810,7 @@ class AdminOpsController extends Controller {
     }
     public function announcementsUpdate(Request $request,int $id): JsonResponse {
         $a=Announcement::query()->find($id) ?? $this->notFound('Announcement not found.','ঘোষণা পাওয়া যায়নি।');
-        $data=$request->validate($this->announcementRules(true));
+        $data=$this->normalizeAnnouncementType($request->validate($this->announcementRules(true)));
         $this->assertAnnouncementShape(array_merge($a->only(['target_type','target_role','target_level_id','published_at','ends_at']),$data));
         $a->forceFill($data)->save();
         AuditLogger::log($request,'announcement.updated',Announcement::class,$a->id,[]);
@@ -831,7 +831,15 @@ class AdminOpsController extends Controller {
             'target_role'=>['sometimes','nullable',Rule::in(['student','admin','root'])],
             'target_level_id'=>['sometimes','nullable','integer','min:1','exists:levels,id'],
             'display_type'=>['sometimes',Rule::in(['banner','modal','ticker'])],
+            // `type` is an accepted alias of display_type on write and
+            // is mirrored back on every announcement payload.
+            'type'=>['sometimes',Rule::in(['banner','modal','ticker'])],
             'is_important'=>['sometimes','boolean']];
+    }
+    private function normalizeAnnouncementType(array $data): array {
+        if (isset($data['type']) && !isset($data['display_type'])) $data['display_type']=$data['type'];
+        unset($data['type']);
+        return $data;
     }
     private function assertAnnouncementShape(array $d): void {
         $type=$d['target_type']??'all';
@@ -847,7 +855,8 @@ class AdminOpsController extends Controller {
             'is_active'=>(bool)$a->is_active,'published_at'=>$a->published_at?->toIso8601String(),'ends_at'=>$a->ends_at?->toIso8601String(),
             'target_type'=>$a->target_type??'all','target_role'=>$a->target_role,
             'target_level_id'=>$a->target_level_id!==null?(int)$a->target_level_id:null,
-            'display_type'=>$a->display_type??'banner','is_important'=>(bool)($a->is_important??false),
+            'display_type'=>$a->display_type??'banner','type'=>$a->display_type??'banner',
+            'is_important'=>(bool)($a->is_important??false),
             'created_at'=>$a->created_at?->toIso8601String()];
     }
 
@@ -987,6 +996,9 @@ class AdminOpsController extends Controller {
             'updated_at'=>$s->updated_at?->toIso8601String()]);
     }
     public function settingsUpdate(Request $request,string $key): JsonResponse {
+        // Appearance (snowfall) is root-only (see RootAppearanceController).
+        if (str_starts_with($key,'appearance.') && !$request->user()?->isRoot())
+            throw new ApiException('forbidden',403,'Only root can change platform appearance.','শুধু রুট প্ল্যাটফর্মের চেহারা বদলাতে পারে।');
         // Registry allowlist only; secrets never live in system_settings (S-18).
         if (self::secretShaped($key))
             throw new ApiException('setting_forbidden',422,'Secret values cannot be stored as settings. Use environment configuration.','গোপন মান সেটিং হিসেবে রাখা যাবে না। এনভায়রনমেন্ট কনফিগারেশন ব্যবহার করুন।');

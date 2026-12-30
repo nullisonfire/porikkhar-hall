@@ -31,7 +31,13 @@ export function ExamSetupPage() {
   const tree = useSoftFetch('/catalog/tree');
   const site = useSoftFetch('/site');
   const scheduled = useSoftFetch('/exams/available?per_page=10');
-  const tracks: Rec[] = tree.data ? unwrapList(tree.data).items : [];
+  const allTracks: Rec[] = tree.data ? unwrapList(tree.data).items : [];
+  // Hide tracks with zero published questions (QA: empty ICAB track
+  // offered, then eligible=0). Counts ride the tree payload; when a
+  // count is absent (older API) keep the track rather than hiding all.
+  const hasQuestions = (x: Rec) => x.questions_count === undefined
+    || x.questions_count === null || num(x.questions_count) > 0;
+  const tracks = allTracks.filter(hasQuestions);
 
   const [trackId, setTrackId] = useState(params.get('track') ?? '');
   const [levelId, setLevelId] = useState(params.get('level') ?? '');
@@ -57,7 +63,8 @@ export function ExamSetupPage() {
   const eligibleSeq = useRef(0);
 
   const track = tracks.find((x) => str(x.id) === trackId) ?? tracks[0];
-  const levels: Rec[] = Array.isArray(track?.levels) ? track.levels as Rec[] : [];
+  const levels: Rec[] = (Array.isArray(track?.levels) ? track.levels as Rec[] : [])
+    .filter(hasQuestions);
   const level = levels.find((x) => str(x.id) === levelId) ?? levels[0];
   const subjects: Rec[] = Array.isArray(level?.subjects) ? level.subjects as Rec[] : [];
   const subject = subjects.find((x) => str(x.id) === subjectId);
@@ -79,6 +86,9 @@ export function ExamSetupPage() {
   useEffect(() => {
     if (!me || !level) return;
     const seq = ++eligibleSeq.current;
+    // Never carry a stale count across a cascade change: reset to
+    // unknown/checking immediately, the debounced fetch refills it.
+    setEligible(null); setLocked(0);
     setEligibleState('checking');
     const timer = window.setTimeout(() => {
       const qs = new URLSearchParams();
@@ -108,7 +118,7 @@ export function ExamSetupPage() {
 
   if (tree.failed) return <ErrorState error={new ApiError('x', 'error.network', 0)} onRetry={tree.reload} />;
   if (tree.loading) return <Skeleton rows={5} variant="cards" />;
-  if (!tracks.length) return <EmptyState icon="layers" />;
+  if (!tracks.length) return <EmptyState icon="layers" titleKey="setup.noQuestionsYet" bodyKey="setup.eligibleNone" />;
 
   function applyPreset(n: number, minutes: number) {
     setCount(n); setDuration(minutes); setDurationTouched(true);
@@ -214,7 +224,8 @@ export function ExamSetupPage() {
                   onChange={(e) => { setLevelId(e.target.value); setSubjectId(''); setChapterIds(new Set()); }}>
                   {levels.map((x) => (
                     <option key={str(x.id)} value={str(x.id)}>
-                      {localized(x, 'name', locale)}{x.is_free === true ? ` · ${t('common.free')}` : ''}
+                      {localized(x, 'name', locale)}{x.is_free === true
+                        ? ` · ${t('common.free')}` : ` · ${t('setup.premiumLevel')}`}
                     </option>
                   ))}
                 </select>
@@ -224,7 +235,9 @@ export function ExamSetupPage() {
                   onChange={(e) => { setSubjectId(e.target.value); setChapterIds(new Set()); }}>
                   <option value="">{t('setup.allSubjects')}</option>
                   {subjects.map((x) => (
-                    <option key={str(x.id)} value={str(x.id)}>{localized(x, 'name', locale)}</option>
+                    <option key={str(x.id)} value={str(x.id)} disabled={!hasQuestions(x)}>
+                      {localized(x, 'name', locale)}{hasQuestions(x) ? '' : ` · ${t('setup.noQuestionsYet')}`}
+                    </option>
                   ))}
                 </select>
               </Field>
@@ -247,6 +260,7 @@ export function ExamSetupPage() {
                     const on = chapterIds.has(str(c.id));
                     return (
                       <Button key={str(c.id)} size="sm" variant={chip(on)}
+                        disabled={!hasQuestions(c)}
                         aria-pressed={on} icon={on ? 'check' : undefined}
                         onClick={() => setChapterIds((cur) => {
                           const next = new Set(cur);
@@ -395,6 +409,16 @@ export function ExamSetupPage() {
                 {eligible !== null && eligible === 0 && locked === 0 && (
                   <p className="field-error" role="alert">{t('setup.eligibleNone')}</p>
                 )}
+                {eligible !== null && eligible === 0 && locked > 0 && (
+                  <p className="field-error" role="alert">
+                    {t('setup.eligibleAllLocked')}{' '}
+                    <button type="button" className="link-btn"
+                      onClick={() => navigate('/plans')}>{t('nav.plans')}</button>
+                  </p>
+                )}
+                {(count < 1 || count > 200) && (
+                  <p className="field-error" role="alert">{t('setup.countInvalid')}</p>
+                )}
                 {eligible !== null && locked > 0 && (
                   <p className="u-small u-text-2">
                     {t('setup.eligibleLocked', { count: fmt(locale, locked) })}
@@ -421,7 +445,8 @@ export function ExamSetupPage() {
               })}
             </p>
             <Button type="submit" size="lg" icon="play" loading={busy} className="u-full u-mt-4"
-              disabled={eligible === 0}>
+              disabled={eligible === 0 || count < 1 || count > 200
+                || eligibleState === 'checking'}>
               {t('setup.start')}
             </Button>
           </section>

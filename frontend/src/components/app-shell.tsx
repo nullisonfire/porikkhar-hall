@@ -6,13 +6,14 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api } from '../lib/api';
-import { can, localized, str, unwrapList, unwrapRecord } from '../lib/adapters';
+import { can, str, unwrapList, unwrapRecord } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { formatNumber } from '../i18n/messages';
 import { Icon } from './icons';
 import { Avatar, SlideDrawer } from './ui';
 import { Brand, LangThemeToggles, logout, usePathname } from './shells';
+import { AnnouncementSurfaces, MaintenanceAdminBanner } from './surfaces';
 import type { NavGroup, NavItem } from './shells';
 
 export const STUDENT_NAV: NavGroup[] = [
@@ -21,6 +22,7 @@ export const STUDENT_NAV: NavGroup[] = [
     { href: '/catalog', labelKey: 'nav.classes', icon: 'bookOpen' },
     { href: '/exam/setup', labelKey: 'nav.freeExam', icon: 'target' },
     { href: '/scheduled', labelKey: 'nav.scheduled', icon: 'calendar' },
+    { href: '/leaderboard', labelKey: 'nav.leaderboard', icon: 'trophy' },
   ] },
   { titleKey: 'nav.group.practice', items: [
     { href: '/question-bank', labelKey: 'nav.qbank', icon: 'database' },
@@ -137,6 +139,7 @@ export const ROOT_NAV: NavGroup[] = [
     { href: '/root/audit', labelKey: 'adm.sec.audit', icon: 'list', permissions: ['view_audit_logs'] },
   ] },
   { titleKey: 'adm.group.governance', items: [
+    { href: '/root/appearance', labelKey: 'adm.sec.appearance', icon: 'type', rootOnly: true },
     { href: '/root/danger', labelKey: 'adm.sec.danger', icon: 'alert', rootOnly: true },
   ] },
 ];
@@ -203,40 +206,6 @@ function usePlanChip(): { label: string; href: string } | null {
     return () => { live = false; };
   }, [me, locale, t]);
   return label ? { label, href: '/plans' } : null;
-}
-
-function AnnouncementBanner() {
-  const { t, locale, navigate } = useApp();
-  const [item, setItem] = useState<Rec | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    api<unknown>('/catalog/announcements?per_page=1')
-      .then((d) => {
-        if (!live) return;
-        const first = unwrapList(d).items[0] as Rec | undefined;
-        if (first && sessionStorage.getItem(`ph-ann-${str(first.id)}`) !== '1') setItem(first);
-      })
-      .catch(() => undefined);
-    return () => { live = false; };
-  }, []);
-  if (!item || dismissed) return null;
-  const title = localized(item, 'title', locale);
-  if (!title) return null;
-  return (
-    <div className="announce-banner" role="status">
-      <Icon name="megaphone" size={20} />
-      <p><strong>{t('shell.announcement')}:</strong> {title}{' '}
-        <a href="/announcements" onClick={(e) => { e.preventDefault(); navigate('/announcements'); }}>
-          {t('common.viewAll')}
-        </a>
-      </p>
-      <button type="button" className="icon-btn" aria-label={t('shell.dismiss')}
-        onClick={() => { sessionStorage.setItem(`ph-ann-${str(item.id)}`, '1'); setDismissed(true); }}>
-        <Icon name="x" size={18} />
-      </button>
-    </div>
-  );
 }
 
 export type ConsoleKind = 'student' | 'admin' | 'root';
@@ -386,7 +355,8 @@ export function AppShell({ kind, titleKey, unread, badges, children }: {
           )}
         </div>
         <main id="main" className={`shell-content${kind !== 'student' ? ' console-dense' : ''}`} tabIndex={-1}>
-          {kind === 'student' && <AnnouncementBanner />}
+          {kind === 'student' && <AnnouncementSurfaces />}
+          {kind !== 'student' && <MaintenanceAdminBanner />}
           {children}
         </main>
       </div>

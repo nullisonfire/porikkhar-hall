@@ -21,10 +21,13 @@ import {
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
+import { MaintenanceScreen } from '../components/surfaces';
+import { parseMaintenance } from '../lib/site-config';
+import { fontFaceCss, safeFamily, safeFontUrl } from '../lib/appearance';
 
 // --- Security center ------------------------------------------------------------------
 function SecurityOverview() {
-  const { t } = useApp();
+  const { t, locale } = useApp();
   const [data, setData] = useState<Rec | null>(null);
   const [error, setError] = useState<unknown>(null);
   const load = () => {
@@ -61,10 +64,8 @@ function SecurityOverview() {
           <div className="ds-list">
             {recent.map((e) => (
               <div key={str(e.id)} className="ds-list-row">
-                <Badge tone={e.severity === 'critical' ? 'danger' : e.severity === 'warning' ? 'warning' : 'neutral'}>
-                  {str(e.severity)}
-                </Badge>
-                <span className="mono u-grow">{str(e.type)}</span>
+                <StatusBadge value={e.severity} />
+                <span className="u-grow">{localized(e, 'title', locale) || localized(e, 'label', locale)}</span>
                 <span className="u-text-2 u-small">{str(e.ip_address)}</span>
                 <DateCell value={e.created_at} />
               </div>
@@ -224,7 +225,10 @@ function SecuritySessions() {
       <TableSection endpoint="/admin/security/sessions" searchParam="q" emptyIcon="users" reloadKey={reloadKey}
         columns={[
           { key: 'user', labelKey: 'admin.customer', render: (r) => <PersonCell rec={r.user} fallback={r.user_id} /> },
+          { key: 'device_label', labelKey: 'adm.sec2.device', render: (r) => str(r.device_label) || '—' },
           { key: 'ip_address', labelKey: 'adm.ip' },
+          { key: 'bound_ip', labelKey: 'adm.sec2.boundIp', render: (r) => (
+            <span className="mono">{str(r.bound_ip) || '—'}</span>) },
           { key: 'user_agent', labelKey: 'adm.userAgent', render: (r) => str(r.user_agent).slice(0, 70) },
           { key: 'fingerprint', labelKey: 'adm.sec2.fingerprint',
             render: (r) => <span className="mono">{str(r.fingerprint).slice(0, 12)}…</span> },
@@ -239,9 +243,83 @@ function SecuritySessions() {
   );
 }
 
+// --- Session-binding settings (security.* registry keys) ---------------------
+function SessionBindingSettings() {
+  const { t, refreshSite } = useApp();
+  const { variant } = useConsole();
+  const { run, busy } = useAction();
+  const [values, setValues] = useState<Record<string, string | boolean> | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const load = () => {
+    setError(null);
+    api<unknown>('/admin/site-settings')
+      .then((d) => {
+        const next: Record<string, string | boolean> = {};
+        for (const r of unwrapList(d).items) {
+          const key = str(r.key);
+          if (!key.startsWith('security.')) continue;
+          next[key] = r.type === 'bool' ? r.value === true || r.value === 1 : str(r.value);
+        }
+        setValues(next);
+      })
+      .catch((e: unknown) => setError(e));
+  };
+  useEffect(load, []);
+  if (error) {
+    return (error instanceof ApiError && error.status === 403)
+      ? <div className="alert warn" role="alert"><Icon name="lock" size={18} />{t('adm.sec2.bindingNoPerm')}</div>
+      : <Unavailable error={error} onRetry={load} />;
+  }
+  if (!values) return <Skeleton rows={3} />;
+  const toggles: { key: string; labelKey: MessageKey }[] = [
+    { key: 'security.device_binding', labelKey: 'adm.sec2.deviceBinding' },
+    { key: 'security.ua_binding', labelKey: 'adm.sec2.uaBinding' },
+    { key: 'security.ip_change_logout', labelKey: 'adm.sec2.ipLogout' },
+  ];
+  const save = async () => {
+    const settings: Rec = {};
+    for (const { key } of toggles) settings[key] = values[key] === true;
+    settings['security.ip_tolerance'] = str(values['security.ip_tolerance']) || 'strict';
+    if (await run(() => api('/admin/site-settings',
+      { method: 'PUT', body: { settings } }), 'common.savedOk')) {
+      await refreshSite();
+      load();
+    }
+  };
+  return (
+    <section className="ds-panel">
+      <h3 className="ds-panel-title">{t('adm.sec2.bindingTitle')}</h3>
+      <p className="u-text-2 u-small u-mt-2 u-mb-4">{t('adm.sec2.bindingHint')}</p>
+      <div className="u-stack-4">
+        {toggles.map(({ key, labelKey }) => (
+          <div key={key} className="u-row">
+            <Switch checked={values[key] === true} label={t(labelKey)}
+              onChange={(on) => setValues((c) => ({ ...(c ?? {}), [key]: on }))} />
+            <strong>{t(labelKey)}</strong>
+            <span className="u-text-2 mono u-small">{key}</span>
+          </div>
+        ))}
+        <Field labelKey="adm.sec2.ipTolerance">
+          <select value={str(values['security.ip_tolerance']) || 'strict'}
+            onChange={(e) => setValues((c) => ({
+              ...(c ?? {}), 'security.ip_tolerance': e.target.value,
+            }))}>
+            <option value="strict">{t('adm.sec2.toleranceStrict')}</option>
+            <option value="subnet24">{t('adm.sec2.toleranceSubnet')}</option>
+          </select>
+        </Field>
+      </div>
+      <Button variant={variant} icon="check" loading={busy} className="u-mt-4"
+        onClick={() => void save()}>
+        {t('common.save')}
+      </Button>
+    </section>
+  );
+}
+
 export function SecuritySection() {
-  const { t } = useApp();
-  const [tab, setTab] = useState<'overview' | 'events' | 'logins' | 'ip' | 'hijack' | 'sessions' | 'client'>('overview');
+  const { t, locale } = useApp();
+  const [tab, setTab] = useState<'overview' | 'events' | 'logins' | 'ip' | 'hijack' | 'sessions' | 'binding' | 'client'>('overview');
   return (
     <div>
       <Tabs idPrefix="adm-security" value={tab} onChange={setTab} ariaLabel={t('adm.sec.security')}
@@ -252,6 +330,7 @@ export function SecuritySection() {
           { value: 'ip', label: t('adm.sec2.ipRules'), icon: 'ban' },
           { value: 'hijack', label: t('adm.sec2.hijack'), icon: 'shieldAlert' },
           { value: 'sessions', label: t('adm.sec2.sessions'), icon: 'users' },
+          { value: 'binding', label: t('adm.sec2.bindingTab'), icon: 'shield' },
           { value: 'client', label: t('adm.sec2.clientErrors'), icon: 'alert' },
         ]} />
       <TabPanel idPrefix="adm-security" value={tab} className="u-mt-4">
@@ -261,11 +340,10 @@ export function SecuritySection() {
             filters={[{ param: 'severity', labelKey: 'adm.severity',
               options: statusOptions(['info', 'warning', 'critical']) }]}
             columns={[
-              { key: 'type', labelKey: 'adm.eventType', render: (r) => <span className="mono">{str(r.type)}</span> },
+              { key: 'type', labelKey: 'adm.eventType', render: (r) => (
+                <span>{localized(r, 'title', locale) || localized(r, 'label', locale)}</span>) },
               { key: 'severity', labelKey: 'adm.severity', render: (r) => (
-                <Badge tone={r.severity === 'critical' ? 'danger' : r.severity === 'warning' ? 'warning' : 'neutral'}>
-                  {str(r.severity)}
-                </Badge>) },
+                <StatusBadge value={r.severity} />) },
               { key: 'user', labelKey: 'admin.customer', render: (r) => <PersonCell rec={r.user} fallback={r.user_id} /> },
               { key: 'ip_address', labelKey: 'adm.ip' },
               { key: 'meta', labelKey: 'adm.audit.meta', render: (r) => prettyJson(r.meta).slice(0, 90) },
@@ -290,6 +368,7 @@ export function SecuritySection() {
         {tab === 'ip' && <IpRules />}
         {tab === 'hijack' && <HijackReports />}
         {tab === 'sessions' && <SecuritySessions />}
+        {tab === 'binding' && <SessionBindingSettings />}
         {tab === 'client' && (
           <TableSection endpoint="/admin/security/client-errors" searchParam="q" emptyIcon="alert" dateRange
             columns={[
@@ -305,13 +384,24 @@ export function SecuritySection() {
 }
 
 // --- Maintenance -------------------------------------------------------------------------
+/** ISO instant -> datetime-local wall-clock value in the browser zone. */
+function toLocalInput(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function MaintenanceSection() {
-  const { t } = useApp();
+  const { t, refreshSite, site } = useApp();
   const { variant, toast } = useConsole();
   const { run, busy } = useAction();
   const [form, setForm] = useState<Record<string, string>>(
     { message_bn: '', message_en: '', starts_at: '', ends_at: '' });
   const [enabled, setEnabled] = useState(false);
+  const [active, setActive] = useState(false);
+  const [timezone, setTimezone] = useState('Asia/Dhaka');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const load = () => {
@@ -320,9 +410,11 @@ export function MaintenanceSection() {
       .then((d) => {
         const m = unwrapRecord(d, 'maintenance', 'data');
         setEnabled(m.enabled === true || m.enabled === 1);
+        setActive(m.active === true);
+        if (str(m.timezone)) setTimezone(str(m.timezone));
         setForm({
           message_bn: str(m.message_bn), message_en: str(m.message_en),
-          starts_at: str(m.starts_at).slice(0, 16), ends_at: str(m.ends_at).slice(0, 16),
+          starts_at: toLocalInput(str(m.starts_at)), ends_at: toLocalInput(str(m.ends_at)),
         });
       })
       .catch((e: unknown) => setError(e))
@@ -339,7 +431,11 @@ export function MaintenanceSection() {
         ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
       },
     }), 'common.savedOk');
-    if (ok) toast(enabled ? t('adm.maint.on') : t('adm.maint.off'), enabled ? 'warning' : 'success');
+    if (ok) {
+      toast(enabled ? t('adm.maint.on') : t('adm.maint.off'), enabled ? 'warning' : 'success');
+      await refreshSite();
+      load();
+    }
   };
   if (error) return <Unavailable error={error} onRetry={load} />;
   if (loading) return <Skeleton rows={3} />;
@@ -347,7 +443,13 @@ export function MaintenanceSection() {
     <section className="ds-panel prose">
       <div className={`alert ${enabled ? 'warn' : 'ok'}`} role="status">
         <Icon name="wrench" size={18} />{enabled ? t('adm.maint.on') : t('adm.maint.off')}
+        {enabled && (
+          <Badge tone={active ? 'danger' : 'warning'}>
+            {t(active ? 'adm.maint.activeNow' : 'adm.maint.scheduled')}
+          </Badge>
+        )}
       </div>
+      <p className="u-text-2 u-small">{t('adm.maint.timezoneHint', { tz: timezone })}</p>
       <p className="u-text-2 u-small">{t('adm.maint.hint')}</p>
       <div className="u-row u-mt-4 u-mb-4">
         <Switch checked={enabled} onChange={setEnabled} label={t('adm.maint.toggle')} />
@@ -374,6 +476,17 @@ export function MaintenanceSection() {
       <Button variant={variant} icon="check" loading={busy} onClick={() => void save()}>
         {t('common.save')}
       </Button>
+      <h3 className="ds-panel-title u-mt-6">{t('adm.maint.preview')}</h3>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.maint.previewHint')}</p>
+      <div className="maintenance-preview">
+        <MaintenanceScreen preview maintenance={parseMaintenance({
+          enabled, active: enabled,
+          message_bn: form.message_bn, message_en: form.message_en,
+          starts_at: form.starts_at ? new Date(form.starts_at).toISOString() : null,
+          ends_at: form.ends_at ? new Date(form.ends_at).toISOString() : null,
+          server_time: site.maintenance.serverTime, timezone,
+        })} />
+      </div>
     </section>
   );
 }
@@ -641,8 +754,15 @@ export function FlagsSection() {
 }
 
 // --- Site settings / branding ------------------------------------------------------------------------
+const SITE_JSON_EXAMPLES: Record<string, string> = {
+  'site.footer_links': '[{"label_bn":"ব্লগ","label_en":"Blog","url":"https://example.com"}]',
+  'site.social_links': '[{"label_bn":"ফেসবুক","label_en":"Facebook","url":"https://facebook.com/yourpage"}]',
+  'landing.faq': '[{"question_bn":"প্রশ্ন?","question_en":"Question?","answer_bn":"উত্তর","answer_en":"Answer"}]',
+  'landing.features': '[{"title_bn":"শিরোনাম","title_en":"Title","body_bn":"বিবরণ","body_en":"Body","icon":"target"}]',
+};
+
 export function SiteSettingsSection() {
-  const { t, locale } = useApp();
+  const { t, locale, refreshSite } = useApp();
   const { variant, toast } = useConsole();
   const { run, busy } = useAction();
   const [rows, setRows] = useState<Rec[] | null>(null);
@@ -680,14 +800,18 @@ export function SiteSettingsSection() {
       } else settings[key] = v === '' ? null : v;
     }
     if (await run(() => api('/admin/site-settings',
-      { method: 'PUT', body: { settings } }), 'common.savedOk')) load();
+      { method: 'PUT', body: { settings } }), 'common.savedOk')) {
+      await refreshSite();
+      load();
+    }
   };
   if (error) return <Unavailable error={error} onRetry={load} />;
   if (!rows) return <Skeleton rows={4} variant="table" />;
   const groups = [...new Set(rows.map((r) => str(r.group) || str(r.key).split('.')[0]))];
   return (
     <div>
-      <p className="u-text-2 u-small u-mb-4">{t('adm.site.hint')}</p>
+      <p className="u-text-2 u-small u-mb-2">{t('adm.site.hint')}</p>
+      <p className="u-text-2 u-small u-mb-4">{t('adm.site.roundTripHint')}</p>
       {groups.map((group) => {
         const groupRows = rows.filter((r) => (str(r.group) || str(r.key).split('.')[0]) === group);
         return (
@@ -706,6 +830,8 @@ export function SiteSettingsSection() {
                     </div>
                   );
                 }
+                const isEnum = str(r.type).startsWith('enum:');
+                const enumOptions = isEnum ? str(r.type).slice(5).split(',') : [];
                 return (
                   <label key={key} className="field">
                     <span>{label} <span className="u-text-2 mono">{key}</span>{' '}
@@ -713,17 +839,42 @@ export function SiteSettingsSection() {
                         {r.is_public ? t('adm.site.public') : t('adm.site.private')}
                       </Badge>
                     </span>
-                    {r.type === 'text' || r.type === 'array' ? (
-                      <textarea value={str(values[key])} rows={r.type === 'array' ? 5 : 3}
-                        className={r.type === 'array' ? 'mono' : undefined}
-                        placeholder={r.type === 'array' ? t('adm.site.jsonHint') : undefined}
-                        onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))} />
+                    {isEnum ? (
+                      <select value={str(values[key])}
+                        onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))}>
+                        {enumOptions.map((o) => <option key={o} value={o}>{o}</option>)}
+                      </select>
+                    ) : r.type === 'text' || r.type === 'array' ? (
+                      <>
+                        <textarea value={str(values[key])} rows={r.type === 'array' ? 5 : 3}
+                          className={r.type === 'array' ? 'mono' : undefined}
+                          placeholder={r.type === 'array' ? t('adm.site.jsonHint') : undefined}
+                          onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))} />
+                        {SITE_JSON_EXAMPLES[key] && (
+                          <span className="field-hint mono u-break-anywhere">
+                            {t('adm.site.jsonExample')} {SITE_JSON_EXAMPLES[key]}
+                          </span>
+                        )}
+                      </>
+                    ) : r.type === 'color' ? (
+                      <span className="u-row">
+                        <input type="color" aria-label={label}
+                          value={/^#[0-9a-fA-F]{6}$/.test(str(values[key])) ? str(values[key]) : '#000000'}
+                          onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))} />
+                        <input type="text" className="mono" value={str(values[key])}
+                          placeholder={str(r.default)}
+                          onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))} />
+                      </span>
                     ) : (
                       <input
-                        type={r.type === 'color' ? 'color' : r.type === 'email' ? 'email'
+                        type={r.type === 'email' ? 'email'
                           : r.type === 'int' ? 'number' : r.type === 'datetime' ? 'datetime-local' : 'text'}
-                        value={str(values[key])}
-                        onChange={(e) => setValues((c) => ({ ...c, [key]: e.target.value }))} />
+                        value={r.type === 'datetime' ? toLocalInput(str(values[key])) : str(values[key])}
+                        onChange={(e) => setValues((c) => ({
+                          ...c,
+                          [key]: r.type === 'datetime' && e.target.value
+                            ? new Date(e.target.value).toISOString() : e.target.value,
+                        }))} />
                     )}
                   </label>
                 );
@@ -740,7 +891,7 @@ export function SiteSettingsSection() {
 
 // --- Landing content CMS --------------------------------------------------------------------------------
 export function ContentSection() {
-  const { t, locale } = useApp();
+  const { t } = useApp();
   const { variant } = useConsole();
   const crud = useCrud('content-blocks');
   const [creating, setCreating] = useState(false);
@@ -769,9 +920,12 @@ export function ContentSection() {
         columns={[
           { key: 'key', labelKey: 'adm.key', render: (r) => <span className="mono">{str(r.key)}</span> },
           { key: 'section', labelKey: 'adm.content.section' },
-          { key: 'title', labelKey: 'common.titleEn', render: (r) => (
-            <span><strong>{localized(r, 'title', locale)}</strong>
-              <Subline>{localized(r, 'body', locale).slice(0, 110)}</Subline></span>) },
+          { key: 'title_en', labelKey: 'common.titleEn', render: (r) => (
+            <span><strong>{str(r.title_en) || '—'}</strong>
+              <Subline>{str(r.body_en).slice(0, 110)}</Subline></span>) },
+          { key: 'title_bn', labelKey: 'common.titleBn', render: (r) => (
+            <span><strong>{str(r.title_bn) || '—'}</strong>
+              <Subline>{str(r.body_bn).slice(0, 110)}</Subline></span>) },
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
           { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={r.is_active} /> },
         ]}
@@ -842,7 +996,7 @@ function AcceptancesModal({ policy, onClose }: { policy: Rec; onClose: () => voi
 }
 
 export function PoliciesSection() {
-  const { t, locale } = useApp();
+  const { t } = useApp();
   const { variant, can, confirm } = useConsole();
   const crud = useCrud('policies');
   const { run } = useAction();
@@ -891,7 +1045,9 @@ export function PoliciesSection() {
         )}
         columns={[
           { key: 'kind', labelKey: 'adm.policy.kind', render: (r) => <Badge tone="accent">{str(r.kind)}</Badge> },
-          { key: 'title', labelKey: 'common.titleEn', render: (r) => <strong>{localized(r, 'title', locale)}</strong> },
+          { key: 'title_en', labelKey: 'common.titleEn', render: (r) => (
+            <span><strong>{str(r.title_en) || '—'}</strong>
+              <Subline>{str(r.title_bn)}</Subline></span>) },
           { key: 'version', labelKey: 'adm.version', render: (r) => <NumCell value={r.version} /> },
           { key: 'status', labelKey: 'common.status' },
           { key: 'requires_acceptance', labelKey: 'adm.policy.requiresAcceptance',
@@ -1257,5 +1413,280 @@ export function DangerSection() {
         </Modal>
       )}
     </section>
+  );
+}
+
+// --- Appearance: platform fonts + snowfall (root only) ------------------------------------
+// Backend contract (RootAppearanceController): GET/POST /admin/root/fonts,
+// POST /admin/root/fonts/{id}/activate|deactivate, DELETE .../{id},
+// GET/PUT /admin/root/appearance. Upload/delete are step-up confirmed: a
+// stale session answers 403 step_up_required and we retry with password.
+
+type FontLang = 'bn' | 'en';
+
+export function AppearanceSection() {
+  const { t, locale, refreshSite } = useApp();
+  const { isRoot, toast, confirm } = useConsole();
+  const [fonts, setFonts] = useState<Record<FontLang, Rec[]>>({ bn: [], en: [] });
+  const [defaults, setDefaults] = useState<Rec>({});
+  const [snow, setSnow] = useState(false);
+  const [density, setDensity] = useState<'light' | 'medium'>('light');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState('');
+  const [names, setNames] = useState<Record<FontLang, string>>({ bn: '', en: '' });
+  const [files, setFiles] = useState<Record<FontLang, File | null>>({ bn: null, en: null });
+  const [stepUp, setStepUp] = useState<((password: string) => Promise<boolean>) | null>(null);
+  const [password, setPassword] = useState('');
+  const [passwordFailed, setPasswordFailed] = useState(false);
+
+  const load = () => {
+    setError(null); setLoading(true);
+    Promise.all([
+      api<Rec>('/admin/root/fonts'),
+      api<Rec>('/admin/root/appearance'),
+    ]).then(([fontRes, appRes]) => {
+      const grouped = (fontRes.fonts ?? {}) as Rec;
+      setFonts({
+        bn: Array.isArray(grouped.bn) ? grouped.bn as Rec[] : [],
+        en: Array.isArray(grouped.en) ? grouped.en as Rec[] : [],
+      });
+      setDefaults((fontRes.defaults ?? {}) as Rec);
+      const appearance = unwrapRecord(appRes, 'appearance', 'data');
+      setSnow(appearance.snowfall_enabled === true);
+      setDensity(appearance.snowfall_density === 'medium' ? 'medium' : 'light');
+    }).catch((e: unknown) => setError(e))
+      .finally(() => setLoading(false));
+  };
+  useEffect(load, []);
+
+  // Preview faces for every listed font (not just the active ones).
+  useEffect(() => {
+    const css = (['bn', 'en'] as FontLang[]).flatMap((lang) => fonts[lang].map((f) => {
+      const family = safeFamily(f.family);
+      const url = safeFontUrl(f.url);
+      if (!family || !url) return '';
+      return fontFaceCss({
+        bn: { family, url, format: str(f.format) || null, isDefault: false },
+        en: { family: 'Inter', url: null, format: null, isDefault: true },
+      });
+    })).filter(Boolean).join('\n');
+    let style = document.getElementById('ph-font-previews') as HTMLStyleElement | null;
+    if (css) {
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'ph-font-previews';
+        document.head.appendChild(style);
+      }
+      style.textContent = css;
+    } else if (style) style.remove();
+    return () => { document.getElementById('ph-font-previews')?.remove(); };
+  }, [fonts]);
+
+  if (!isRoot) {
+    return <EmptyState icon="lock" titleKey="adm.app.title" bodyKey="adm.app.rootOnly" />;
+  }
+  if (error) return <Unavailable error={error} onRetry={load} />;
+  if (loading) return <Skeleton rows={4} variant="cards" />;
+
+  /** Run a mutation; on step_up_required, ask for the password and retry. */
+  const runStepUp = async (
+    key: string,
+    fn: (password?: string) => Promise<unknown>,
+  ): Promise<boolean> => {
+    setBusy(key);
+    try {
+      await fn();
+      toast(t('common.doneOk'));
+      setStepUp(null);
+      load();
+      await refreshSite();
+      return true;
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'step_up_required') {
+        setPasswordFailed(false);
+        setStepUp(() => async (pw: string) => {
+          setBusy(key);
+          try {
+            await fn(pw);
+            toast(t('common.doneOk'));
+            setStepUp(null);
+            load();
+            await refreshSite();
+            return true;
+          } catch (e2) {
+            if (e2 instanceof ApiError && e2.code === 'step_up_required') {
+              setPasswordFailed(true);
+            } else {
+              toast(e2 instanceof ApiError ? t(e2.messageKey) : t('common.error.body'), 'danger');
+              setStepUp(null);
+            }
+            return false;
+          } finally { setBusy(''); setPassword(''); }
+        });
+      } else {
+        toast(e instanceof ApiError ? t(e.messageKey) : t('common.error.body'), 'danger');
+      }
+      return false;
+    } finally { setBusy(''); }
+  };
+
+  const upload = (lang: FontLang) => {
+    const file = files[lang];
+    if (!file) return;
+    void runStepUp(`upload-${lang}`, async (pw) => {
+      const form = new FormData();
+      form.append('language', lang);
+      if (names[lang].trim()) form.append('name', names[lang].trim());
+      form.append('font', file);
+      if (pw) form.append('current_password', pw);
+      await api('/admin/root/fonts', { method: 'POST', body: form, timeoutMs: 60_000 });
+      setFiles((c) => ({ ...c, [lang]: null }));
+      setNames((c) => ({ ...c, [lang]: '' }));
+    });
+  };
+
+  const fontColumn = (lang: FontLang) => {
+    const def = (defaults[lang] ?? {}) as Rec;
+    const sampleKey = lang === 'bn' ? 'adm.app.sampleBn' : 'adm.app.sampleEn';
+    return (
+      <Panel titleKey={lang === 'bn' ? 'adm.app.bnFonts' : 'adm.app.enFonts'}>
+        <p className="u-text-2 u-small u-mb-4">
+          {t('adm.app.defaultFont', { name: lang === 'bn' ? 'Hind Siliguri' : 'Inter' })}
+          {def.is_default === false && (
+            <> · <Badge tone="success">{t('adm.app.activeNow')}: {str(def.name)}</Badge></>
+          )}
+        </p>
+        {fonts[lang].length === 0
+          ? <p className="u-text-2 u-small">{t('adm.app.noFonts')}</p>
+          : (
+            <div className="ds-list">
+              {fonts[lang].map((f) => {
+                const family = safeFamily(f.family) ?? undefined;
+                const active = f.is_active === true;
+                return (
+                  <article key={str(f.id)} className="ds-list-row u-stack-2">
+                    <p className="u-row">
+                      <strong>{str(f.name)}</strong>
+                      {active && <Badge tone="success" icon="checkCircle">{t('adm.app.activeNow')}</Badge>}
+                      <span className="font-preview-meta">
+                        {str(f.format).toUpperCase()} · {formatNumber(locale, Math.round(Number(f.size_bytes) / 1024))} KB
+                      </span>
+                    </p>
+                    <p className="font-preview" style={{ fontFamily: family ? `"${family}"` : undefined }}>
+                      {t(sampleKey)}
+                    </p>
+                    <p className="u-row">
+                      {active ? (
+                        <Button variant="secondary" size="sm" icon="rotateCcw"
+                          loading={busy === `deactivate-${str(f.id)}`}
+                          onClick={() => void runStepUp(`deactivate-${str(f.id)}`,
+                            () => api(`/admin/root/fonts/${str(f.id)}/deactivate`, { method: 'POST', body: {} }))}>
+                          {t('adm.app.deactivate')}
+                        </Button>
+                      ) : (
+                        <Button variant="secondary" size="sm" icon="check"
+                          loading={busy === `activate-${str(f.id)}`}
+                          onClick={() => void runStepUp(`activate-${str(f.id)}`,
+                            () => api(`/admin/root/fonts/${str(f.id)}/activate`, { method: 'POST', body: {} }))}>
+                          {t('adm.app.activate')}
+                        </Button>
+                      )}
+                      <Button variant="danger" size="sm" icon="trash" disabled={active}
+                        loading={busy === `delete-${str(f.id)}`}
+                        onClick={async () => {
+                          if (await confirm('adm.app.deleteFontConfirm')) {
+                            void runStepUp(`delete-${str(f.id)}`, (pw) => api(
+                              `/admin/root/fonts/${str(f.id)}`,
+                              { method: 'DELETE', body: pw ? { current_password: pw } : {} },
+                            ));
+                          }
+                        }}>
+                        {t('common.delete')}
+                      </Button>
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        <div className="u-mt-4">
+          <Field labelKey="adm.app.fontName">
+            <input value={names[lang]} maxLength={120}
+              onChange={(e) => setNames((c) => ({ ...c, [lang]: e.target.value }))} />
+          </Field>
+          <Field labelKey="adm.app.fontFile">
+            <input type="file" accept=".woff2,.woff,.ttf,.otf"
+              onChange={(e) => setFiles((c) => ({ ...c, [lang]: e.target.files?.[0] ?? null }))} />
+          </Field>
+          <Button icon="upload" disabled={!files[lang]}
+            loading={busy === `upload-${lang}`} onClick={() => upload(lang)}>
+            {t('adm.app.upload')}
+          </Button>
+        </div>
+      </Panel>
+    );
+  };
+
+  const saveSnow = (enabled: boolean, dens: 'light' | 'medium') => {
+    setSnow(enabled); setDensity(dens);
+    void runStepUp('snow', () => api('/admin/root/appearance', {
+      method: 'PUT',
+      body: { snowfall_enabled: enabled, snowfall_density: dens },
+    }));
+  };
+
+  return (
+    <div className="u-stack-6">
+      <Panel titleKey="adm.app.fontsTitle">
+        <p className="u-text-2 u-small">{t('adm.app.fontsBody')}</p>
+      </Panel>
+      <div className="grid cols-2">
+        {fontColumn('bn')}
+        {fontColumn('en')}
+      </div>
+      <Panel titleKey="adm.app.snowTitle">
+        <p className="u-text-2 u-small u-mb-4">{t('adm.app.snowBody')}</p>
+        <div className="u-row u-mb-4">
+          <Switch checked={snow} onChange={(v) => saveSnow(v, density)}
+            label={t('adm.app.snowToggle')} />
+          <strong>{t('adm.app.snowToggle')}</strong>
+          <Icon name="snowflake" size={18} />
+        </div>
+        <Field labelKey="adm.app.snowDensity">
+          <SegmentedControl value={density} ariaLabel={t('adm.app.snowDensity')}
+            onChange={(v) => saveSnow(snow, v as 'light' | 'medium')}
+            options={[
+              { value: 'light', label: t('adm.app.snowLight') },
+              { value: 'medium', label: t('adm.app.snowMedium') },
+            ]} />
+        </Field>
+      </Panel>
+      {stepUp && (
+        <Modal open onClose={() => { setStepUp(null); setPasswordFailed(false); }}
+          titleKey="adm.stepUp.title">
+          <p className="u-text-2">{t('adm.stepUp.body')}</p>
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            if (password) { setPasswordFailed(false); void stepUp(password); }
+          }}>
+            <Field labelKey="auth.password"
+              error={passwordFailed ? t('adm.stepUp.failed') : undefined}>
+              <input type="password" required autoComplete="current-password"
+                value={password} onChange={(e) => setPassword(e.target.value)} />
+            </Field>
+            <div className="u-row u-mt-4">
+              <Button type="submit" icon="check" loading={busy !== ''}>
+                {t('common.save')}
+              </Button>
+              <Button variant="secondary"
+                onClick={() => { setStepUp(null); setPasswordFailed(false); }}>
+                {t('common.cancel')}
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
   );
 }

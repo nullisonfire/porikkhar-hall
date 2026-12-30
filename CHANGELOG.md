@@ -8,6 +8,62 @@ move them under the version heading when tagging.
 
 ## [Unreleased]
 
+### Added (root appearance + scheduled review, 2026-12-29)
+- Root console → Appearance & fonts (root only): Bangla/English font
+  columns — upload woff2/woff/ttf/otf (extension + mime + magic-byte +
+  5 MB validated, random names, R2 public URL or public disk), preview
+  sample text, one active per language, delete inactive (active
+  protected), step-up on upload/delete. Active fonts apply
+  platform-wide via @font-face (font-display: swap) + --font-bn/--font-en;
+  defaults Hind Siliguri / Inter. New migration: platform_fonts.
+  Deploy note: public-disk fonts need `php artisan storage:link` once
+  (or set R2_PUBLIC_URL so fonts live on R2).
+- Snowfall toggle + density (light/medium) in the same root section:
+  canvas overlay platform-wide, pointer-events none, capped flakes,
+  pauses on hidden tab, off under prefers-reduced-motion/Save-Data.
+  Persisted in public settings; generic settings writes reject
+  appearance.* for non-root.
+- Scheduled/model answer review: finished exams stay in the
+  participant's /scheduled list; /scheduled/:id detail shows result +
+  rank immediately and a live countdown to answer release; after the
+  window, participants see correct answers, explanations and their own
+  choices (staff anytime, non-participants blocked). Before release no
+  answer keys leak anywhere — wrong-questions/mastery/drill now also
+  withhold unreleased scheduled answers. Result page shows the
+  countdown instead of a misleading review while withheld.
+
+### Fixed (QA + support batch, 2026-12-29)
+- Session: two-signal binding — IP rotation / browser UA updates with a
+  matching device cookie no longer sign users out (signed-in UI but
+  Start exam "log in again", reload signed out); copied sessions without
+  the device cookie still reject. Public bootstrap endpoints never nuke
+  a session; any 401 clears the signed-in UI; CSRF fetch deduped.
+  Device cookie is host-only unless SESSION_DOMAIN matches the host,
+  Secure only on real HTTPS requests.
+- Support privacy: "My conversations" is caller-scoped for staff too
+  (`?scope=all` + manage_support for the inbox view). Realtime: WS +
+  always-on polling fallback both directions (student page + admin
+  inbox), live thread list/unread, polling marks read. Attachments
+  serialize type/name/size + signed URL (image/video/audio preview,
+  download always); video uploads allowed. Voice: insecure-context /
+  no-device / busy / denied messages bn/en with how-to-enable. Closed
+  threads disable the composer for staff too; quick replies staff-only
+  on others' threads.
+- Exam setup hides zero-question tracks/levels, resets stale eligible
+  counts, marks paid levels, validates question count; favourites share
+  one optimistic store (exam/result/favourites); submit dialog Total,
+  accuracy labelled attempted vs overall, breakdown includes skipped,
+  plural grammar (1 mark/question/day) bn/en.
+- Analytics answered excludes skipped (same definition as dashboard),
+  chart falls back to recent graded days; admin/root count labels match
+  definitions; audit auth.login deduped within a minute.
+- Catalog search filtered count + empty state; header hamburger hidden
+  on desktop (1920 crowding), disabled buttons look disabled, sidebar
+  head/foot never clip; Free plan shows Current/disabled; duplicate
+  empty states removed; drill count capped to available; admin users
+  table header/date/avatar alignment; footer year without grouping;
+  contact validation before captcha; Leaderboard in nav (/leaderboard).
+
 ### Added
 - Upgrade build: original-UI port (landing, catalog drill-down, student
   dashboard/exam/results/support, admin/root/security consoles), control

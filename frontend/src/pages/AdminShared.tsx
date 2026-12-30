@@ -114,7 +114,7 @@ export function BoolBadge({ value }: { value: unknown }) {
 export function DateCell({ value }: { value: unknown }) {
   const { locale } = useApp();
   if (!value) return <span className="u-text-2">{'—'}</span>;
-  return <span className="num">{formatDate(locale, value)}</span>;
+  return <span className="num date-cell">{formatDate(locale, value)}</span>;
 }
 
 export function MoneyCell({ value }: { value: unknown }) {
@@ -445,15 +445,18 @@ export function pickerRows(rows: Rec[], value: string): Rec[] {
   return [{ id: value, name_en: `#${value}`, name_bn: `#${value}` }, ...rows];
 }
 
-export function Picker({ labelKey, rows, value, onChange, required, allKey }: {
+export function Picker({ labelKey, rows, value, onChange, required, allKey, disabled, placeholderKey }: {
   labelKey: MessageKey; rows: Rec[]; value: string;
   onChange: (v: string) => void; required?: boolean; allKey?: MessageKey;
+  disabled?: boolean; placeholderKey?: MessageKey;
 }) {
   const { t, locale } = useApp();
   return (
     <Field labelKey={labelKey}>
-      <select value={value} required={required} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{t(allKey ?? 'common.select')}</option>
+      <select value={value} required={required} disabled={disabled}
+        aria-disabled={disabled || undefined}
+        onChange={(e) => onChange(e.target.value)}>
+        <option value="">{t(placeholderKey ?? allKey ?? 'common.select')}</option>
         {pickerRows(rows, value).map((r) => (
           <option key={str(r.id)} value={str(r.id)}>{localized(r, 'name', locale) || str(r.id)}</option>
         ))}
@@ -473,21 +476,57 @@ export function CascadePicker({ value, onChange, depth = 4, requiredSubject }: {
   const levels = useOptions('levels');
   const subjects = useOptions('subjects');
   const chapters = useOptions('chapters');
-  const fLevels = value.track_id ? levels.filter((l) => str(l.track_id) === value.track_id) : levels;
-  const fSubjects = value.level_id ? subjects.filter((s) => str(s.level_id) === value.level_id) : subjects;
-  const fChapters = value.subject_id ? chapters.filter((c) => str(c.subject_id) === value.subject_id) : chapters;
+  // Strict cascade: children only ever list rows under the chosen parent,
+  // and stay disabled (with a "select parent first" placeholder) until
+  // the parent is picked — no invalid combination is reachable, and the
+  // untouched state shows no pre-filled wrong options.
+  const fLevels = value.track_id
+    ? levels.filter((l) => str(l.track_id) === value.track_id) : [];
+  const fSubjects = value.level_id
+    ? subjects.filter((s) => str(s.level_id) === value.level_id) : [];
+  const fChapters = value.subject_id
+    ? chapters.filter((c) => str(c.subject_id) === value.subject_id) : [];
+  // Prefilled values (question editor) may carry a subject/chapter whose
+  // parents were not derived yet: fill track/level from the loaded rows
+  // once, so the gated selects unlock with the correct ancestry.
+  const derivedFor = useRef('');
+  useEffect(() => {
+    const signature = `${value.track_id}/${value.level_id}/${value.subject_id}/${value.chapter_id}`;
+    if (derivedFor.current === signature) return;
+    let { track_id, level_id } = value;
+    if (value.subject_id && !level_id) {
+      const subject = subjects.find((x) => str(x.id) === value.subject_id);
+      if (subject) level_id = str(subject.level_id);
+    }
+    if (level_id && !track_id) {
+      const level = levels.find((x) => str(x.id) === level_id);
+      if (level) track_id = str(level.track_id);
+    }
+    if (track_id !== value.track_id || level_id !== value.level_id) {
+      derivedFor.current = `${track_id}/${level_id}/${value.subject_id}/${value.chapter_id}`;
+      onChange({ ...value, track_id, level_id });
+    } else if (subjects.length && levels.length) {
+      derivedFor.current = signature;
+    }
+  }, [value, subjects, levels, onChange]);
   return (
     <div className="grid cols-2">
       <Picker labelKey="adm.track" rows={tracks} value={value.track_id}
         onChange={(v) => onChange({ track_id: v, level_id: '', subject_id: '', chapter_id: '' })} />
       <Picker labelKey="adm.level" rows={fLevels} value={value.level_id}
+        disabled={!value.track_id}
+        placeholderKey={!value.track_id ? 'adm.cascade.selectTrackFirst' : undefined}
         onChange={(v) => onChange({ ...value, level_id: v, subject_id: '', chapter_id: '' })} />
       {depth >= 3 && (
-        <Picker labelKey="adm.subject" rows={fSubjects} value={value.subject_id} required={requiredSubject}
+        <Picker labelKey="adm.subject" rows={fSubjects} value={value.subject_id}
+          required={requiredSubject} disabled={!value.level_id}
+          placeholderKey={!value.level_id ? 'adm.cascade.selectLevelFirst' : undefined}
           onChange={(v) => onChange({ ...value, subject_id: v, chapter_id: '' })} />
       )}
       {depth >= 4 && (
         <Picker labelKey="adm.chapter" rows={fChapters} value={value.chapter_id}
+          disabled={!value.subject_id}
+          placeholderKey={!value.subject_id ? 'adm.cascade.selectSubjectFirst' : undefined}
           onChange={(v) => onChange({ ...value, chapter_id: v })} />
       )}
     </div>

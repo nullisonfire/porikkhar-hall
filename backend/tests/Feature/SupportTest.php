@@ -118,8 +118,15 @@ class SupportTest extends TestCase
         $bodies = collect($poll->json('data'))->pluck('body')->all();
         $this->assertContains('We are checking your payment now.', $bodies);
 
-        // Admin list includes other users' conversations.
-        $list = $this->actingAs($admin)->getJson('/api/support/conversations');
+        // "My conversations" is caller-scoped even for staff (privacy);
+        // other users' threads need explicit scope=all.
+        $mine = $this->actingAs($admin)->getJson('/api/support/conversations');
+        $mine->assertOk();
+        $this->assertNotContains(
+            $conversationId,
+            collect($mine->json('data'))->pluck('id')->all(),
+        );
+        $list = $this->actingAs($admin)->getJson('/api/support/conversations?scope=all');
         $list->assertOk();
         $this->assertContains(
             $conversationId,

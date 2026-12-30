@@ -27,17 +27,20 @@ interface Msg {
 }
 const parseMsg = (m: Rec): Msg => ({
   id: str(m.id), senderId: str(m.sender_id ?? m.senderId), body: str(m.body),
-  createdAt: str(m.created_at),
-  attachmentId: str(m.attachment_id),
+  // WS frames use camelCase, REST snake_case — accept both or live
+  // messages render with no date/attachment.
+  createdAt: str(m.created_at ?? m.createdAt),
+  attachmentId: str(m.attachment_id ?? m.attachmentId),
   attachment: (m.attachment && typeof m.attachment === 'object')
-    ? m.attachment as Rec : null,
-  readAt: str(m.read_at),
+    ? m.attachment as Rec
+    : (m.attachment_url ? { download_url: m.attachment_url } : null),
+  readAt: str(m.read_at ?? m.readAt),
 });
 
 const CANNED: MessageKey[] = [
   'support.canned1', 'support.canned2', 'support.canned3', 'support.canned4',
 ];
-const ATTACH_TYPES = 'image/jpeg,image/png,image/webp,image/gif,application/pdf,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm';
+const ATTACH_TYPES = 'image/jpeg,image/png,image/webp,image/gif,application/pdf,audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm,video/mp4,video/webm,video/quicktime';
 
 /** Help / FAQ / contact — same real FAQ copy as the landing page. */
 function FaqSection() {
@@ -73,8 +76,9 @@ function FaqSection() {
 export function SupportPage() {
   const { t, locale, me, navigate, online } = useApp();
   const [toasts, push] = useToasts();
-  const isStaff = !!me && (me.user.role === 'root' || me.user.role === 'admin'
+  const canManageSupport = !!me && (me.user.role === 'root'
     || me.permissions.includes('manage_support') || me.permissions.includes('*'));
+  const isStaff = canManageSupport;
   const [conversations, setConversations] = useState<Rec[] | null>(null);
   const [activeId, setActiveId] = useState('');
   const [messages, setMessages] = useState<Msg[]>([]);
@@ -113,7 +117,9 @@ export function SupportPage() {
   }, []);
 
   const loadConversations = useCallback(async (selectFirst = false) => {
-    const data = await api<unknown>('/support/conversations?per_page=50');
+    // My conversations = mine only, even for staff (privacy). Staff
+    // inbox lives in the admin console / explicit scope=all.
+    const data = await api<unknown>('/support/conversations?scope=mine&per_page=50');
     const list = unwrapList(data).items;
     setConversations(list);
     if (selectFirst && list.length) {
@@ -126,6 +132,11 @@ export function SupportPage() {
   useEffect(() => {
     if (!me) return;
     loadConversations(true).catch(() => setConversations([]));
+    // Thread list + unread badges stay live without reload.
+    const id = window.setInterval(() => {
+      if (!document.hidden) void loadConversations().catch(() => undefined);
+    }, 10000);
+    return () => window.clearInterval(id);
   }, [me, loadConversations]);
 
   // Thread load + realtime/polling per active conversation.
@@ -150,8 +161,13 @@ export function SupportPage() {
         merge(unwrapList(data).items.map(parseMsg));
         failures = 0;
       } catch { failures += 1; }
-      if (!cancelled && !isLive) {
-        pollTimer = window.setTimeout(poll, Math.max(3000, backoffMs(failures, 3000, 30000)));
+      if (!cancelled) {
+        // Polling fallback runs ALWAYS, not only when the socket is
+        // down: a connected-but-silent relay (broadcast misconfigured)
+        // previously hid the other side's replies until reload.
+        // Live socket = slower safety poll; no socket = fast poll.
+        const base = isLive ? 8000 : 3000;
+        pollTimer = window.setTimeout(poll, Math.max(base, backoffMs(failures, base, 30000)));
       }
     };
 
@@ -195,15 +211,16 @@ export function SupportPage() {
               const raw = (frame.message && typeof frame.message === 'object')
                 ? frame.message as Rec
                 : (frame.id !== undefined && frame.body !== undefined ? frame : null);
-              if (raw) { merge([parseMsg(raw)]); setTyping(false); }
+              if (raw) { merge([parseMsg(raw)]); setTyping(false); void loadConversations().catch(() => undefined); }
             }
           } catch { /* ignore malformed frames */ }
         };
         ws.onclose = () => {
-          if (!cancelled) { isLive = false; setLive(false); void poll(); }
+          if (!cancelled) { isLive = false; setLive(false); }
         };
         ws.onerror = () => ws?.close();
-      } catch { void poll(); }
+      } catch { /* polling below covers it */ }
+      if (!cancelled) void poll();
     })();
 
     return () => {
@@ -270,6 +287,9 @@ export function SupportPage() {
 
   async function toggleVoice() {
     if (recording) { recorderRef.current?.stop(); return; }
+    if (!window.isSecureContext) {
+      push(t('support.voiceInsecure'), 'warning'); return;
+    }
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       push(t('support.voiceUnsupported'), 'warning'); return;
     }
@@ -301,7 +321,13 @@ export function SupportPage() {
       setRecording(true); setRecordSecs(0);
       recordTimer.current = window.setInterval(
         () => setRecordSecs((s) => s + 1), 1000);
-    } catch { push(t('support.voiceDenied'), 'danger'); }
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      push(t(name === 'NotFoundError' || name === 'OverconstrainedError'
+        ? 'support.voiceNoDevice'
+        : name === 'NotReadableError' ? 'support.voiceBusy'
+          : 'support.voiceDenied'), 'danger');
+    }
   }
 
   async function createConversation(e: FormEvent) {
@@ -351,9 +377,13 @@ export function SupportPage() {
             {t('support.newChat')}
           </Button>
         )} />
-      {isStaff && (
+      {canManageSupport && (
         <div className="alert info" role="status">
-          <Icon name="users" size={18} /><span>{t('support.inboxNote')}</span>
+          <Icon name="users" size={18} /><span className="u-grow">{t('support.inboxNote')}</span>
+          <Button size="sm" variant="secondary"
+            onClick={() => navigate(me?.user.role === 'root' ? '/root/support' : '/admin/support')}>
+            {t('support.openInbox')}
+          </Button>
         </div>
       )}
       {showNew && (
@@ -381,7 +411,7 @@ export function SupportPage() {
           </div>
           {conversations === null ? <Skeleton rows={4} />
             : sortedConversations.length === 0 ? (
-              <EmptyState icon="message" titleKey="support.title" bodyKey="support.empty"
+              <EmptyState icon="message" titleKey="support.conversations" bodyKey="support.empty"
                 action={(
                   <Button icon="plus" onClick={() => setShowNew(true)}>
                     {t('support.newChat')}
@@ -455,23 +485,29 @@ export function SupportPage() {
                   {m.body && <span className="u-break-anywhere">{m.body}</span>}
                   {(m.attachmentId || att) && (
                     <span className="u-stack-2 u-mt-2">
-                      {attUrl && attType.startsWith('image/')
-                        ? <SafeImage src={attUrl} alt={attName || t('support.attachment')} />
-                        : attUrl && attType.startsWith('audio/')
-                          ? <audio controls src={attUrl} preload="metadata" className="u-full" />
-                          : attUrl
-                            ? (
-                              <a href={attUrl} target="_blank" rel="noreferrer"
-                                className="btn secondary small">
-                                <Icon name="download" size={15} />
-                                {attName || t('support.attachment')}
-                              </a>
-                            )
-                            : (
-                              <Badge icon="paperclip">
-                                {attName || t('support.attachment')}
-                              </Badge>
-                            )}
+                      {attUrl && attType.startsWith('image/') && (
+                        <SafeImage src={attUrl} alt={attName || t('support.attachment')} />
+                      )}
+                      {attUrl && attType.startsWith('video/') && (
+                        <video controls src={attUrl} preload="metadata" className="u-full"
+                          aria-label={attName || t('support.attachment')} />
+                      )}
+                      {attUrl && attType.startsWith('audio/') && (
+                        <audio controls src={attUrl} preload="metadata" className="u-full" />
+                      )}
+                      {attUrl
+                        ? (
+                          <a href={attUrl} target="_blank" rel="noreferrer" download
+                            className="btn secondary small">
+                            <Icon name="download" size={15} />
+                            {t('support.download')}{attName ? ` · ${attName}` : ''}
+                          </a>
+                        )
+                        : (
+                          <Badge icon="paperclip">
+                            {attName || t('support.attachment')}
+                          </Badge>
+                        )}
                     </span>
                   )}
                 </div>
@@ -484,7 +520,7 @@ export function SupportPage() {
               </div>
             )}
           </div>
-          {closed && !isStaff ? (
+          {closed ? (
             <div className="alert warn u-mt-4" role="status">
               <Icon name="lock" size={18} />
               <span className="u-grow">{t('support.closedNote')}</span>
@@ -494,7 +530,8 @@ export function SupportPage() {
             </div>
           ) : (
             <>
-              {isStaff && activeId && (
+              {canManageSupport && activeId && active
+                && str(active.user_id) !== myId && (
                 <div className="u-mt-4">
                   <p className="u-meta u-mt-0 u-mb-4">{t('support.quickReplies')}</p>
                   <div className="u-row">

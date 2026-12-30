@@ -20,10 +20,11 @@ import {
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
+import { PolicyModal } from '../components/surfaces';
 
 // --- shared helpers ----------------------------------------------------------
 import {
-  LoginGate, PolicyPrompt,
+  LoginGate,
   dismissAnnouncement, errText, fmt,
   readDismissed, uploadFile, useSoftFetch,
 } from './student-shared';
@@ -90,7 +91,7 @@ export function NotificationsPage() {
           )}
         </div>
         <ListState loading={loading} error={error} empty={list.items.length === 0}
-          onRetry={reload} skeleton="table">
+          onRetry={reload} skeleton="table" emptyState={(<EmptyState icon="bell" titleKey="stu.head.notifications" bodyKey="notif.emptyBody" />)}>
           <div className="u-stack-6">
             {groups.filter((g) => g.items.length).map((g) => (
               <section key={g.key}>
@@ -139,9 +140,6 @@ export function NotificationsPage() {
           </div>
           <Pagination page={list.page} pages={list.pages} onPage={setPage} />
         </ListState>
-        {!loading && !error && list.items.length === 0 && (
-          <EmptyState icon="bell" titleKey="stu.head.notifications" bodyKey="notif.emptyBody" />
-        )}
       </div>
     </LoginGate>
   );
@@ -175,10 +173,17 @@ export function AnnouncementsPage() {
                   <div className="row-main">
                     <h2 className="ds-panel-title u-row">
                       {localized(a, 'title', locale)}
+                      <Badge>{t(str(a.type ?? a.display_type) === 'modal'
+                        ? 'announce.typeModal'
+                        : str(a.type ?? a.display_type) === 'ticker'
+                          ? 'announce.typeTicker' : 'announce.typeBanner')}</Badge>
                       {!!a.is_important && <Badge tone="warning">{t('announce.important')}</Badge>}
                     </h2>
                     <p className="u-small u-text-2 u-mt-2">{localized(a, 'body', locale)}</p>
-                    <p className="u-meta u-mt-2">{formatDate(locale, a.published_at ?? a.created_at)}</p>
+                    <p className="u-meta u-mt-2">
+                      {formatDate(locale, a.published_at ?? a.created_at)}
+                      {a.ends_at ? <> · {t('announce.endsAt', { date: formatDate(locale, a.ends_at) })}</> : null}
+                    </p>
                   </div>
                   <button type="button" className="icon-btn" aria-label={t('dash.dismiss')}
                     onClick={() => {
@@ -249,6 +254,7 @@ export function ProfilePage() {
   const subList = subs.data ? unwrapList(subs.data).items : [];
   const activeSub = subList.find((s) => s.is_active === true || str(s.status) === 'active');
   const policies = useSoftFetch('/policies/status');
+  const [policyTab, setPolicyTab] = useState<string | null>(null);
   const policyRows = policies.data ? unwrapList(policies.data).items : [];
 
   function setPref(key: PrefKey, value: boolean) {
@@ -270,7 +276,6 @@ export function ProfilePage() {
               {t('profile.securityLink')}
             </Button>
           )} />
-        <PolicyPrompt />
         {!user.email_verified_at && (
           <EmailVerifyBanner email={str(user.email)} push={push} />
         )}
@@ -410,13 +415,13 @@ export function ProfilePage() {
                         </Badge>
                       : <Badge tone="warning">{t('profile.policyPending')}</Badge>}
                     <Button variant="ghost" size="sm"
-                      onClick={() => navigate(str(r.kind) === 'privacy' ? '/privacy' : '/terms')}>
+                      onClick={() => setPolicyTab(str(r.kind))}>
                       {t('profile.policyView')}
                     </Button>
                     {r.accepted !== true && r.requires_acceptance === true && (
                       <Button size="sm" onClick={async () => {
                         try {
-                          await api('/policies/accept', { method: 'POST', body: { kind: str(r.kind) } });
+                          await api('/policies/accept', { method: 'POST', body: { all: true } });
                           push(t('policy.acceptedOk')); policies.reload();
                         } catch (e) { push(errText(t, e), 'danger'); }
                       }}>{t('profile.policyAccept')}</Button>
@@ -428,6 +433,8 @@ export function ProfilePage() {
             )}
           </div>
         </div>
+        <PolicyModal open={policyTab !== null} mode="view"
+          initialKind={policyTab ?? 'terms'} onClose={() => setPolicyTab(null)} />
       </div>
     </LoginGate>
   );
@@ -448,6 +455,7 @@ export function SecurityPage() {
   const { t, locale, me } = useApp();
   const [toasts, push] = useToasts();
   const overview = useSoftFetch('/security/overview');
+  const eventsFetch = useSoftFetch('/security/events?per_page=50');
   const sessions = useFetch<unknown>('/auth/sessions');
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
@@ -456,9 +464,23 @@ export function SecurityPage() {
   const [hijackDesc, setHijackDesc] = useState('');
   const [hijackBusy, setHijackBusy] = useState(false);
   const ov = overview.data ? unwrapRecord(overview.data, 'data') : {};
-  const sessionRows = sessions.data ? unwrapList(sessions.data).items : [];
+  const overviewSessions: Rec[] = Array.isArray(ov.sessions) ? ov.sessions as Rec[] : [];
+  const byFingerprint = new Map(overviewSessions.map((x) => [str(x.fingerprint), x]));
+  const sessionRows: Rec[] = (sessions.data ? unwrapList(sessions.data).items : [])
+    .map((row) => ({ ...byFingerprint.get(str(row.fingerprint ?? row.id)), ...row,
+      device_label: row.device_label ?? byFingerprint.get(str(row.fingerprint ?? row.id))?.device_label,
+      bound_ip: row.bound_ip ?? byFingerprint.get(str(row.fingerprint ?? row.id))?.bound_ip }));
   const loginAttempts: Rec[] = Array.isArray(ov.login_attempts) ? ov.login_attempts as Rec[] : [];
-  const incidents: Rec[] = Array.isArray(ov.incidents) ? ov.incidents as Rec[] : [];
+  const eventRows: Rec[] = eventsFetch.data ? unwrapList(eventsFetch.data).items : [];
+  const incidents: Rec[] = eventRows.length > 0 ? eventRows
+    : Array.isArray(ov.security_events) ? ov.security_events as Rec[]
+    : Array.isArray(ov.incidents) ? ov.incidents as Rec[] : [];
+  const binding = (ov.session_binding ?? null) as Rec | null;
+  const hijackEvents = incidents.filter(
+    (ev) => str(ev.type ?? ev.code) === 'session_hijack_detected' && !ev.acknowledged_at);
+  const eventTitle = (ev: Rec): string =>
+    localized(ev, 'title', locale) || localized(ev, 'label', locale)
+    || t('security.eventFallback');
   const reports: Rec[] = Array.isArray(ov.hijack_reports) ? ov.hijack_reports as Rec[] : [];
   const emailVerified = ov.email_verified_at ?? (me?.user as Rec | undefined)?.email_verified_at;
 
@@ -481,6 +503,47 @@ export function SecurityPage() {
             <Icon name="info" size={18} /><span>{t('security.pendingBody')}</span>
           </div>
         )}
+        {hijackEvents.length > 0 && (
+          <section className="alert error hijack-alert" role="alert">
+            <Icon name="shieldAlert" size={22} />
+            <div className="u-grow">
+              <strong>{t('security.hijackWarningTitle')}</strong>
+              <p>{t('security.hijackWarningBody')}</p>
+              <p className="u-meta u-mt-2">
+                {eventTitle(hijackEvents[0])} · {formatDate(locale, hijackEvents[0].created_at)}
+                {hijackEvents[0].ip_address
+                  ? <> · {t('security.ip')}: <span className="mono">{str(hijackEvents[0].ip_address)}</span></>
+                  : null}
+              </p>
+            </div>
+          </section>
+        )}
+        {binding && (
+          <section className="ds-panel u-mb-6">
+            <h2 className="ds-panel-title u-row">
+              <Icon name="shield" size={19} />{t('security.bindingTitle')}
+            </h2>
+            <div className="ds-list u-mt-2">
+              {([
+                ['security.bindingUa', binding.ua_binding],
+                ['security.bindingDevice', binding.device_binding],
+                ['security.bindingIp', binding.ip_change_logout],
+              ] as const).map(([labelKey, on]) => (
+                <div key={labelKey} className="ds-list-row u-row">
+                  <span className="row-main u-small">{t(labelKey)}</span>
+                  <Badge tone={on === true ? 'success' : 'neutral'}>
+                    {t(on === true ? 'security.bindingOn' : 'security.bindingOff')}
+                  </Badge>
+                </div>
+              ))}
+              <div className="ds-list-row u-row">
+                <span className="row-main u-small">{t('security.bindingTolerance')}</span>
+                <Badge>{t(str(binding.ip_tolerance) === 'subnet24'
+                  ? 'security.toleranceSubnet' : 'security.toleranceStrict')}</Badge>
+              </div>
+            </div>
+          </section>
+        )}
         <div className="stagger u-stack-6">
           <section className="ds-panel">
             <div className="ds-panel-head">
@@ -502,11 +565,15 @@ export function SecurityPage() {
                     <span className="icon-tile" aria-hidden="true"><Icon name="shield" size={20} /></span>
                     <div className="row-main">
                       <p className="u-row">
-                        <strong>{deviceLabel(str(s.user_agent)) || t('security.deviceUnknown')}</strong>
+                        <strong>{str(s.device_label)
+                          || deviceLabel(str(s.user_agent)) || t('security.deviceUnknown')}</strong>
                         {s.is_current ? <Badge tone="success">{t('profile.thisDevice')}</Badge> : null}
                       </p>
                       <p className="u-meta u-mt-2 u-break-anywhere">
-                        {t('security.ip')}: {str(s.ip_address ?? s.ip)}
+                        {t('security.ip')}: <span className="mono">{str(s.ip_address ?? s.ip)}</span>
+                        {s.bound_ip ? (
+                          <> · {t('security.boundIp')}: <span className="mono">{str(s.bound_ip)}</span></>
+                        ) : null}
                         {' · '}{t('security.lastActive', {
                           date: formatDate(locale, s.last_activity ?? s.last_active_at),
                         })}
@@ -606,15 +673,16 @@ export function SecurityPage() {
           {!overview.failed && (
             <div className="grid cols-2 cols-2-wide">
               <section className="ds-panel">
-                <h2 className="ds-panel-title u-mb-4">{t('security.incidents')}</h2>
+                <h2 className="ds-panel-title u-mb-4">{t('security.eventsTitle')}</h2>
                 {incidents.length === 0
                   ? <p className="muted u-small">{t('security.incidentsEmpty')}</p>
                   : <div className="ds-list">{incidents.map((ev) => (
                     <article key={str(ev.id)} className="ds-list-row">
                       <div className="row-main u-stack-2">
                       <p className="u-row">
-                        <Badge tone={str(ev.severity) === 'critical' ? 'danger' : 'warning'}>
-                          <span className="u-break-anywhere">{str(ev.type ?? ev.event_type)}</span>
+                        <Badge tone={str(ev.severity) === 'critical' ? 'danger'
+                          : str(ev.severity) === 'warning' ? 'warning' : 'neutral'}>
+                          <span className="u-break-anywhere">{eventTitle(ev)}</span>
                         </Badge>
                         <span className="u-meta">{formatDate(locale, ev.created_at)}</span>
                       </p>
@@ -628,7 +696,7 @@ export function SecurityPage() {
                           try {
                             await api(`/security/incidents/${str(ev.id)}/acknowledge`,
                               { method: 'POST', body: {} });
-                            push(t('security.acknowledged')); overview.reload();
+                            push(t('security.acknowledged')); overview.reload(); eventsFetch.reload();
                           } catch (e) { push(errText(t, e), 'danger'); }
                         }}>{t('security.acknowledge')}</Button>
                       )}

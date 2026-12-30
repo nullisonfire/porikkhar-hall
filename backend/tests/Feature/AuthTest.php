@@ -75,10 +75,16 @@ class AuthTest extends TestCase
             'email' => 'student@example.com', 'token' => $m[1],
         ])->assertOk();
 
-        $this->postJson('/api/auth/login', [
+        $login = $this->postJson('/api/auth/login', [
             'email' => 'student@example.com', 'password' => 'password1234',
         ])->assertOk()->assertJsonPath('user.email', 'student@example.com')
             ->assertJsonPath('user.role', 'student');
+
+        // A real browser carries the ph_device binding cookie set at
+        // login; the test client must do the same (session-hijack gate).
+        $deviceCookie = $login->getCookie(\App\Support\SessionBinding::DEVICE_COOKIE);
+        $this->withCredentials()
+            ->withCookie(\App\Support\SessionBinding::DEVICE_COOKIE, $deviceCookie->getValue());
 
         $this->getJson('/api/auth/me')
             ->assertOk()

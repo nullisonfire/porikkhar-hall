@@ -78,6 +78,7 @@ class AuthController extends Controller
             'locale' => ['sometimes', 'nullable', Rule::in(['bn', 'en'])],
             'phone' => ['sometimes', 'nullable', 'string', 'max:32'],
             'accept_terms' => ['sometimes', 'boolean'],
+            'accept_policies' => ['sometimes', 'boolean'],
             'cf-turnstile-response' => ['sometimes', 'nullable', 'string', 'max:4096'],
         ]);
 
@@ -112,7 +113,7 @@ class AuthController extends Controller
             }
             if ($user !== null) {
                 $this->sendVerificationEmail($user);
-                if (! empty($data['accept_terms'])) {
+                if (! empty($data['accept_terms']) || ! empty($data['accept_policies'])) {
                     $this->acceptCurrentPolicies($request, $user);
                 }
                 AuditLogger::log($request, 'auth.registered', User::class, $user->id, []);
@@ -132,6 +133,40 @@ class AuthController extends Controller
     {
         $request->session()->put('auth_login_at', time());
         $request->session()->put('auth_confirmed_at', time());
+        // Bind session to this browser/IP + mint the device cookie
+        // (SessionBindingGate rejects copied sessions elsewhere).
+        \App\Support\SessionBinding::bind($request, withDevice: true);
+    }
+
+    /**
+     * Maintenance login block: non-staff get the typed 503 maintenance
+     * error (bn/en message + ends_at) and no session. Staff pass.
+     */
+    private function assertNotMaintenanceBlocked(Request $request, User $user, string $email): void
+    {
+        if ($user->isAdmin()) {
+            return;
+        }
+        try {
+            $maintenance = $this->settings->maintenance();
+        } catch (Throwable) {
+            return; // Settings unavailable: never block sign-in.
+        }
+        if (! $maintenance['active']) {
+            return;
+        }
+        SecurityRecorder::loginAttempt($request, $email, false, (int) $user->id, 'maintenance_mode');
+        throw new ApiException(
+            'maintenance_mode',
+            503,
+            $maintenance['message_en'],
+            $maintenance['message_bn'],
+            [
+                'maintenance' => $maintenance,
+                'ends_at' => $maintenance['ends_at'],
+                'starts_at' => $maintenance['starts_at'],
+            ],
+        );
     }
 
     private function acceptCurrentPolicies(Request $request, User $user): void
@@ -278,6 +313,11 @@ class AuthController extends Controller
             );
         }
 
+        // Maintenance: staff may sign in, students may not — checked
+        // after credentials so the message is not an enumeration oracle,
+        // and before Auth::login so no student session is created.
+        $this->assertNotMaintenanceBlocked($request, $user, $data['email']);
+
         Auth::login($user);
         $request->session()->regenerate();
         $this->stampSession($request);
@@ -296,7 +336,8 @@ class AuthController extends Controller
         $request->session()->invalidate();
         $request->session()->regenerateToken();
 
-        return response()->json(['status' => 'ok', 'message_en' => 'Logged out.', 'message_bn' => 'লগ আউট হয়েছে।']);
+        return response()->json(['status' => 'ok', 'message_en' => 'Logged out.', 'message_bn' => 'লগ আউট হয়েছে।'])
+            ->withCookie(\Illuminate\Support\Facades\Cookie::forget(\App\Support\SessionBinding::DEVICE_COOKIE));
     }
 
     public function me(Request $request): JsonResponse
@@ -636,6 +677,8 @@ class AuthController extends Controller
                 'আপনার অ্যাকাউন্টটি সীমাবদ্ধ করা হয়েছে। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।',
             );
         }
+
+        $this->assertNotMaintenanceBlocked($request, $user, $email);
 
         Auth::login($user);
         $request->session()->regenerate();

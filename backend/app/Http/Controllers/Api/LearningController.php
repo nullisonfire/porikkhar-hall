@@ -84,14 +84,32 @@ class LearningController extends Controller
         return self::entitledQuestions($userId)->where('questions.id', $question->id)->exists();
     }
 
+    /**
+     * Exclude attempts whose answers are not released yet: a graded
+     * scheduled/model attempt inside its window must not surface through
+     * wrong-questions/mastery/drill (correct options + explanations, or
+     * a practice-check oracle) before the window ends. Expects a query
+     * already joined to exam_attempts.
+     */
+    private static function releasedAttemptsOnly($query)
+    {
+        return $query
+            ->leftJoin('exams as release_exams', 'release_exams.id', '=', 'exam_attempts.exam_id')
+            ->where(fn ($q) => $q
+                ->whereNull('release_exams.id')
+                ->orWhereNotIn('release_exams.mode', ['scheduled', 'model_test'])
+                ->orWhereNull('release_exams.ends_at')
+                ->orWhere('release_exams.ends_at', '<=', now()));
+    }
+
     // ---- Dashboard -------------------------------------------------------------
 
     /** GET /dashboard */
     /** @return list<int> question ids whose latest graded answer is wrong */
     public static function wrongQuestionIds(int $userId): array
     {
-        $rows = DB::table('attempt_questions')
-            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+        $rows = self::releasedAttemptsOnly(DB::table('attempt_questions')
+            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id'))
             ->where('exam_attempts.user_id', $userId)
             ->where('exam_attempts.status', 'graded')
             ->whereNotNull('attempt_questions.is_correct')
@@ -106,8 +124,8 @@ class LearningController extends Controller
     /** @return list<int> ever-wrong but latest answer correct */
     public static function masteredQuestionIds(int $userId): array
     {
-        $rows = DB::table('attempt_questions')
-            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+        $rows = self::releasedAttemptsOnly(DB::table('attempt_questions')
+            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id'))
             ->where('exam_attempts.user_id', $userId)
             ->where('exam_attempts.status', 'graded')
             ->whereNotNull('attempt_questions.is_correct')
@@ -170,10 +188,17 @@ class LearningController extends Controller
             ->map(fn (ExamAttempt $a) => $this->exams->serializeSummary($a))->all();
 
         $subscription = $user->activeSubscriptionFor();
+        // Same audience + dismissal rules as GET /announcements, so the
+        // dashboard surface and the list never disagree (a modal/role/
+        // level announcement must not vanish here or leak to others).
+        $levelIds = Subscription::query()->where('user_id', $uid)->active()
+            ->whereNotNull('level_id')->pluck('level_id')->all();
+        $dismissed = DB::table('announcement_dismissals')->where('user_id', $uid)
+            ->pluck('announcement_id');
         $announcement = Announcement::query()->published()
-            ->where(fn ($q) => $q->whereNull('ends_at')->orWhere('ends_at', '>=', now()))
-            ->where(fn ($q) => $q->where('target_type', 'all')->orWhereNull('target_type'))
-            ->orderByDesc('published_at')->first();
+            ->whereNotIn('id', $dismissed)
+            ->visibleTo($user, $levelIds, $subscription !== null)
+            ->first();
 
         $correct = (int) ($totals->correct ?? 0);
         $wrong = (int) ($totals->wrong ?? 0);
@@ -204,6 +229,7 @@ class LearningController extends Controller
                 'title_bn' => $announcement->title_bn, 'body_en' => $announcement->body_en,
                 'body_bn' => $announcement->body_bn,
                 'display_type' => $announcement->display_type ?? 'banner',
+                'type' => $announcement->display_type ?? 'banner',
                 'is_important' => (bool) ($announcement->is_important ?? false),
             ],
         ]]);
@@ -217,8 +243,8 @@ class LearningController extends Controller
      */
     private function wrongQuestionIdCollection(int $userId)
     {
-        $latest = DB::table('attempt_questions')
-            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id')
+        $latest = self::releasedAttemptsOnly(DB::table('attempt_questions')
+            ->join('exam_attempts', 'exam_attempts.id', '=', 'attempt_questions.attempt_id'))
             ->where('exam_attempts.user_id', $userId)
             ->where('exam_attempts.status', 'graded')
             ->whereNotNull('attempt_questions.is_correct')
