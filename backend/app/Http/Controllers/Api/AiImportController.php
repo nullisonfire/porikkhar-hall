@@ -104,7 +104,7 @@ class AiImportController extends Controller
         'chapters' => '{"items":[{"name_en":"string","name_bn":"string","subject_slug":"optional-string","slug":"optional-string","sort_order":0,"is_active":true}]}',
         'questions' => '{"items":[{"subject_slug":"optional-string","chapter_slug":"optional-string","type":"single_choice|multiple_choice|true_false|numeric|passage","difficulty":"easy|medium|hard","access_scope":"free|subscription","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric type only","numeric_tolerance":"optional-number, numeric only","numeric_unit":"optional-string, numeric only","passage_title_en":"optional-string, passage only","passage_title_bn":"optional-string, passage only","passage_en":"string, passage only","passage_bn":"string, passage only","questions":[{"type":"single_choice|multiple_choice|true_false|numeric","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric child only","numeric_tolerance":"optional-number","numeric_unit":"optional-string","explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0}],"explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0}]}',
         'exams' => '{"items":[{"title_en":"string","title_bn":"string","mode":"practice|adhoc|scheduled|model_test","track_slug":"optional-string","level_slug":"optional-string","starts_at":"optional-ISO8601","ends_at":"optional-ISO8601","duration_minutes":60,"question_count":20,"negative_marking":false,"leaderboard_enabled":true,"attempt_limit":0,"status":"draft"}]}',
-        'plans' => '{"items":[{"name_en":"string","name_bn":"string","slug":"optional-string","price":0,"promo_price":null,"duration_days":30,"level_slug":"optional-string","description_en":"optional-string","description_bn":"optional-string","sort_order":0,"is_active":true}]}',
+        'plans' => '{"items":[{"name_en":"string","name_bn":"string","slug":"optional-string","price":0,"promo_price":null,"duration_days":30,"scope_type":"all|track|levels","track_slug":"optional-string, track scope only","level_slugs":["optional-string, levels scope: one or more level slugs"],"description_en":"optional-string","description_bn":"optional-string","sort_order":0,"is_active":true}]}',
         'announcements' => '{"items":[{"title_en":"string","title_bn":"string","body_en":"string","body_bn":"string","is_active":false,"published_at":"optional-ISO8601","ends_at":"optional-ISO8601","target_type":"all","display_type":"banner","is_important":false}]}',
         'canned-replies' => '{"items":[{"title":"string","body_en":"string","body_bn":"string","is_active":true}]}',
         'email-templates' => '{"items":[{"key":"snake_case_string","name_en":"string","name_bn":"string","subject_en":"string","subject_bn":"string","body_en":"string","body_bn":"string","is_active":true}]}',
@@ -562,6 +562,12 @@ class AiImportController extends Controller
             .'Keep mathematics in LaTeX: ALWAYS wrap every formula in $...$ delimiters '
             .'(block $$...$$), e.g. $3 - 2\\sqrt{2}$ — never emit bare \\sqrt, \\frac or other '
             .'TeX commands outside $...$, in questions, options, passages and explanations alike. '
+            .($kind === 'plans'
+                ? 'Plan scope: scope_type "all" covers every level; "track" covers every level of track_slug '
+                    .'(including future levels); "levels" covers exactly the levels named in level_slugs '
+                    .'(one or more, e.g. SSC General and SSC Science together). Use slugs only, never numeric ids; '
+                    .'omit scope fields when the source does not state coverage. '
+                : '')
             .($kind === 'questions'
                 ? 'Question types: single_choice (exactly one correct option), multiple_choice (one or more '
                     .'correct), true_false (exactly two options, one correct), numeric (numeric_answer, optional '
@@ -1156,6 +1162,9 @@ class AiImportController extends Controller
                 'price' => ['number', true], 'promo_price' => ['number', false],
                 'duration_days' => ['int', true], 'level_id' => ['int', false],
                 'level_slug' => ['string', false, 255],
+                'scope_type' => ['enum', false, ['all', 'track', 'levels']],
+                'track_id' => ['int', false], 'track_slug' => ['string', false, 255],
+                'level_ids' => ['int_list', false], 'level_slugs' => ['string_list', false],
                 'description_en' => ['string', false, 5000], 'description_bn' => ['string', false, 5000],
             ],
             'announcements' => [
@@ -1211,6 +1220,10 @@ class AiImportController extends Controller
             }
             $ok = match ($type) {
                 'string' => is_string($value) && mb_strlen($value) <= (int) $limit,
+                'int_list' => is_array($value) && count($value) <= 500
+                    && collect($value)->every(fn ($v) => is_numeric($v) && (int) $v > 0),
+                'string_list' => is_array($value) && count($value) <= 500
+                    && collect($value)->every(fn ($v) => is_string($v) && mb_strlen($v) <= 255),
                 'int' => is_numeric($value) && (int) $value >= 0,
                 'number' => is_numeric($value) && (float) $value >= 0,
                 'signed_number' => is_numeric($value),
@@ -1227,6 +1240,9 @@ class AiImportController extends Controller
             }
             $clean[$field] = match ($type) {
                 'string', 'date', 'enum' => is_string($value) ? trim($value) : $value,
+                'int_list' => array_values(array_unique(array_map('intval', $value))),
+                'string_list' => array_values(array_filter(array_map(
+                    fn ($v) => Str::slug((string) $v), $value))),
                 'int' => (int) $value,
                 'number', 'signed_number' => $value + 0,
                 'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN),

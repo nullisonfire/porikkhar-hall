@@ -11,8 +11,9 @@
 //     subscriptions page trusts.
 //  3. Manual/voucher grants can carry plan_id=null (scope + duration
 //     only), so no paid plan matched by id. Those resolve by scope
-//     (level_id, null = all levels) + duration instead.
-import { num, str } from './adapters';
+//     (all / track / selected levels, legacy level_id included)
+//     + duration instead.
+import { localized, num, str } from './adapters';
 import type { Rec } from './adapters';
 
 const DAY_MS = 86400000;
@@ -30,8 +31,12 @@ export function isActiveSubscription(sub: Rec, now: number = Date.now()): boolea
   return Number.isNaN(expiry) || expiry > now;
 }
 
-const scopeOf = (rec: Rec): string =>
-  rec.level_id === null || rec.level_id === undefined ? '' : str(rec.level_id);
+const scopeOf = (rec: Rec): string => {
+  const type = resolvedScopeType(rec);
+  if (type === 'track') return `track:${str(rec.track_id ?? (rec.track as Rec | null)?.id)}`;
+  if (type === 'levels') return `levels:${[...levelIdsOf(rec)].sort().join(',')}`;
+  return 'all';
+};
 
 const subDurationDays = (sub: Rec): number => {
   const start = Date.parse(str(sub.starts_at));
@@ -187,4 +192,158 @@ export function orderPlanPricing(order: Rec): PlanPricing | null {
     return { base, special: null, effective: charged, savePct: null };
   }
   return plan && present(plan.price) ? planPricing(plan) : null;
+}
+
+// --- Plan scope ---------------------------------------------------------------
+// Serializer contract (plan / subscription / voucher): scope_type
+// 'all' | 'track' | 'levels', track_id, track {id,name_en,name_bn,slug}|null,
+// level_ids[], levels [{id,name_en,name_bn,slug,track_id,track}], plus the
+// legacy level/level_id. Records predating the contract (level_id only,
+// null = all levels) keep working, and a subscription/voucher with no scope
+// fields of its own falls back to its nested plan's scope.
+export type ScopeType = 'all' | 'track' | 'levels';
+
+/** Editor state for the scope picker (ids as strings, form-friendly). */
+export interface ScopeSelection {
+  scope_type: ScopeType;
+  track_id: string;
+  level_ids: string[];
+}
+
+export const emptyScope = (): ScopeSelection =>
+  ({ scope_type: 'all', track_id: '', level_ids: [] });
+
+const asRec = (v: unknown): Rec | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? v as Rec : null;
+const asRecList = (v: unknown): Rec[] =>
+  Array.isArray(v) ? v.filter((x) => asRec(x)) as Rec[] : [];
+
+/** Selected level ids: level_ids[], else levels[].id, else legacy level_id. */
+export function levelIdsOf(rec: Rec): string[] {
+  const ids = Array.isArray(rec.level_ids)
+    ? rec.level_ids.map(str).filter(Boolean)
+    : asRecList(rec.levels).map((l) => str(l.id)).filter(Boolean);
+  if (ids.length) return [...new Set(ids)];
+  return rec.level_id === null || rec.level_id === undefined || rec.level_id === ''
+    ? [] : [str(rec.level_id)];
+}
+
+function hasOwnScope(rec: Rec): boolean {
+  return ['all', 'track', 'levels'].includes(str(rec.scope_type))
+    || levelIdsOf(rec).length > 0
+    || rec.level_id !== undefined
+    || (rec.track_id !== null && rec.track_id !== undefined && rec.track_id !== '');
+}
+
+/** Effective scope type, resolving legacy + nested-plan fallbacks. */
+export function resolvedScopeType(rec: Rec): ScopeType {
+  const declared = str(rec.scope_type);
+  if (declared === 'all' || declared === 'track' || declared === 'levels') return declared;
+  if (levelIdsOf(rec).length) return 'levels';
+  if (rec.track_id !== null && rec.track_id !== undefined && rec.track_id !== '') return 'track';
+  if (rec.level_id !== undefined) return 'all'; // legacy null = all levels
+  const plan = asRec(rec.plan);
+  return plan ? resolvedScopeType(plan) : 'all';
+}
+
+/** True when the record covers every level (student filter/badge tone). */
+export const isFullScope = (rec: Rec): boolean => resolvedScopeType(rec) === 'all';
+
+/** Prefill editor state from a plan/subscription/voucher record. */
+export function scopeSelectionFromRecord(rec: Rec | null | undefined): ScopeSelection {
+  if (!rec) return emptyScope();
+  const source = hasOwnScope(rec) ? rec : (asRec(rec.plan) ?? rec);
+  const type = resolvedScopeType(source);
+  return {
+    scope_type: type,
+    track_id: str(source.track_id ?? asRec(source.track)?.id),
+    level_ids: levelIdsOf(source),
+  };
+}
+
+/** API body fields for a selection; irrelevant ids are cleared, not stale. */
+export function scopePayload(sel: ScopeSelection): Rec {
+  return {
+    scope_type: sel.scope_type,
+    track_id: sel.scope_type === 'track' && sel.track_id ? Number(sel.track_id) : null,
+    level_ids: sel.scope_type === 'levels'
+      ? [...new Set(sel.level_ids.filter(Boolean).map(Number))]
+      : [],
+  };
+}
+
+/** Which required picker is still empty, or null when submittable. */
+export function scopeSelectionError(sel: ScopeSelection): 'track' | 'levels' | null {
+  if (sel.scope_type === 'track' && !sel.track_id) return 'track';
+  if (sel.scope_type === 'levels' && sel.level_ids.filter(Boolean).length === 0) return 'levels';
+  return null;
+}
+
+const nameOf = (rec: Rec | null, locale: 'bn' | 'en'): string =>
+  rec ? localized(rec, 'name', locale) || str(rec.slug) : '';
+
+export function planLevelName(rec: Rec, locale: 'bn' | 'en'): string {
+  const level = asRec(rec.level);
+  if (level) {
+    const name = nameOf(level, locale);
+    if (name) return name;
+  }
+  return localized(rec, 'level_name', locale);
+}
+
+/**
+ * Localized coverage label: all => caller's all-levels label; track =>
+ * track name; levels grouped by track ("SSC · General + Science",
+ * multi-track groups comma-listed). `oneLabel` is the fallback when a
+ * scoped record carries no names to show.
+ */
+export function planScopeLabel(
+  rec: Rec, locale: 'bn' | 'en', allLabel: string, oneLabel: string,
+): string {
+  const source = hasOwnScope(rec) ? rec : (asRec(rec.plan) ?? rec);
+  const type = resolvedScopeType(source);
+  if (type === 'all') return allLabel;
+  if (type === 'track') {
+    return nameOf(asRec(source.track), locale)
+      || localized(source, 'track_name', locale)
+      || oneLabel;
+  }
+  const levels = asRecList(source.levels);
+  if (levels.length) {
+    const ownTrack = asRec(source.track);
+    const groups: { trackName: string; names: string[] }[] = [];
+    const seen = new Set<string>();
+    for (const level of levels) {
+      const id = str(level.id);
+      if (id && seen.has(id)) continue;
+      seen.add(id);
+      const name = nameOf(level, locale) || (id ? `#${id}` : '');
+      if (!name) continue;
+      const levelTrack = asRec(level.track)
+        ?? (ownTrack && str(level.track_id) === str(ownTrack.id) ? ownTrack : null);
+      const trackName = nameOf(levelTrack, locale);
+      const group = groups.find((g) => g.trackName === trackName);
+      if (group) group.names.push(name);
+      else groups.push({ trackName, names: [name] });
+    }
+    const label = groups.map((g) => {
+      const names = g.names.join(' + ');
+      return g.trackName && g.trackName !== names ? `${g.trackName} · ${names}` : names;
+    }).join(', ');
+    if (label) return label;
+  }
+  const name = planLevelName(source, locale);
+  if (!name) return oneLabel;
+  const trackName = nameOf(asRec(asRec(source.level)?.track), locale)
+    || nameOf(asRec(source.track), locale)
+    || localized(source, 'track_name', locale);
+  return trackName && trackName !== name ? `${trackName} · ${name}` : name;
+}
+
+/** Plan picker option: "Name — coverage" so scope is visible pre-choice. */
+export function planNameWithScope(
+  plan: Rec, locale: 'bn' | 'en', allLabel: string, oneLabel: string,
+): string {
+  const name = localized(plan, 'name', locale) || str(plan.slug) || str(plan.id);
+  return `${name} — ${planScopeLabel(plan, locale, allLabel, oneLabel)}`;
 }

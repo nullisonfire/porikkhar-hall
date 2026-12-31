@@ -99,21 +99,27 @@ class User extends Authenticatable
 
     /**
      * Subscription currently granting access, optionally for one level.
-     * level_id = null covers every level; a level-specific subscription
-     * is preferred when both exist. No argument: any active one counts.
+     * Scope-aware (all/track/levels; legacy level_id null = all): a
+     * narrower covering subscription is preferred over a wider one.
+     * No argument: any active one counts.
      */
     public function activeSubscriptionFor(?int $levelId = null): ?Subscription
     {
-        return $this->subscriptions()
-            ->active()
-            ->when($levelId !== null, function ($query) use ($levelId) {
-                $query->where(function ($q) use ($levelId) {
-                    $q->whereNull('level_id')->orWhere('level_id', $levelId);
-                });
-            })
-            ->orderByRaw('CASE WHEN level_id IS NULL THEN 1 ELSE 0 END')
-            ->orderByDesc('expires_at')
-            ->first();
+        $subs = $this->subscriptions()->active()->orderByDesc('expires_at')->get();
+        if ($levelId === null) {
+            return $subs->first();
+        }
+        $levelTrackId = Level::query()->whereKey($levelId)->value('track_id');
+        $rank = ['levels' => 0, 'track' => 1, 'all' => 2];
+        $covering = $subs->filter(fn (Subscription $sub): bool => \App\Support\PlanScope::coversLevel(
+            \App\Support\PlanScope::fromModel($sub), $levelId,
+            $levelTrackId !== null ? (int) $levelTrackId : null));
+        if ($covering->isEmpty()) {
+            return null;
+        }
+
+        return $covering->sortBy(fn (Subscription $sub): int => $rank[
+            \App\Support\PlanScope::fromModel($sub)['scope_type']] ?? 2)->first();
     }
 
     public function hasActiveSubscription(?int $levelId = null): bool

@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  */
 class Voucher extends Model
 {
-    protected $fillable = ['code_hash', 'type', 'discount_type', 'discount_value', 'plan_id', 'level_id', 'max_redemptions', 'per_user_limit', 'redeemed_count', 'starts_at', 'expires_at', 'is_active', 'created_by', 'updated_by', 'min_order_amount', 'max_discount_amount', 'allowed_email', 'minted_by_root', 'non_root_touched'];
+    protected $fillable = ['code_hash', 'type', 'discount_type', 'discount_value', 'plan_id', 'level_id', 'scope_type', 'track_id', 'max_redemptions', 'per_user_limit', 'redeemed_count', 'starts_at', 'expires_at', 'is_active', 'created_by', 'updated_by', 'min_order_amount', 'max_discount_amount', 'allowed_email', 'minted_by_root', 'non_root_touched'];
 
     protected function casts(): array
     {
@@ -38,6 +38,17 @@ class Voucher extends Model
     public function level(): BelongsTo
     {
         return $this->belongsTo(Level::class);
+    }
+
+    public function track(): BelongsTo
+    {
+        return $this->belongsTo(Track::class);
+    }
+
+    /** Levels scope (scope_type='levels'): exactly these levels. */
+    public function levels(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Level::class, 'voucher_levels', 'voucher_id', 'level_id')->withTimestamps();
     }
 
     public function creator(): BelongsTo

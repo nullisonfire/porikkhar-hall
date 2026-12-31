@@ -250,6 +250,11 @@ class VoucherService
         if ($has('allowed_email')) {
             return true;
         }
+        // Scope retargeting is mint-like (the update controller also
+        // rejects it outright; this is defense in depth).
+        if ($has('scope_type') || $has('track_id') || $has('level_ids')) {
+            return true;
+        }
         if ($has('max_redemptions')) {
             $new = $merged['max_redemptions'] ?? null;
             if ($new === null
@@ -397,16 +402,13 @@ class VoucherService
      * voucher_invalid, and the code is not burned (caller checks
      * before recording redemption).
      */
-    public static function assertGrantHorizon(int $userId, ?int $levelId, int $durationDays): void
+    public static function assertGrantHorizon(int $userId, ?int $levelId, int $durationDays, ?array $scope = null): void
     {
-        $existingExpiry = Subscription::query()
-            ->where('user_id', $userId)
-            ->where('status', 'active')
-            ->where('expires_at', '>', now())
-            ->when($levelId === null,
-                fn ($q) => $q->whereNull('level_id'),
-                fn ($q) => $q->where('level_id', $levelId))
-            ->max('expires_at');
+        // Judge against the latest expiry of any OVERLAPPING scope,
+        // so stacking multi-level/track/all grants that share a level
+        // cannot push that level past the horizon.
+        $scope ??= \App\Support\PlanScope::fromLevelId($levelId);
+        $existingExpiry = \App\Support\Entitlement::overlappingExpiry($userId, $scope);
         $base = $existingExpiry !== null && strtotime((string) $existingExpiry) > time()
             ? strtotime((string) $existingExpiry) : time();
         if ($base + $durationDays * 86400 > time() + self::NON_ROOT_MAX_DURATION_DAYS * 86400) {
@@ -444,6 +446,7 @@ class VoucherService
      * @param  string|null  $expectedType  'access'|'discount'|null for either
      * @param  int|null  $planId  When applying to an order: voucher plan scope must match.
      * @param  int|null  $planLevelId  Level of the ordered plan (null = all levels).
+     * @param  array|null  $planScope  Canonical scope of the ordered plan.
      */
     public function assertRedeemable(
         ?Voucher $voucher,
@@ -452,6 +455,7 @@ class VoucherService
         ?int $planId = null,
         ?int $planLevelId = null,
         ?float $orderAmount = null,
+        ?array $planScope = null,
     ): Voucher {
         if ($voucher === null || ! $voucher->isCurrentlyValid()) {
             throw self::invalid();
@@ -461,14 +465,20 @@ class VoucherService
             throw self::invalid();
         }
 
-        // Scope: a plan-scoped voucher only applies to that plan; a
-        // level-scoped voucher only to plans of that level.
+        // Scope: a plan-scoped voucher only applies to that plan
+        // (its stored scope is that plan's snapshot). A directly
+        // scoped voucher (all/track/levels, no plan) only discounts
+        // plans whose whole scope it covers — a level voucher never
+        // discounts an all-levels or wider multi-level plan.
         if ($planId !== null && $voucher->plan_id !== null && (int) $voucher->plan_id !== $planId) {
             throw self::invalid();
         }
-        if ($planId !== null && $voucher->level_id !== null
-            && ($planLevelId === null || (int) $voucher->level_id !== $planLevelId)) {
-            throw self::invalid();
+        if ($planId !== null && $voucher->plan_id === null) {
+            $voucherScope = \App\Support\PlanScope::fromModel($voucher);
+            $orderedScope = $planScope ?? \App\Support\PlanScope::fromLevelId($planLevelId);
+            if (! \App\Support\PlanScope::coversScope($voucherScope, $orderedScope)) {
+                throw self::invalid();
+            }
         }
 
         // Creator/editor self-dealing block (S-20/W-1): whoever minted
@@ -616,14 +626,24 @@ class VoucherService
             if ($voucher->plan_id !== null && ($plan === null || ! $plan->is_active)) {
                 throw self::invalid();
             }
-            if ($plan !== null && $voucher->level_id !== null
-                && $plan->level_id !== null && (int) $voucher->level_id !== (int) $plan->level_id) {
-                throw self::invalid();
+            // The voucher's stored scope is the snapshot granted
+            // (plan scope at mint, or the explicit direct scope
+            // clamped to the plan). Legacy rows without scope_type
+            // derive from level_id, intersected with the plan scope
+            // exactly as before. A scope disjoint from its plan
+            // (minted mismatched) can never redeem.
+            $scope = \App\Support\PlanScope::fromModel($voucher);
+            if ($plan !== null) {
+                $planScope = \App\Support\PlanScope::fromModel($plan);
+                if ($voucher->scope_type === null) {
+                    $scope = \App\Support\PlanScope::intersect($scope, $planScope)
+                        ?? throw self::invalid();
+                } elseif (\App\Support\PlanScope::intersect($scope, $planScope) === null) {
+                    throw self::invalid();
+                }
             }
             $durationDays = $plan !== null ? (int) $plan->duration_days : 30;
-            $levelId = $voucher->level_id !== null
-                ? (int) $voucher->level_id
-                : ($plan?->level_id !== null ? (int) $plan->level_id : null);
+            $levelId = $scope['level_id'];
 
             // X-1 redemption-side horizon: covers access vouchers
             // minted before the minting caps (or for a plan lengthened
@@ -632,7 +652,7 @@ class VoucherService
                 if ($durationDays > self::NON_ROOT_MAX_DURATION_DAYS) {
                     throw self::invalid();
                 }
-                self::assertGrantHorizon((int) $user->id, $levelId, $durationDays);
+                self::assertGrantHorizon((int) $user->id, $levelId, $durationDays, $scope);
             }
 
             $this->recordRedemption($voucher, $user);
@@ -642,6 +662,7 @@ class VoucherService
                 $levelId,
                 $durationDays,
                 'voucher',
+                $scope,
             );
 
             OrderService::notify(

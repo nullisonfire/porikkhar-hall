@@ -85,6 +85,9 @@ class SettingsService
         'security.device_binding' => ['bool', true, false, 'Bind session to device cookie', 'সেশন ডিভাইস কুকিতে আবদ্ধ রাখুন'],
         'security.ip_change_logout' => ['bool', true, false, 'Force re-login on IP change', 'IP বদলালে আবার লগ ইন বাধ্যতামূলক'],
         'security.ip_tolerance' => ['enum:strict,subnet24', 'strict', false, 'IP change tolerance (strict|subnet24)', 'IP বদলের সহনশীলতা'],
+        // Max-device enforcement (root Security page; root exempt).
+        'security.max_devices_enabled' => ['bool', false, false, 'Enforce max devices', 'সর্বোচ্চ ডিভাইস সীমা চালু করুন'],
+        'security.max_devices' => ['int', 2, false, 'Max devices per account (1-20)', 'অ্যাকাউন্টপ্রতি সর্বোচ্চ ডিভাইস (১-২০)'],
         'ops.scheduler_last_run_at' => ['datetime', null, false, 'Scheduler last run', 'শিডিউলার সর্বশেষ চলা'],
         // Root-only appearance (snowfall overlay). Public so the SPA can
         // render it; generic settings writes reject appearance.* for
@@ -214,6 +217,9 @@ class SettingsService
                     && in_array($value, explode(',', substr($type, 5)), true),
                 default => false,
             };
+            if ($key === 'security.max_devices') {
+                $ok = is_int($value) && $value >= 1 && $value <= 20;
+            }
             if (! $ok) {
                 $errors[$key][] = "Value must be a valid {$type}.";
                 continue;
@@ -398,6 +404,10 @@ class SettingsService
 
         if (str_starts_with($entry[0], 'enum:')) {
             return ['required', 'string', Rule::in(explode(',', substr($entry[0], 5)))];
+        }
+
+        if ($key === 'security.max_devices') {
+            return ['integer', 'min:1', 'max:20'];
         }
 
         return match ($entry[0]) {

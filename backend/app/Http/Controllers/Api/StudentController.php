@@ -60,8 +60,10 @@ class StudentController extends Controller {
             'display_type'=>['nullable',Rule::in(['banner','modal','ticker'])],
         ]);
         $user = $request->user();
-        $levelIds = Subscription::query()->where('user_id',$user->id)->active()
-            ->whereNotNull('level_id')->pluck('level_id')->all();
+        $entitlement = \App\Support\Entitlement::covered((int) $user->id);
+        $levelIds = $entitlement['all']
+            ? \Illuminate\Support\Facades\DB::table('levels')->pluck('id')->map(fn($id)=>(int)$id)->all()
+            : $entitlement['level_ids'];
         $hasAnySub = Subscription::query()->where('user_id',$user->id)->active()->exists();
         $dismissed = DB::table('announcement_dismissals')->where('user_id',$user->id)->pluck('announcement_id');
         $type = $request->query('type') ?: $request->query('display_type');
@@ -93,12 +95,12 @@ class StudentController extends Controller {
     public function subscriptions(Request $request): JsonResponse {
         $rows = Subscription::query()->where('user_id',$request->user()->id)
             ->orderByDesc('expires_at')->limit(50)->get();
-        return response()->json(['data'=>$rows->map(fn(Subscription $s)=>[
+        return response()->json(['data'=>$rows->map(fn(Subscription $s)=>array_merge([
             'id'=>(int)$s->id,'plan_id'=>$s->plan_id!==null?(int)$s->plan_id:null,
             'level_id'=>$s->level_id!==null?(int)$s->level_id:null,'status'=>$s->status,
             'starts_at'=>$s->starts_at?->toIso8601String(),'expires_at'=>$s->expires_at?->toIso8601String(),
             'source'=>$s->source,'is_active'=>$s->isActive(),
-        ])->all()]);
+        ], \App\Support\PlanScopeSerializer::scopeFields($s)))->all()]);
     }
 
     /** Active payment accounts students pay into (manual payment flow). */

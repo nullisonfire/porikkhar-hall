@@ -16,6 +16,10 @@ import {
   Badge, Button, EmptyState, ErrorState, Field, Modal, Pagination, SearchInput, Skeleton, StatusBadge, Switch,
 } from '../components/ui';
 import type { Tone } from '../components/ui';
+import {
+  emptyScope, scopePayload, scopeSelectionError, scopeSelectionFromRecord,
+} from '../lib/plans';
+import type { ScopeSelection, ScopeType } from '../lib/plans';
 
 export { formatDate, formatMoney, localized, num, str };
 export type { Rec };
@@ -221,7 +225,10 @@ export function downloadCsv(filename: string, headers: string[], rows: string[][
 export interface FieldOption { value: string; labelKey?: MessageKey; label?: string }
 export interface FieldDef {
   name: string; labelKey: MessageKey;
-  kind?: 'text' | 'number' | 'textarea' | 'select' | 'switch' | 'datetime' | 'date' | 'email' | 'color';
+  kind?: 'text' | 'number' | 'textarea' | 'select' | 'switch' | 'datetime' | 'date' | 'email' | 'color'
+    // Coverage picker (plan/voucher/grant): value is the JSON-encoded
+    // ScopeSelection; toPayload expands it to scope_type/track_id/level_ids.
+    | 'scope';
   options?: FieldOption[]; required?: boolean; hintKey?: MessageKey;
   /** Number inputs only: native bounds/step (server + validate re-check). */
   min?: number; max?: number; step?: number;
@@ -231,11 +238,46 @@ export interface FieldDef {
 }
 export type FormValues = Record<string, string | boolean>;
 
+const parseScopeValue = (v: unknown): ScopeSelection => {
+  if (typeof v === 'string' && v) {
+    try {
+      const parsed = JSON.parse(v) as Partial<ScopeSelection>;
+      if (parsed && ['all', 'track', 'levels'].includes(str(parsed.scope_type))) {
+        return {
+          scope_type: parsed.scope_type as ScopeType,
+          track_id: str(parsed.track_id),
+          level_ids: Array.isArray(parsed.level_ids) ? parsed.level_ids.map(str) : [],
+        };
+      }
+    } catch { /* fall through to empty */ }
+  }
+  if (v && typeof v === 'object') return scopeSelectionFromRecord(v as Rec);
+  return emptyScope();
+};
+
+/** Localised error key when a payload's scope trio is incomplete. */
+export function scopeErrorKey(payload: Rec): MessageKey | null {
+  if (!('scope_type' in payload)) return null;
+  const error = scopeSelectionError({
+    scope_type: str(payload.scope_type) as ScopeType,
+    track_id: str(payload.track_id),
+    level_ids: Array.isArray(payload.level_ids) ? payload.level_ids.map(str) : [],
+  });
+  return error === 'track' ? 'adm.scope.errTrack'
+    : error === 'levels' ? 'adm.scope.errLevels' : null;
+}
+
 export function toFormValues(fields: FieldDef[], rec?: Rec | null): FormValues {
   const out: FormValues = {};
   for (const f of fields) {
     const v = rec?.[f.name];
-    if (f.kind === 'switch') out[f.name] = v === true || v === 1 || v === '1';
+    if (f.kind === 'scope') {
+      // Edit prefill: the record itself carries scope_type/track/levels
+      // (or legacy level_id); create initials may pass a selection object.
+      out[f.name] = JSON.stringify(v && typeof v === 'object'
+        ? parseScopeValue(v) : scopeSelectionFromRecord(rec));
+    }
+    else if (f.kind === 'switch') out[f.name] = v === true || v === 1 || v === '1';
     else if (f.kind === 'datetime') out[f.name] = v ? str(v).slice(0, 16) : '';
     else if (f.kind === 'date') out[f.name] = v ? str(v).slice(0, 10) : '';
     else out[f.name] = v === null || v === undefined ? '' : str(v);
@@ -248,7 +290,8 @@ export function toPayload(fields: FieldDef[], values: FormValues): Rec {
   const out: Rec = {};
   for (const f of fields) {
     const v = values[f.name];
-    if (f.kind === 'switch') out[f.name] = v === true;
+    if (f.kind === 'scope') Object.assign(out, scopePayload(parseScopeValue(v)));
+    else if (f.kind === 'switch') out[f.name] = v === true;
     else if (v === '' || v === undefined) out[f.name] = f.required ? '' : null;
     else if (f.kind === 'number') out[f.name] = Number(v);
     else if (f.kind === 'datetime') out[f.name] = new Date(str(v)).toISOString();
@@ -266,6 +309,12 @@ export function FormFields({ fields, values, onChange }: {
     <>
       {fields.map((f) => {
         const v = values[f.name];
+        if (f.kind === 'scope') {
+          return (
+            <ScopePicker key={f.name} value={parseScopeValue(v)}
+              onChange={(next) => onChange(f.name, JSON.stringify(next))} />
+          );
+        }
         if (f.kind === 'switch') {
           return (
             <div key={f.name} className="field u-row">
@@ -462,6 +511,109 @@ export function Picker({ labelKey, rows, value, onChange, required, allKey, disa
         ))}
       </select>
     </Field>
+  );
+}
+
+/**
+ * Coverage picker shared by plan / voucher / grant editors: All levels,
+ * one whole track, or selected levels (searchable checkboxes grouped by
+ * track). State is the ScopeSelection from lib/plans; scopePayload()
+ * turns it into scope_type/track_id/level_ids for the API. Selected ids
+ * missing from the loaded taxonomy stay visible as #id rows so an edit
+ * prefill is never silently dropped.
+ */
+export function ScopePicker({ value, onChange }: {
+  value: ScopeSelection; onChange: (v: ScopeSelection) => void;
+}) {
+  const { t, locale } = useApp();
+  const tracks = useOptions('tracks');
+  const levels = useOptions('levels');
+  const [query, setQuery] = useState('');
+  const selected = new Set(value.level_ids);
+  const trackName = (level: Rec): string => {
+    const nested = (level.track ?? null) as Rec | null;
+    const row = nested ?? tracks.find((r) => str(r.id) === str(level.track_id));
+    return row ? localized(row, 'name', locale) || str(row.slug) : '';
+  };
+  const q = query.trim().toLowerCase();
+  const matches = (level: Rec) => !q
+    || [localized(level, 'name', 'bn'), localized(level, 'name', 'en'),
+      str(level.slug), trackName(level)]
+      .some((x) => x.toLowerCase().includes(q));
+  // Group by track (taxonomy order); unknown-track levels last, plus
+  // selected ids the taxonomy did not return.
+  const groups: { key: string; title: string; rows: Rec[] }[] = [];
+  const addToGroup = (key: string, title: string, row: Rec) => {
+    const group = groups.find((g) => g.key === key);
+    if (group) group.rows.push(row);
+    else groups.push({ key, title, rows: [row] });
+  };
+  for (const level of levels.filter(matches)) {
+    addToGroup(str(level.track_id) || trackName(level), trackName(level), level);
+  }
+  for (const id of value.level_ids) {
+    if (!levels.some((l) => str(l.id) === id) && (!q || id.includes(q))) {
+      addToGroup('', '', { id, name_en: `#${id}`, name_bn: `#${id}` });
+    }
+  }
+  const toggle = (id: string, checked: boolean) => {
+    const next = new Set(selected);
+    if (checked) next.add(id); else next.delete(id);
+    onChange({ ...value, level_ids: [...next] });
+  };
+  const error = scopeSelectionError(value);
+  return (
+    <div>
+      <Field labelKey="adm.scope.label">
+        <select value={value.scope_type} required
+          onChange={(e) => onChange({ ...value, scope_type: e.target.value as ScopeType })}>
+          <option value="all">{t('adm.scope.all')}</option>
+          <option value="track">{t('adm.scope.track')}</option>
+          <option value="levels">{t('adm.scope.levels')}</option>
+        </select>
+      </Field>
+      {value.scope_type === 'track' && (
+        <Picker labelKey="adm.track" rows={tracks} value={value.track_id} required
+          onChange={(track_id) => onChange({ ...value, track_id })} />
+      )}
+      {value.scope_type === 'levels' && (
+        <div>
+          <label className="u-stack-2">
+            <span className="u-meta">{t('adm.scope.searchLevels')}</span>
+            <input className="input" type="search" value={query}
+              placeholder={t('adm.scope.searchLevels')}
+              onChange={(e) => setQuery(e.target.value)} />
+          </label>
+          <p className="u-text-2 u-small u-mt-2" role="status">
+            {t('adm.scope.selectedCount', {
+              count: formatNumber(locale, selected.size) })}
+          </p>
+          <ScrollRegion maxHeight={300}>
+            {groups.length === 0
+              ? <p className="u-text-2 u-small">{t('adm.scope.noLevels')}</p>
+              : groups.map((group) => (
+                <div key={group.key || 'unknown'} className="u-mt-3">
+                  {group.title && <h4 className="u-meta">{group.title}</h4>}
+                  <div className="perm-grid u-mt-2">
+                    {group.rows.map((level) => (
+                      <label key={str(level.id)} className="perm-item">
+                        <input type="checkbox" checked={selected.has(str(level.id))}
+                          onChange={(e) => toggle(str(level.id), e.target.checked)} />
+                        {localized(level, 'name', locale) || str(level.id)}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+          </ScrollRegion>
+        </div>
+      )}
+      {error && (
+        <p className="u-text-2 u-small u-mt-2" role="alert">
+          {t(error === 'track' ? 'adm.scope.errTrack' : 'adm.scope.errLevels')}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -111,6 +111,9 @@ class SecurityController extends Controller
         'permission_denied' => ['Permission denied', 'অনুমতি প্রত্যাখ্যাত'],
         'ip_blocked' => ['Blocked IP attempt', 'বন্ধ IP থেকে চেষ্টা'],
         'payment_sender_mismatch' => ['Payment sender mismatch', 'পেমেন্ট প্রেরকের অমিল'],
+        'device_limit_reached' => ['Device limit reached at login', 'লগ ইনে ডিভাইস সীমায় পৌঁছেছে'],
+        'device_limit_session_revoked' => ['Device signed out to free a seat', 'আসন খালি করতে ডিভাইস লগ আউট'],
+        'device_limit_login_completed' => ['Login completed after freeing a device', 'ডিভাইস খালি করে লগ ইন সম্পন্ন'],
     ];
 
     private function serializeEvent(SecurityEvent $e): array

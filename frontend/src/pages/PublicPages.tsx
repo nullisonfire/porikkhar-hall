@@ -11,7 +11,7 @@ import type { Rec } from '../lib/adapters';
 import {
   Badge, Button, EmptyState, ErrorState, PlanPrice, Reveal, Skeleton,
 } from '../components/ui';
-import { planPricing } from '../lib/plans';
+import { planPricing, planScopeLabel } from '../lib/plans';
 import { Icon } from '../components/icons';
 import type { IconName } from '../components/icons';
 import { GateScreen } from '../components/shells';
@@ -371,6 +371,9 @@ export function LandingPage() {
                   <Reveal key={str(plan.id)} delay={(i % 3) * 60}>
                     <article className={`card price-card hover-lift${i === 1 ? ' popular' : ''}`}>
                       {i === 1 && <span className="badge pop-badge">{t('landing.pricing.popular')}</span>}
+                      <p className="u-row u-mt-0">
+                        <Badge>{planScopeLabel(plan, locale, t('plans.scopeFull'), t('plans.scopeLevel'))}</Badge>
+                      </p>
                       <h3>{localized(plan, 'name', locale)}</h3>
                       <PlanPrice plan={plan} />
                       <p className="muted">{t('landing.pricing.perDays', { days: fmt(num(plan.duration_days)) })}</p>

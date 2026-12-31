@@ -8,14 +8,19 @@ import type { Rec } from '../lib/adapters';
 import type { MessageKey } from '../i18n/messages';
 import { formatNumber } from '../i18n/messages';
 import {
-  Avatar, Badge, Button, EmptyState, Field, MathText, Modal, Skeleton, StatusBadge,
+  Avatar, Badge, Button, EmptyState, Field, MathText, Modal, SegmentedControl, Skeleton,
+  StatusBadge,
 } from '../components/ui';
 import {
-  DateCell, DetailModal, FormModal, NumCell, Panel, PersonCell, Subline, TableSection,
-  Unavailable, prettyJson, statusOptions, useAction, useConsole, useOptions,
+  DateCell, DetailModal, FormModal, NumCell, Panel, PersonCell, ScopePicker, Subline,
+  TableSection, Unavailable, prettyJson, statusOptions, useAction, useConsole, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
+import {
+  emptyScope, planNameWithScope, planScopeLabel, scopePayload, scopeSelectionError,
+} from '../lib/plans';
+import type { ScopeSelection } from '../lib/plans';
 
 export const ALL_PERMISSIONS = [
   'manage_tracks', 'manage_levels', 'manage_subjects', 'manage_chapters',
@@ -308,37 +313,138 @@ function GrantAdminModal({ onClose, onConfirm }: {
 }
 
 // --- Grant subscription modal (shared by users + subscriptions) ---------------
+export interface GrantInput {
+  userId: string;
+  mode: 'plan' | 'custom';
+  planId: string;
+  scope: ScopeSelection;
+  durationDays: string;
+  startsAt: string;
+  note: string;
+}
+
+/** Grant body: a plan (its scope/duration apply) OR custom coverage
+ *  (scope_type/track_id/level_ids + duration). Error = i18n key. */
+export function buildGrantBody(input: GrantInput):
+  { body: Rec; error: null } | { body: null; error: MessageKey } {
+  if (!input.userId || !(Number(input.userId) > 0)) {
+    return { body: null, error: 'common.required' };
+  }
+  const duration = input.durationDays.trim() ? Number(input.durationDays) : null;
+  const base: Rec = {
+    user_id: Number(input.userId),
+    ...(input.startsAt ? { starts_at: new Date(input.startsAt).toISOString() } : {}),
+    ...(input.note.trim() ? { note: input.note.trim() } : {}),
+  };
+  if (input.mode === 'plan') {
+    if (!input.planId) return { body: null, error: 'adm.sub.errPlan' };
+    return {
+      body: { ...base, plan_id: Number(input.planId),
+        ...(duration !== null && duration > 0 ? { duration_days: duration } : {}) },
+      error: null,
+    };
+  }
+  const scopeError = scopeSelectionError(input.scope);
+  if (scopeError === 'track') return { body: null, error: 'adm.scope.errTrack' };
+  if (scopeError === 'levels') return { body: null, error: 'adm.scope.errLevels' };
+  if (duration === null || !(duration > 0)) {
+    return { body: null, error: 'adm.sub.errDuration' };
+  }
+  return {
+    body: { ...base, plan_id: null, ...scopePayload(input.scope),
+      duration_days: duration },
+    error: null,
+  };
+}
+
 export function GrantSubscriptionModal({ open, userId, onClose, onDone }: {
   open: boolean; userId?: string; onClose: () => void; onDone: () => void;
 }) {
   const { t, locale } = useApp();
   const plans = useOptions('plans');
-  const levels = useOptions('levels');
-  const { run } = useAction();
-  const fields: FieldDef[] = [
-    ...(userId ? [] : [{ name: 'user_id', labelKey: 'adm.sub.userId', kind: 'number', required: true } as FieldDef]),
-    { name: 'plan_id', labelKey: 'admin.plan', kind: 'select',
-      options: plans.map((p) => ({ value: str(p.id), label: localized(p, 'name', locale) })) },
-    { name: 'level_id', labelKey: 'adm.level', kind: 'select',
-      options: levels.map((l) => ({ value: str(l.id), label: localized(l, 'name', locale) })) },
-    { name: 'duration_days', labelKey: 'admin.durationDays', kind: 'number' },
-    { name: 'starts_at', labelKey: 'common.startsAt', kind: 'datetime' },
-    { name: 'note', labelKey: 'adm.note', kind: 'textarea' },
-  ];
+  const { run, busy } = useAction();
+  const [mode, setMode] = useState<'plan' | 'custom'>('plan');
+  const [targetUserId, setTargetUserId] = useState('');
+  const [planId, setPlanId] = useState('');
+  const [scope, setScope] = useState<ScopeSelection>(emptyScope);
+  const [durationDays, setDurationDays] = useState('');
+  const [startsAt, setStartsAt] = useState('');
+  const [note, setNote] = useState('');
+  const [errorKey, setErrorKey] = useState<MessageKey | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    setMode('plan'); setTargetUserId(userId ?? ''); setPlanId('');
+    setScope(emptyScope()); setDurationDays(''); setStartsAt('');
+    setNote(''); setErrorKey(null);
+  }, [open, userId]);
+  if (!open) return null;
+  const submit = async () => {
+    const { body, error } = buildGrantBody({
+      userId: targetUserId, mode, planId, scope, durationDays, startsAt, note,
+    });
+    if (error || !body) { setErrorKey(error); return; }
+    setErrorKey(null);
+    if (await run(() => api('/admin/subscriptions', { method: 'POST', body }),
+      'common.doneOk')) onDone();
+  };
   return (
-    <FormModal open={open} titleKey="adm.user.grantSub" fields={fields}
-      initial={{ duration_days: 30 }} onClose={onClose} submitKey="adm.grant"
-      onSubmit={async (payload) => {
-        const body = { ...payload,
-          user_id: userId ? Number(userId) : Number(payload.user_id),
-          plan_id: payload.plan_id ? Number(payload.plan_id) : null,
-          level_id: payload.level_id ? Number(payload.level_id) : null };
-        const ok = await run(() => api('/admin/subscriptions', { method: 'POST', body }), 'common.doneOk');
-        if (ok) onDone();
-        return ok;
-      }}>
-      <p className="u-text-2">{t('adm.sub.grantHint')}</p>
-    </FormModal>
+    <Modal open onClose={onClose} wide titleKey="adm.user.grantSub">
+      <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+        <p className="u-text-2">{t('adm.sub.grantHint')}</p>
+        {!userId && (
+          <Field labelKey="adm.sub.userId">
+            <input type="number" required min={1} value={targetUserId}
+              onChange={(e) => setTargetUserId(e.target.value)} />
+          </Field>
+        )}
+        <SegmentedControl ariaLabel={t('adm.user.grantSub')} value={mode}
+          onChange={(next) => {
+            setMode(next); setErrorKey(null);
+            // Plan mode: blank duration = the plan's own duration.
+            if (next === 'custom' && !durationDays) setDurationDays('30');
+          }}
+          options={[
+            { value: 'plan', label: t('adm.sub.modePlan'), icon: 'card' },
+            { value: 'custom', label: t('adm.sub.modeCustom'), icon: 'layers' },
+          ]} />
+        {mode === 'plan' ? (
+          <Field labelKey="admin.plan">
+            <select value={planId} required onChange={(e) => setPlanId(e.target.value)}>
+              <option value="">{t('common.select')}</option>
+              {plans.map((plan) => (
+                <option key={str(plan.id)} value={str(plan.id)}>
+                  {planNameWithScope(plan, locale,
+                    t('adm.plan.allLevels'), t('adm.scope.levels'))}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <ScopePicker value={scope} onChange={setScope} />
+        )}
+        <Field labelKey="admin.durationDays"
+          hintKey={mode === 'plan' ? 'common.optional' : undefined}>
+          <input type="number" min={1} step={1} required={mode === 'custom'}
+            value={durationDays} onChange={(e) => setDurationDays(e.target.value)} />
+        </Field>
+        <Field labelKey="common.startsAt" hintKey="common.optional">
+          <input type="datetime-local" value={startsAt}
+            onChange={(e) => setStartsAt(e.target.value)} />
+        </Field>
+        <Field labelKey="adm.note" hintKey="common.optional">
+          <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        {errorKey && (
+          <div className="alert error" role="alert">{t(errorKey)}</div>
+        )}
+        <div className="u-row u-mt-4">
+          <Button variant="primary" type="submit" loading={busy} icon="check">
+            {t('adm.grant')}
+          </Button>
+          <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 
@@ -427,7 +533,10 @@ function UserInspector({ user, onClose }: { user: Rec; onClose: () => void }) {
         onClick={() => void saveNotes()}>{t('common.save')}</Button>
       {miniList('adm.user.subs', subs, (r) => {
         const plan = (r.plan ?? {}) as Rec;
-        return `${localized(plan, 'name', locale) || t('admin.plan')} · ${str(r.expires_at).slice(0, 10)}`;
+        const scope = planScopeLabel(r, locale,
+          t('adm.plan.allLevels'), t('adm.scope.levels'));
+        const name = localized(plan, 'name', locale);
+        return `${name ? `${name} · ` : ''}${scope} · ${str(r.expires_at).slice(0, 10)}`;
       })}
       {summary && (
         <div className="u-mt-4">
@@ -759,7 +868,9 @@ export function SubscriptionsSection() {
         filters={[
           { param: 'status', labelKey: 'common.status', options: statusOptions(['active', 'expired', 'cancelled']) },
           { param: 'plan_id', labelKey: 'admin.plan',
-            options: plans.map((p) => ({ value: str(p.id), label: localized(p, 'name', locale) })) },
+            options: plans.map((p) => ({ value: str(p.id),
+              label: planNameWithScope(p, locale,
+                t('adm.plan.allLevels'), t('adm.scope.levels')) })) },
           { param: 'level_id', labelKey: 'adm.level',
             options: levels.map((l) => ({ value: str(l.id), label: localized(l, 'name', locale) })) },
           { param: 'expiring_days', labelKey: 'adm.sub.expiring', options: [{ value: '7', label: '7' }] },
@@ -776,6 +887,8 @@ export function SubscriptionsSection() {
             const level = (r.level ?? {}) as Rec;
             return localized(plan, 'name', locale) || localized(level, 'name', locale) || '—';
           } },
+          { key: 'scope', labelKey: 'adm.scope.label', render: (r) =>
+            planScopeLabel(r, locale, t('adm.plan.allLevels'), t('adm.scope.levels')) },
           { key: 'status', labelKey: 'common.status' },
           { key: 'source', labelKey: 'adm.sub.source' },
           { key: 'starts_at', labelKey: 'common.startsAt', render: (r) => <DateCell value={r.starts_at} /> },

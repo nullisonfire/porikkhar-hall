@@ -102,7 +102,7 @@ class AdminOpsController extends Controller {
         $user['restricted_until'] = $u->restricted_until?->toIso8601String();
         return response()->json(['user'=>$user,'inspector'=>[
             'subscriptions'=>DB::table('subscriptions')->where('user_id',$id)->orderByDesc('id')->limit(10)
-                ->get(['id','plan_id','level_id','status','starts_at','expires_at','source'])->all(),
+                ->get(['id','plan_id','level_id','scope_type','track_id','status','starts_at','expires_at','source'])->all(),
             'orders'=>DB::table('orders')->where('user_id',$id)->orderByDesc('id')->limit(10)
                 ->get(['id','public_code','plan_id','total_amount','status','created_at'])->all(),
             // Purchases summary, strictly scoped to this user (the
@@ -454,14 +454,21 @@ class AdminOpsController extends Controller {
     }
     public function plansStore(Request $request): JsonResponse {
         $v=$request->validate($this->planRules());
-        $this->assertPlanShape($request,$v,null);
+        $scope=\App\Support\PlanScope::normalize($v,null,\App\Support\PlanScope::all());
+        unset($v['scope_type'],$v['track_id'],$v['level_ids']);
+        $v=array_merge($v,\App\Support\PlanScope::columns($scope));
+        $this->assertPlanShape($request,array_merge($v,['scope'=>$scope]),null);
         if (($v['promo_price']??null)!==null) ConfirmPassword::assert($request);
         $v['slug']=$v['slug']??Str::slug($v['name_en']).'-'.Str::lower(Str::random(6));
         if (SubscriptionPlan::query()->where('slug',$v['slug'])->exists())
             throw new ApiException('slug_taken',422,'A plan with this slug already exists.','এই স্লাগের একটি প্ল্যান ইতিমধ্যে আছে।');
         $v['created_by']=$request->user()->id;
         $v['updated_by']=$request->user()->id;
-        $plan=SubscriptionPlan::create($v);
+        $plan=DB::transaction(function () use ($v,$scope) {
+            $plan=SubscriptionPlan::create($v);
+            \App\Support\PlanScope::syncPivot($plan,$scope);
+            return $plan;
+        });
         AuditLogger::log($request,'plan.created',SubscriptionPlan::class,$plan->id,['after'=>$this->serializePlan($plan)]);
         return $this->ok('Plan created.','প্ল্যান তৈরি হয়েছে।',['plan'=>$this->serializePlan($plan)],201);
     }
@@ -471,15 +478,21 @@ class AdminOpsController extends Controller {
         // Merged-state checks (V-2): PATCHing only promo_price=0, only
         // duration, or only is_active on a free plan is judged on the
         // resulting plan, not the fragment sent.
+        $existingScope=\App\Support\PlanScope::fromModel($plan);
+        $scope=\App\Support\PlanScope::normalize($v,$existingScope);
+        unset($v['scope_type'],$v['track_id'],$v['level_ids']);
+        $v=array_merge($v,\App\Support\PlanScope::columns($scope));
         $merged=array_merge([
             'price'=>(float)$plan->price,
             'promo_price'=>$plan->promo_price!==null?(float)$plan->promo_price:null,
             'duration_days'=>(int)$plan->duration_days,
             'level_id'=>$plan->level_id!==null?(int)$plan->level_id:null,
             'is_active'=>(bool)$plan->is_active,
-        ],$v);
+        ],$v,['scope'=>$scope]);
         $this->assertPlanShape($request,$merged,$plan);
-        $sensitiveChange=false;
+        // Scope is economics: changing it needs step-up and records
+        // an economics editor (barred from ordering the plan).
+        $sensitiveChange=\App\Support\PlanScope::signature($scope)!==\App\Support\PlanScope::signature($existingScope);
         foreach (['price','promo_price','duration_days','level_id'] as $f) {
             if (array_key_exists($f,$v)) {
                 $old=$f==='price'?(float)$plan->price:($f==='promo_price'?($plan->promo_price!==null?(float)$plan->promo_price:null):($f==='duration_days'?(int)$plan->duration_days:($plan->level_id!==null?(int)$plan->level_id:null)));
@@ -496,8 +509,9 @@ class AdminOpsController extends Controller {
         // ordering the plan, so repricing-then-buying cannot work and
         // a later edit by someone else cannot launder eligibility.
         $v['updated_by']=$request->user()->id;
-        DB::transaction(function () use ($request,$plan,$v,$before,$sensitiveChange): void {
+        DB::transaction(function () use ($request,$plan,$v,$before,$sensitiveChange,$scope): void {
             $plan->forceFill($v)->save();
+            \App\Support\PlanScope::syncPivot($plan,$scope);
             if ($sensitiveChange) {
                 DB::table('plan_economics_editors')->updateOrInsert(
                     ['plan_id'=>$plan->id,'user_id'=>$request->user()->id],
@@ -537,7 +551,9 @@ class AdminOpsController extends Controller {
         $economicsChanged=$existing!==null && ($price!==(float)$existing->price
             || $promo!==($existing->promo_price!==null?(float)$existing->promo_price:null)
             || $duration!==(int)$existing->duration_days
-            || (($m['level_id']??null)!==null?(int)$m['level_id']:null)!==($existing->level_id!==null?(int)$existing->level_id:null));
+            || (isset($m['scope'])
+                ? \App\Support\PlanScope::signature($m['scope'])!==\App\Support\PlanScope::signature(\App\Support\PlanScope::fromModel($existing))
+                : (($m['level_id']??null)!==null?(int)$m['level_id']:null)!==($existing->level_id!==null?(int)$existing->level_id:null)));
         if (\App\Services\OrderService::isEpsilonPrice($effective,$price)) {
             // Non-sensitive edits (name/description) of an existing
             // free/epsilon plan stay allowed; creating/reaching/
@@ -563,19 +579,24 @@ class AdminOpsController extends Controller {
             'slug'=>['sometimes','nullable','string','max:120','regex:/^[a-z0-9-]+$/'],
             'price'=>[$req,'numeric','min:0','max:1000000'],'duration_days'=>[$req,'integer','min:1','max:3650'],
             'level_id'=>['sometimes','nullable','integer','min:1','exists:levels,id'],
+            'scope_type'=>['sometimes','nullable',Rule::in(['all','track','levels'])],
+            'track_id'=>['sometimes','nullable','integer','min:1','exists:tracks,id'],
+            'level_ids'=>['sometimes','nullable','array','max:500'],
+            'level_ids.*'=>['integer','min:1','exists:levels,id'],
             'is_active'=>['sometimes','boolean'],'sort_order'=>['sometimes','integer','min:0','max:100000'],
             'promo_price'=>['sometimes','nullable','numeric','min:0','max:1000000'],
             'description_en'=>['sometimes','nullable','string','max:5000'],
             'description_bn'=>['sometimes','nullable','string','max:5000']];
     }
     private function serializePlan(SubscriptionPlan $p): array {
-        return ['id'=>(int)$p->id,'name_en'=>$p->name_en,'name_bn'=>$p->name_bn,'slug'=>$p->slug,
+        return array_merge(['id'=>(int)$p->id,'name_en'=>$p->name_en,'name_bn'=>$p->name_bn,'slug'=>$p->slug,
             'price'=>(float)$p->price,'duration_days'=>(int)$p->duration_days,
             'level_id'=>$p->level_id!==null?(int)$p->level_id:null,'is_active'=>(bool)$p->is_active,'sort_order'=>(int)$p->sort_order,
             'promo_price'=>$p->promo_price!==null?(float)$p->promo_price:null,
             'created_by'=>$p->created_by!==null?(int)$p->created_by:null,
             'updated_by'=>$p->updated_by!==null?(int)$p->updated_by:null,
-            'description_en'=>$p->description_en??null,'description_bn'=>$p->description_bn??null];
+            'description_en'=>$p->description_en??null,'description_bn'=>$p->description_bn??null],
+            \App\Support\PlanScopeSerializer::scopeFields($p));
     }
 
     // ---- Payment accounts ----
@@ -689,8 +710,27 @@ class AdminOpsController extends Controller {
             'discount_type'=>['sometimes','nullable',Rule::in(['percent','fixed'])],
             'plan_id'=>['sometimes','nullable','integer','min:1'],
             'level_id'=>['sometimes','nullable','integer','min:1'],
+            'scope_type'=>['sometimes','nullable',Rule::in(['all','track','levels'])],
+            'track_id'=>['sometimes','nullable','integer','min:1'],
+            'level_ids'=>['sometimes','nullable','array','max:500'],
+            'level_ids.*'=>['integer','min:1'],
             'current_password'=>['sometimes','nullable','string','max:255']]);
         unset($v['current_password']);
+        // Scope fields are accepted (the edit form round-trips them)
+        // but immutable: any scope different from the stored one is
+        // rejected, exactly like type/plan_id/level_id below.
+        $scopeInput=array_intersect_key($v,array_flip(['scope_type','track_id','level_ids','level_id']));
+        unset($v['scope_type'],$v['track_id'],$v['level_ids']);
+        if ($scopeInput!==[]) {
+            $existingScope=\App\Support\PlanScope::fromModel($voucher);
+            $incomingType=$scopeInput['scope_type']??null;
+            $incoming=($incomingType!==null && $incomingType!==$existingScope['scope_type'])
+                ? null
+                : \App\Support\PlanScope::normalize($scopeInput,$existingScope,$existingScope,legacyNullMeansAll:false);
+            if ($incoming===null
+                || \App\Support\PlanScope::signature($incoming)!==\App\Support\PlanScope::signature($existingScope))
+                throw new ApiException('voucher_scope_immutable',422,'Voucher type and scope cannot be changed. Create a new voucher instead.','ভাউচারের ধরন ও পরিধি বদলানো যাবে না। নতুন ভাউচার তৈরি করুন।');
+        }
         foreach (['type','discount_type','plan_id','level_id'] as $f) {
             if (array_key_exists($f,$v)) {
                 $cur=$voucher->$f;
@@ -788,7 +828,7 @@ class AdminOpsController extends Controller {
             $archived?'ব্যবহৃত হওয়ায় ভাউচার নিষ্ক্রিয় করা হয়েছে।':'ভাউচার মুছে ফেলা হয়েছে।',['archived'=>$archived,'deleted'=>!$archived,'usage'=>$usage,'counts'=>$usage]);
     }
     private function serializeVoucher(Voucher $v): array {
-        return ['id'=>(int)$v->id,'type'=>$v->type,'discount_type'=>$v->discount_type,
+        return array_merge(['id'=>(int)$v->id,'type'=>$v->type,'discount_type'=>$v->discount_type,
             'discount_value'=>$v->discount_value!==null?(float)$v->discount_value:null,
             'plan_id'=>$v->plan_id!==null?(int)$v->plan_id:null,'level_id'=>$v->level_id!==null?(int)$v->level_id:null,
             'max_redemptions'=>$v->max_redemptions!==null?(int)$v->max_redemptions:null,
@@ -800,7 +840,8 @@ class AdminOpsController extends Controller {
             'allowed_email'=>$v->allowed_email??null,'created_by'=>$v->created_by!==null?(int)$v->created_by:null,
             'updated_by'=>$v->updated_by!==null?(int)$v->updated_by:null,
             'minted_by_root'=>(bool)$v->minted_by_root,'non_root_touched'=>(bool)$v->non_root_touched,
-            'created_at'=>$v->created_at?->toIso8601String()];
+            'created_at'=>$v->created_at?->toIso8601String()],
+            \App\Support\PlanScopeSerializer::scopeFields($v));
     }
 
     // ---- Announcements ----

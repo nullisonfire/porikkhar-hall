@@ -999,17 +999,12 @@ class ExamService
             }
         }
 
-        // Active subscription scopes: null level = all levels.
-        $subscriptionLevels = Subscription::query()
-            ->where('user_id', $user->id)
-            ->where('status', 'active')
-            ->where('starts_at', '<=', now())
-            ->where('expires_at', '>', now())
-            ->pluck('level_id');
+        // Active subscription scopes (all/track/levels union).
+        $entitlement = \App\Support\Entitlement::covered((int) $user->id);
         // Staff (admin/root) preview every scope without a plan;
         // mirrors LearningController::entitledQuestions.
-        $hasAllAccess = $subscriptionLevels->contains(null) || $user->isAdmin();
-        $coveredLevels = $subscriptionLevels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
+        $hasAllAccess = $entitlement['all'] || $user->isAdmin();
+        $coveredLevels = $entitlement['level_ids'];
 
         // Pool candidates are top-level rows only: standalone questions
         // and passage parents (a group). Children are never selected

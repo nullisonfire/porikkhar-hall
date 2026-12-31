@@ -18,7 +18,9 @@ import {
   unwrapRecord,
 } from '../lib/adapters';
 import type { Rec } from '../lib/adapters';
-import { currentPlanIds, orderPlanPricing, planPricing } from '../lib/plans';
+import {
+  currentPlanIds, isFullScope, orderPlanPricing, planPricing, planScopeLabel,
+} from '../lib/plans';
 import {
   receiptBlocksSubmit, receiptFailed, receiptIdle, receiptStart,
   receiptSubmitId, receiptSucceeded,
@@ -57,9 +59,9 @@ export function SubscriptionCard({ sub }: { sub: Rec }) {
           {active ? t('subs.active') : t('subs.past')}
         </Badge>
         <StatusBadge value={sub.status} />
-        {sub.level_id === null || sub.level_id === undefined
-          ? <Badge tone="accent">{t('plans.scopeFull')}</Badge>
-          : <Badge>{t('plans.scopeLevel')}</Badge>}
+        <Badge tone={isFullScope(sub) ? 'accent' : undefined}>
+          {planScopeLabel(sub, locale, t('plans.scopeFull'), t('plans.scopeLevel'))}
+        </Badge>
       </p>
       <p className="muted u-mt-0">
         {t('subs.startsOn', { date: formatDate(locale, sub.starts_at) })}
@@ -98,8 +100,8 @@ export function PlansPage() {
   const subsKnown = !me || subs.data !== null;
   const allPlans = unwrapList(data).items;
   const plans = allPlans.filter((p) => {
-    if (filter === 'full') return p.level_id === null || p.level_id === undefined;
-    if (filter === 'level') return p.level_id !== null && p.level_id !== undefined;
+    if (filter === 'full') return isFullScope(p);
+    if (filter === 'level') return !isFullScope(p);
     return true;
   });
   const currentIds = me && subsKnown
@@ -162,16 +164,16 @@ export function PlansPage() {
             const days = Math.max(1, num(plan.duration_days));
             const popular = plan.is_popular === true || plan.popular === true;
             const isCurrent = currentIds.has(str(plan.id));
-            const full = plan.level_id === null || plan.level_id === undefined;
+            const full = isFullScope(plan);
             return (
               <article className={`card price-card${popular ? ' popular' : ''}`} key={str(plan.id)}
                 aria-current={popular ? 'true' : undefined}>
                 <p className="u-row u-mt-0">
                   {popular && <Badge tone="accent" icon="star">{t('plans.popular')}</Badge>}
                   {isCurrent && <Badge tone="success" icon="checkCircle">{t('plans.current')}</Badge>}
-                  {full
-                    ? <Badge tone="success">{t('plans.scopeFull')}</Badge>
-                    : <Badge>{t('plans.scopeLevel')}</Badge>}
+                  <Badge tone={full ? 'success' : undefined}>
+                    {planScopeLabel(plan, locale, t('plans.scopeFull'), t('plans.scopeLevel'))}
+                  </Badge>
                 </p>
                 <h2 className="ds-section-title u-mt-0">{localized(plan, 'name', locale)}</h2>
                 {localized(plan, 'description', locale) && (
@@ -181,7 +183,7 @@ export function PlansPage() {
                 <ul className="ds-list u-mt-2">
                   <li className="ds-list-row">
                     <Icon name="check" size={16} />
-                    <span>{full ? t('plans.scopeFull') : t('plans.scopeLevel')}</span>
+                    <span>{planScopeLabel(plan, locale, t('plans.scopeFull'), t('plans.scopeLevel'))}</span>
                   </li>
                   <li className="ds-list-row">
                     <Icon name="calendar" size={16} />
@@ -491,7 +493,10 @@ function OrderDetail({ code, onClose, onChanged }: {
               <StatusBadge value={status} />
             </div>
             {localized(plan, 'name', locale) && (
-              <p className="u-mt-0"><strong>{localized(plan, 'name', locale)}</strong></p>
+              <p className="u-mt-0">
+                <strong>{localized(plan, 'name', locale)}</strong>{' '}
+                <Badge>{planScopeLabel(plan, locale, t('plans.scopeFull'), t('plans.scopeLevel'))}</Badge>
+              </p>
             )}
             <div className="ds-list">
               {pricing?.special !== null && pricing !== null && (

@@ -27,6 +27,14 @@ offered for users/vouchers/payment-accounts (sensitive data).
 Not importable by design: payments, orders, subscriptions, audit logs
 (financial/evidence records must come through their real flows).
 
+Plan/voucher scope: `scope_type: all|track|levels` — `track` needs
+`track_slug` or `track_id` (dynamic: future levels of the track included),
+`levels` needs `level_slugs[]` or `level_ids[]` (one or many levels, e.g.
+SSC General + Science); `all` ignores track/levels. Legacy
+`level_id`/`level_slug` still works (single level; null = all). Vouchers
+with `plan_id` and no scope fields follow the plan's scope. The plans
+template ships one example of each scope type.
+
 Step-up password: payment-accounts and vouchers always; plans with promo and
 users with admin items when applicable. Permissions match each section's
 manage permission (taxonomy needs all four manage_tracks/levels/subjects/chapters).

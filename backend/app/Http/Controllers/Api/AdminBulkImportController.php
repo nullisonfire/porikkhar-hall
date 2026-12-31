@@ -298,14 +298,32 @@ class AdminBulkImportController extends Controller
             'notes_bn' => 'track_id/level_id-তে আসল আইডি বসান (অথবা track_slug/level_slug, অথবা null)। mode: practice|adhoc|scheduled|model_test; scheduled/model_test-এ starts_at ও ends_at লাগবে। শুধু তৈরি হয়: একই title_en + starts_at বাদ যাবে। question_ids (বিদ্যমান প্রশ্নের আইডি) নির্দিষ্ট প্রশ্নসেট হিসেবে যুক্ত হয়।',
         ],
         'plans' => [
-            'template' => ['items' => [[
-                'name_en' => 'Example Monthly Plan', 'name_bn' => 'উদাহরণ মাসিক প্ল্যান', 'slug' => 'example-monthly-plan',
-                'price' => 499, 'promo_price' => null, 'duration_days' => 30, 'level_id' => 1,
-                'description_en' => 'Example plan description.', 'description_bn' => 'উদাহরণ প্ল্যানের বিবরণ।',
-                'sort_order' => 1, 'is_active' => true,
-            ]]],
-            'notes_en' => 'Replace level_id with a real level id (or level_slug, or null for all levels). Upsert by slug, else name_en. promo_price must be below price. Free/nearly-free or >366-day plans are root-only.',
-            'notes_bn' => 'level_id-তে আসল লেভেলের আইডি বসান (অথবা level_slug, অথবা সব লেভেলের জন্য null)। slug, নইলে name_en দিয়ে আপসার্ট। promo_price মূল্যের কম হতে হবে। ফ্রি/প্রায়-ফ্রি বা ৩৬৬ দিনের বেশি প্ল্যান শুধু রুটের জন্য।',
+            'template' => ['items' => [
+                [
+                    'name_en' => 'Example Monthly Plan', 'name_bn' => 'উদাহরণ মাসিক প্ল্যান', 'slug' => 'example-monthly-plan',
+                    'price' => 499, 'promo_price' => null, 'duration_days' => 30,
+                    'scope_type' => 'levels', 'level_ids' => [1],
+                    'description_en' => 'Example plan description.', 'description_bn' => 'উদাহরণ প্ল্যানের বিবরণ।',
+                    'sort_order' => 1, 'is_active' => true,
+                ],
+                [
+                    'name_en' => 'Example Track Plan', 'name_bn' => 'উদাহরণ ট্র্যাক প্ল্যান', 'slug' => 'example-track-plan',
+                    'price' => 999, 'promo_price' => null, 'duration_days' => 90,
+                    'scope_type' => 'track', 'track_id' => 1,
+                    'description_en' => 'Covers every level of the track, including future levels.',
+                    'description_bn' => 'ট্র্যাকের সব লেভেল, ভবিষ্যতের লেভেলসহ।',
+                    'sort_order' => 2, 'is_active' => true,
+                ],
+                [
+                    'name_en' => 'Example All Levels Plan', 'name_bn' => 'উদাহরণ সব লেভেল প্ল্যান', 'slug' => 'example-all-levels-plan',
+                    'price' => 1499, 'promo_price' => null, 'duration_days' => 180,
+                    'scope_type' => 'all',
+                    'description_en' => 'Covers all levels.', 'description_bn' => 'সব লেভেল অন্তর্ভুক্ত।',
+                    'sort_order' => 3, 'is_active' => true,
+                ],
+            ]],
+            'notes_en' => 'Scope: scope_type all|track|levels. track needs track_slug or track_id (dynamic: future levels included); levels needs level_slugs[] or level_ids[] (one or many, e.g. SSC General + Science); all ignores track/levels. Legacy level_id/level_slug still works (single level; null = all). Omitting scope on update keeps the existing scope. Upsert by slug, else name_en. promo_price must be below price. Free/nearly-free or >366-day plans are root-only.',
+            'notes_bn' => 'পরিধি: scope_type all|track|levels। track-এ track_slug বা track_id লাগবে (ভবিষ্যতের লেভেলও অন্তর্ভুক্ত); levels-এ level_slugs[] বা level_ids[] লাগবে (এক বা একাধিক); all-এ ট্র্যাক/লেভেল উপেক্ষিত। পুরনো level_id/level_slug-ও চলবে (একটি লেভেল; null = সব)। আপডেটে পরিধি না দিলে আগেরটাই থাকবে। slug, নইলে name_en দিয়ে আপসার্ট। promo_price মূল্যের কম হতে হবে। ফ্রি/প্রায়-ফ্রি বা ৩৬৬ দিনের বেশি প্ল্যান শুধু রুটের জন্য।',
         ],
         'payment-accounts' => [
             'template' => ['items' => [[
@@ -321,12 +339,13 @@ class AdminBulkImportController extends Controller
         'vouchers' => [
             'template' => ['items' => [[
                 'code' => 'EXAMPLE-CODE-2026', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 10,
-                'plan_id' => null, 'level_id' => null, 'max_redemptions' => 100, 'per_user_limit' => 1,
+                'plan_id' => null, 'scope_type' => 'levels', 'level_ids' => [1],
+                'max_redemptions' => 100, 'per_user_limit' => 1,
                 'starts_at' => null, 'expires_at' => null, 'is_active' => true,
                 'min_order_amount' => null, 'max_discount_amount' => null, 'allowed_email' => null,
             ]]],
-            'notes_en' => 'Codes are stored hashed only; an existing code is skipped, never updated. type: access|discount. Non-root minting caps apply (finite caps required). Commit needs password confirmation.',
-            'notes_bn' => 'কোড শুধু হ্যাশ আকারে সংরক্ষিত হয়; বিদ্যমান কোড বাদ যায়, হালনাগাদ হয় না। type: access|discount। রুট-ছাড়া মিন্টিং সীমা প্রযোজ্য (সীমা দিতেই হবে)। কমিটে পাসওয়ার্ড নিশ্চিতকরণ লাগবে।',
+            'notes_en' => 'Codes are stored hashed only; an existing code is skipped, never updated. type: access|discount. Scope: scope_type all|track|levels with track_slug/track_id or level_slugs[]/level_ids[] (legacy level_id works); with plan_id and no scope fields the voucher follows the plan. Non-root minting caps apply (finite caps required). Commit needs password confirmation.',
+            'notes_bn' => 'কোড শুধু হ্যাশ আকারে সংরক্ষিত হয়; বিদ্যমান কোড বাদ যায়, হালনাগাদ হয় না। type: access|discount। পরিধি: scope_type all|track|levels, সঙ্গে track_slug/track_id বা level_slugs[]/level_ids[] (পুরনো level_id-ও চলবে); plan_id থাকলে ও পরিধি না দিলে ভাউচার প্ল্যানের পরিধি অনুসরণ করে। রুট-ছাড়া মিন্টিং সীমা প্রযোজ্য (সীমা দিতেই হবে)। কমিটে পাসওয়ার্ড নিশ্চিতকরণ লাগবে।',
         ],
         'announcements' => [
             'template' => ['items' => [[
@@ -1113,6 +1132,78 @@ class AdminBulkImportController extends Controller
         return $plan;
     }
 
+    /**
+     * Resolve import scope fields (scope_type, track_id/track_slug,
+     * level_ids/level_slugs, legacy level_id/level_slug) in $data to
+     * a canonical PlanScope, replacing the input keys with scope
+     * columns. Returns null (errors recorded) on any bad reference.
+     * Level slugs resolve inside the given track when one is set.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<array{index: int, field: string, message: string}>  $errors
+     */
+    private function resolveImportScope(array &$data, int $index, array &$errors, ?array $existingScope, ?array $fallbackScope, bool $legacyNullMeansAll): ?array
+    {
+        // Track slug -> id.
+        $trackSlug = $data['track_slug'] ?? null;
+        unset($data['track_slug']);
+        if ($trackSlug !== null) {
+            $matches = Track::query()->where('slug', $trackSlug)->limit(2)->pluck('id')->all();
+            if (count($matches) !== 1) {
+                $errors[] = ['index' => $index, 'field' => 'track_slug',
+                    'message' => count($matches) === 0 ? 'No track with this slug.' : 'Slug matches multiple tracks; use track_id instead.'];
+
+                return null;
+            }
+            if (! empty($data['track_id']) && (int) $data['track_id'] !== (int) $matches[0]) {
+                $errors[] = ['index' => $index, 'field' => 'track_slug', 'message' => 'track_slug does not match track_id.'];
+
+                return null;
+            }
+            $data['track_id'] = (int) $matches[0];
+        }
+        // Legacy single level (id or slug).
+        if (! $this->resolveParent($data, 'level', Level::class, $index, $errors)) {
+            return null;
+        }
+        // Level slugs -> ids (inside the track when given).
+        $levelIds = array_map('intval', (array) ($data['level_ids'] ?? []));
+        foreach ((array) ($data['level_slugs'] ?? []) as $slug) {
+            $matches = Level::query()->where('slug', $slug)
+                ->when(! empty($data['track_id']), fn ($q) => $q->where('track_id', (int) $data['track_id']))
+                ->limit(2)->pluck('id')->all();
+            if (count($matches) !== 1) {
+                $errors[] = ['index' => $index, 'field' => 'level_slugs',
+                    'message' => count($matches) === 0
+                        ? "No level with slug \"{$slug}\"."
+                        : "Level slug \"{$slug}\" matches multiple levels; add track_slug or use level_ids."];
+
+                return null;
+            }
+            $levelIds[] = (int) $matches[0];
+        }
+        unset($data['level_slugs']);
+        if ($levelIds !== [] || ($data['scope_type'] ?? null) === 'levels') {
+            if (! empty($data['level_id'])) {
+                $levelIds[] = (int) $data['level_id'];
+            }
+            $data['level_ids'] = array_values(array_unique($levelIds));
+        }
+        try {
+            $scope = \App\Support\PlanScope::normalize($data, $existingScope, $fallbackScope,
+                legacyNullMeansAll: $legacyNullMeansAll);
+        } catch (ApiException $e) {
+            $field = array_key_first($e->extra['errors'] ?? []) ?? 'scope_type';
+            $errors[] = ['index' => $index, 'field' => $field, 'message' => $e->messageEn];
+
+            return null;
+        }
+        unset($data['scope_type'], $data['track_id'], $data['level_ids'], $data['level_id']);
+        $data = array_merge($data, \App\Support\PlanScope::columns($scope));
+
+        return $scope;
+    }
+
     private function planPlans(Request $request, array $items, array &$errors): array
     {
         $rules = [
@@ -1123,6 +1214,13 @@ class AdminBulkImportController extends Controller
             'duration_days' => ['required', 'integer', 'min:1', 'max:3650'],
             'level_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
             'level_slug' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'scope_type' => ['sometimes', 'nullable', Rule::in(['all', 'track', 'levels'])],
+            'track_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'track_slug' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'level_ids' => ['sometimes', 'nullable', 'array', 'max:500'],
+            'level_ids.*' => ['integer', 'min:1'],
+            'level_slugs' => ['sometimes', 'nullable', 'array', 'max:500'],
+            'level_slugs.*' => ['string', 'max:190'],
             'is_active' => ['sometimes', 'boolean'],
             'sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
             'promo_price' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:1000000'],
@@ -1134,9 +1232,6 @@ class AdminBulkImportController extends Controller
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
             if ($data === null) {
-                continue;
-            }
-            if (! $this->resolveParent($data, 'level', Level::class, $i, $errors)) {
                 continue;
             }
             if (empty($data['slug'])) {
@@ -1155,13 +1250,22 @@ class AdminBulkImportController extends Controller
             }
             $existing = SubscriptionPlan::query()->where('slug', $data['slug'])->first()
                 ?? SubscriptionPlan::query()->where('name_en', $data['name_en'])->first();
+            // Scope: explicit fields win; omitted scope keeps the
+            // existing plan's scope on update, defaults to all on
+            // create (legacy level_id null = all).
+            $scope = $this->resolveImportScope($data, $i, $errors,
+                $existing !== null ? \App\Support\PlanScope::fromModel($existing) : null,
+                \App\Support\PlanScope::all(), true);
+            if ($scope === null) {
+                continue;
+            }
             // Non-root economics guard, mirroring AdminOpsController::assertPlanShape.
             if (! $request->user()->isRoot()) {
                 $duration = (int) $data['duration_days'];
                 $economicsChanged = $existing !== null && ($price !== (float) $existing->price
                     || $promo !== ($existing->promo_price !== null ? (float) $existing->promo_price : null)
                     || $duration !== (int) $existing->duration_days
-                    || (($data['level_id'] ?? null) !== null ? (int) $data['level_id'] : null) !== ($existing->level_id !== null ? (int) $existing->level_id : null));
+                    || \App\Support\PlanScope::signature($scope) !== \App\Support\PlanScope::signature(\App\Support\PlanScope::fromModel($existing)));
                 $guardError = null;
                 if (OrderService::isEpsilonPrice($effective, $price)) {
                     $wasEpsilon = $existing !== null && OrderService::isEpsilonPrice(
@@ -1186,10 +1290,18 @@ class AdminBulkImportController extends Controller
             }
             $seenKey = $data['slug'];
             if (isset($seen[$seenKey])) {
-                $plan[] = $this->entry('update', $plan[$seen[$seenKey]]['model'], $data, ['dup_of' => $seen[$seenKey]]);
+                $plan[] = $this->entry('update', $plan[$seen[$seenKey]]['model'], $data,
+                    ['dup_of' => $seen[$seenKey], 'scope' => $scope]);
                 continue;
             }
-            $plan[] = $this->upsertEntry($existing, $data);
+            $entry = $this->upsertEntry($existing, $data, ['scope' => $scope]);
+            // A pivot-only scope change (levels [A] -> [A,B]) leaves
+            // every column identical; it is still an update.
+            if ($entry['action'] === 'skip' && $existing !== null
+                && \App\Support\PlanScope::signature($scope) !== \App\Support\PlanScope::signature(\App\Support\PlanScope::fromModel($existing))) {
+                $entry['action'] = 'update';
+            }
+            $plan[] = $entry;
             $seen[$seenKey] = count($plan) - 1;
         }
 
@@ -1250,6 +1362,14 @@ class AdminBulkImportController extends Controller
             'discount_value' => ['sometimes', 'nullable', 'numeric', 'min:0', 'max:10000000'],
             'plan_id' => ['sometimes', 'nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
             'level_id' => ['sometimes', 'nullable', 'integer', 'min:1', 'exists:levels,id'],
+            'level_slug' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'scope_type' => ['sometimes', 'nullable', Rule::in(['all', 'track', 'levels'])],
+            'track_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
+            'track_slug' => ['sometimes', 'nullable', 'string', 'max:190'],
+            'level_ids' => ['sometimes', 'nullable', 'array', 'max:500'],
+            'level_ids.*' => ['integer', 'min:1'],
+            'level_slugs' => ['sometimes', 'nullable', 'array', 'max:500'],
+            'level_slugs.*' => ['string', 'max:190'],
             'max_redemptions' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1000000'],
             'per_user_limit' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100'],
             'starts_at' => ['sometimes', 'nullable', 'date'],
@@ -1286,6 +1406,23 @@ class AdminBulkImportController extends Controller
                 $errors[] = ['index' => $i, 'field' => 'type', 'message' => $e->messageEn];
                 continue;
             }
+            // Scope: explicit fields (clamped to the plan), else the
+            // plan's scope, else all — same as voucher minting.
+            $voucherPlan = ! empty($data['plan_id'])
+                ? SubscriptionPlan::query()->find((int) $data['plan_id']) : null;
+            $scope = $this->resolveImportScope($data, $i, $errors, null,
+                $voucherPlan !== null ? \App\Support\PlanScope::fromModel($voucherPlan) : \App\Support\PlanScope::all(),
+                false);
+            if ($scope === null) {
+                continue;
+            }
+            if ($voucherPlan !== null) {
+                $clamped = \App\Support\PlanScope::intersect($scope, \App\Support\PlanScope::fromModel($voucherPlan));
+                if ($clamped !== null && \App\Support\PlanScope::signature($clamped) !== \App\Support\PlanScope::signature($scope)) {
+                    $scope = $clamped;
+                    $data = array_merge($data, \App\Support\PlanScope::columns($scope));
+                }
+            }
             $data = $this->normalizeDates($data, ['starts_at', 'expires_at']);
             $code = strtoupper(trim($data['code']));
             $hash = Voucher::hashCode($code);
@@ -1293,9 +1430,9 @@ class AdminBulkImportController extends Controller
             $data['code_hash'] = $hash;
             $existing = Voucher::query()->where('code_hash', $hash)->first();
             if ($existing !== null || isset($seen[$hash])) {
-                $plan[] = $this->entry('skip', $existing, $data);
+                $plan[] = $this->entry('skip', $existing, $data, ['scope' => $scope]);
             } else {
-                $plan[] = $this->entry('create', null, $data);
+                $plan[] = $this->entry('create', null, $data, ['scope' => $scope]);
             }
             $seen[$hash] = true;
         }
@@ -1477,6 +1614,9 @@ class AdminBulkImportController extends Controller
                 $model = $resolved[$extra['dup_of']] ?? $entry['model'];
                 if ($entry['action'] === 'update' && $model !== null) {
                     $model->forceFill($data)->save();
+                    if (isset($extra['scope'])) {
+                        \App\Support\PlanScope::syncPivot($model, $extra['scope']);
+                    }
                 }
                 $resolved[$idx] = $model;
                 if ($model !== null && $entry['action'] !== 'skip') {
@@ -1546,14 +1686,21 @@ class AdminBulkImportController extends Controller
     private function executePlan(Request $request, array $entry): SubscriptionPlan
     {
         $actorId = $request->user()->id;
+        $scope = $entry['extra']['scope'] ?? null;
         if ($entry['action'] === 'create') {
-            return SubscriptionPlan::create(array_merge($entry['data'], [
+            $plan = SubscriptionPlan::create(array_merge($entry['data'], [
                 'created_by' => $actorId, 'updated_by' => $actorId,
             ]));
+            if ($scope !== null) {
+                \App\Support\PlanScope::syncPivot($plan, $scope);
+            }
+
+            return $plan;
         }
         /** @var SubscriptionPlan $plan */
         $plan = $entry['model'];
-        $economicsChanged = false;
+        $economicsChanged = $scope !== null
+            && \App\Support\PlanScope::signature($scope) !== \App\Support\PlanScope::signature(\App\Support\PlanScope::fromModel($plan));
         foreach (['price', 'promo_price', 'duration_days', 'level_id'] as $field) {
             if (array_key_exists($field, $entry['data'])
                 && (string) ($plan->getAttribute($field) ?? '') !== (string) ($entry['data'][$field] ?? '')) {
@@ -1561,6 +1708,9 @@ class AdminBulkImportController extends Controller
             }
         }
         $plan->forceFill(array_merge($entry['data'], ['updated_by' => $actorId]))->save();
+        if ($scope !== null) {
+            \App\Support\PlanScope::syncPivot($plan, $scope);
+        }
         if ($economicsChanged) {
             $plan->economicsEditors()->syncWithoutDetaching([$actorId]);
         }
@@ -1572,13 +1722,14 @@ class AdminBulkImportController extends Controller
     {
         $actor = $request->user();
         $data = $entry['data'];
-        $voucher = Voucher::create([
+        $voucher = Voucher::create(array_merge(
+            \App\Support\PlanScope::columns($entry['extra']['scope'] ?? \App\Support\PlanScope::fromLevelId(
+                isset($data['level_id']) ? (int) $data['level_id'] : null)), [
             'code_hash' => $data['code_hash'],
             'type' => $data['type'],
             'discount_type' => $data['type'] === 'discount' ? $data['discount_type'] : null,
             'discount_value' => $data['type'] === 'discount' ? $data['discount_value'] : null,
             'plan_id' => $data['plan_id'] ?? null,
-            'level_id' => $data['level_id'] ?? null,
             'max_redemptions' => $data['max_redemptions'] ?? null,
             'per_user_limit' => $data['per_user_limit'] ?? 1,
             'redeemed_count' => 0,
@@ -1592,7 +1743,10 @@ class AdminBulkImportController extends Controller
             'updated_by' => $actor->id,
             'minted_by_root' => $actor->role === 'root',
             'non_root_touched' => $actor->role !== 'root',
-        ]);
+        ]));
+        if (isset($entry['extra']['scope'])) {
+            \App\Support\PlanScope::syncPivot($voucher, $entry['extra']['scope']);
+        }
         $voucher->editors()->syncWithoutDetaching([$actor->id]);
 
         return $voucher;

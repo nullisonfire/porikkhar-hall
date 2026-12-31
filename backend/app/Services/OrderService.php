@@ -79,6 +79,7 @@ class OrderService
             }
             $discount = 0.0;
             $voucher = null;
+            $planScope = \App\Support\PlanScope::fromModel($plan);
 
             if ($voucherCode !== null && trim($voucherCode) !== '') {
                 $voucher = $this->vouchers->findLockedByCode($voucherCode);
@@ -89,6 +90,7 @@ class OrderService
                     planId: (int) $plan->id,
                     planLevelId: $plan->level_id !== null ? (int) $plan->level_id : null,
                     orderAmount: $amount,
+                    planScope: $planScope,
                 );
                 $discount = $this->vouchers->discountFor($voucher, $amount);
             }
@@ -111,6 +113,7 @@ class OrderService
                         (int) $user->id,
                         $plan->level_id !== null ? (int) $plan->level_id : null,
                         (int) $plan->duration_days,
+                        $planScope,
                     );
                 }
             }
@@ -134,6 +137,9 @@ class OrderService
                             'list_price' => round((float) $plan->price, 2),
                             'duration_days' => (int) $plan->duration_days,
                             'level_id' => $plan->level_id !== null ? (int) $plan->level_id : null,
+                            // Scope snapshot: later plan edits must
+                            // not change what this order grants.
+                            ...\App\Support\PlanScope::snapshot($planScope),
                         ],
                         'expires_at' => $total <= 0.0 ? null : now()->addHours(72),
                         'idempotency_key' => $idempotencyKey ?: null,
@@ -178,6 +184,7 @@ class OrderService
                     $plan->level_id !== null ? (int) $plan->level_id : null,
                     (int) $plan->duration_days,
                     $voucher !== null ? 'voucher' : 'free',
+                    $planScope,
                 );
                 self::notify(
                     (int) $user->id,
@@ -549,6 +556,7 @@ class OrderService
             $levelId = array_key_exists('level_id', $snapshot)
                 ? $snapshot['level_id']
                 : ($plan->level_id !== null ? (int) $plan->level_id : null);
+            $scope = \App\Support\PlanScope::fromSnapshot($snapshot, $plan);
 
             // Y-2: an epsilon-total order claims the zero-total
             // ledger at grant time too (covers orders created before
@@ -569,7 +577,8 @@ class OrderService
                         VoucherService::assertGrantHorizon(
                             (int) $order->user_id,
                             $levelId !== null ? (int) $levelId : null,
-                            $durationDays);
+                            $durationDays,
+                            $scope);
                     }
                 }
             }
@@ -589,6 +598,7 @@ class OrderService
                 $levelId !== null ? (int) $levelId : null,
                 $durationDays,
                 'payment',
+                $scope,
             );
 
             self::notify(
@@ -683,9 +693,16 @@ class OrderService
     }
 
     /**
-     * Grant a subscription, extending an existing active one for the same
-     * level scope (exact level_id match, null = all levels) instead of
-     * stacking overlapping rows. Must run inside a transaction.
+     * Grant a subscription, extending an existing active one with the
+     * same plan_id + scope signature instead of stacking overlapping
+     * rows. A different plan or a different scope (even overlapping)
+     * gets its own row; entitlement is the union. The scope is
+     * snapshotted onto the subscription (columns + pivot), so later
+     * plan edits never change bought access; a track scope stays
+     * track-dynamic. Must run inside a transaction.
+     *
+     * @param  array{scope_type: string, track_id: ?int, level_ids: list<int>, level_id: ?int}|null  $scope
+     *         null derives from legacy $levelId (null = all levels).
      */
     public static function grantSubscription(
         int $userId,
@@ -693,23 +710,26 @@ class OrderService
         ?int $levelId,
         int $durationDays,
         string $source,
+        ?array $scope = null,
     ): Subscription {
         $durationDays = max(1, min($durationDays, 3650));
+        $scope ??= \App\Support\PlanScope::fromLevelId($levelId);
         User::query()->lockForUpdate()->find($userId);
         $horizon = now()->addYears(5);
 
-        $existing = Subscription::query()
+        $candidates = Subscription::query()
             ->where('user_id', $userId)
             ->where('status', 'active')
             ->where('expires_at', '>', now())
-            ->when(
-                $levelId === null,
-                fn ($q) => $q->whereNull('level_id'),
-                fn ($q) => $q->where('level_id', $levelId),
-            )
+            ->when($planId === null,
+                fn ($q) => $q->whereNull('plan_id'),
+                fn ($q) => $q->where('plan_id', $planId))
             ->orderByDesc('expires_at')
             ->lockForUpdate()
-            ->first();
+            ->get();
+        $signature = \App\Support\PlanScope::signature($scope);
+        $existing = $candidates->first(fn (Subscription $sub): bool =>
+            \App\Support\PlanScope::signature(\App\Support\PlanScope::fromModel($sub)) === $signature);
 
         if ($existing !== null) {
             $base = $existing->expires_at->greaterThan(now()) ? $existing->expires_at : now();
@@ -717,24 +737,29 @@ class OrderService
             if ($newExpiry->greaterThan($horizon)) {
                 $newExpiry = $horizon;
             }
-            $existing->forceFill([
-                'plan_id' => $planId ?? $existing->plan_id,
-                'expires_at' => $newExpiry,
-                'source' => $source,
-            ])->save();
+            $existing->forceFill(array_merge(
+                \App\Support\PlanScope::columns($scope), [
+                    'plan_id' => $planId ?? $existing->plan_id,
+                    'expires_at' => $newExpiry,
+                    'source' => $source,
+                ]))->save();
+            \App\Support\PlanScope::syncPivot($existing, $scope);
 
             return $existing->refresh();
         }
 
-        return Subscription::create([
-            'user_id' => $userId,
-            'plan_id' => $planId,
-            'level_id' => $levelId,
-            'status' => 'active',
-            'starts_at' => now(),
-            'expires_at' => now()->addDays($durationDays)->min($horizon),
-            'source' => $source,
-        ]);
+        $subscription = Subscription::create(array_merge(
+            \App\Support\PlanScope::columns($scope), [
+                'user_id' => $userId,
+                'plan_id' => $planId,
+                'status' => 'active',
+                'starts_at' => now(),
+                'expires_at' => now()->addDays($durationDays)->min($horizon),
+                'source' => $source,
+            ]));
+        \App\Support\PlanScope::syncPivot($subscription, $scope);
+
+        return $subscription->refresh();
     }
 
     /** @param array<string, mixed> $data */

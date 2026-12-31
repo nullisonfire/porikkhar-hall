@@ -6,6 +6,7 @@ use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\OauthAccount;
 use App\Models\User;
+use App\Services\DeviceLimitService;
 use App\Services\EmailService;
 use App\Services\SettingsService;
 use App\Support\AuditLogger;
@@ -44,6 +45,7 @@ class AuthController extends Controller
     public function __construct(
         private readonly SettingsService $settings,
         private readonly EmailService $email,
+        private readonly DeviceLimitService $deviceLimit,
     ) {}
 
     public function csrfCookie(Request $request): JsonResponse
@@ -136,6 +138,81 @@ class AuthController extends Controller
         // Bind session to this browser/IP + mint the device cookie
         // (SessionBindingGate rejects copied sessions elsewhere).
         \App\Support\SessionBinding::bind($request, withDevice: true);
+    }
+
+    /** Create the authenticated session (binding stamp included). */
+    private function performLogin(Request $request, User $user): void
+    {
+        Auth::login($user);
+        $request->session()->regenerate();
+        $this->stampSession($request);
+    }
+
+    private function deviceLimitException(array $pending): ApiException
+    {
+        return new ApiException(
+            'device_limit_reached', 409,
+            'Maximum device limit reached. Log out a device below to continue.',
+            'সর্বোচ্চ ডিভাইস সীমায় পৌঁছেছে। চালিয়ে যেতে নিচের একটি ডিভাইস লগ আউট করুন।',
+            ['device_limit' => $pending],
+        );
+    }
+
+    /** POST /auth/device-limit/status {pending_token} — modal refresh. */
+    public function deviceLimitStatus(Request $request): JsonResponse
+    {
+        $data = $request->validate(['pending_token' => ['required', 'string', 'max:128']]);
+        $row = $this->deviceLimit->resolvePending($request, $data['pending_token']);
+        $user = User::query()->findOrFail($row->user_id);
+
+        return response()->json(['device_limit' => $this->deviceLimit->payload($request, $user)]);
+    }
+
+    /** POST /auth/device-limit/logout-device {pending_token, fingerprint} */
+    public function deviceLimitLogoutDevice(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'pending_token' => ['required', 'string', 'max:128'],
+            'fingerprint' => ['required', 'string', 'max:64'],
+        ]);
+        $payload = $this->deviceLimit->logoutDevice($request, $data['pending_token'], $data['fingerprint']);
+
+        return response()->json(['device_limit' => $payload]);
+    }
+
+    /**
+     * POST /auth/device-limit/continue {pending_token}
+     * Server re-counts seats at this moment (disabled-attribute removal
+     * or a racing pending login cannot force entry); on success the
+     * token is consumed atomically and the session is created.
+     */
+    public function deviceLimitContinue(Request $request): JsonResponse
+    {
+        $data = $request->validate(['pending_token' => ['required', 'string', 'max:128']]);
+        $loggedIn = null;
+        $pending = $this->deviceLimit->continuePending(
+            $request,
+            $data['pending_token'],
+            function (User $user, string $method) use ($request, &$loggedIn): void {
+                if (! $this->isActive($user)) {
+                    throw new ApiException('account_restricted', 403,
+                        'Your account is restricted. Please contact support.',
+                        'আপনার অ্যাকাউন্টটি সীমাবদ্ধ করা হয়েছে। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।');
+                }
+                $this->assertNotMaintenanceBlocked($request, $user, $user->email);
+                $this->performLogin($request, $user);
+                SecurityRecorder::loginAttempt($request, $user->email, true, (int) $user->id,
+                    $method === 'google' ? 'google' : null);
+                AuditLogger::log($request, 'auth.login', User::class, $user->id,
+                    ['via' => 'device_limit_continue', 'method' => $method]);
+                $loggedIn = $user;
+            },
+        );
+        if ($pending !== null) {
+            throw $this->deviceLimitException($pending + ['pending_token' => $data['pending_token']]);
+        }
+
+        return response()->json(['user' => UserSerializer::make($loggedIn)]);
     }
 
     /**
@@ -318,9 +395,13 @@ class AuthController extends Controller
         // and before Auth::login so no student session is created.
         $this->assertNotMaintenanceBlocked($request, $user, $data['email']);
 
-        Auth::login($user);
-        $request->session()->regenerate();
-        $this->stampSession($request);
+        // Max-device gate: no session is created when full; the typed
+        // 409 carries a pending-login token + device list for the modal.
+        $pending = $this->deviceLimit->claimSeatAndLogin($request, $user, 'password',
+            fn () => $this->performLogin($request, $user));
+        if ($pending !== null) {
+            throw $this->deviceLimitException($pending);
+        }
         SecurityRecorder::loginAttempt($request, $data['email'], true, (int) $user->id);
         AuditLogger::log($request, 'auth.login', User::class, $user->id, []);
 
@@ -680,13 +761,21 @@ class AuthController extends Controller
 
         $this->assertNotMaintenanceBlocked($request, $user, $email);
 
-        Auth::login($user);
-        $request->session()->regenerate();
-        $this->stampSession($request);
+        $frontend = rtrim((string) (config('services.frontend.url') ?: ''), '/');
+        // Max-device gate (Google path): pending token rides in the URL
+        // fragment (never sent to servers/logs); SPA scrubs it and
+        // opens the same device-limit modal.
+        $pending = $this->deviceLimit->claimSeatAndLogin($request, $user, 'google',
+            fn () => $this->performLogin($request, $user));
+        if ($pending !== null) {
+            if ($frontend !== '') {
+                return redirect()->away($frontend.'/login#pending_login='.urlencode($pending['pending_token']));
+            }
+            throw $this->deviceLimitException($pending);
+        }
         SecurityRecorder::loginAttempt($request, $email, true, (int) $user->id, 'google');
         AuditLogger::log($request, 'auth.google_login', User::class, $user->id, []);
 
-        $frontend = rtrim((string) (config('services.frontend.url') ?: ''), '/');
         if ($frontend !== '') {
             return redirect()->away($frontend.'/?auth=google');
         }

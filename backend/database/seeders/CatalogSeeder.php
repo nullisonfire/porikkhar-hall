@@ -216,6 +216,8 @@ class CatalogSeeder extends Seeder
                     'price' => $price,
                     'duration_days' => $days,
                     'level_id' => null, // covers all levels
+                    'scope_type' => 'all',
+                    'track_id' => null,
                     'is_active' => true,
                     'sort_order' => $order,
                 ]

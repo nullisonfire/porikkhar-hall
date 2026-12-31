@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class Subscription extends Model
 {
-    protected $fillable = ['user_id', 'plan_id', 'level_id', 'status', 'starts_at', 'expires_at', 'source', 'note', 'cancelled_reason'];
+    protected $fillable = ['user_id', 'plan_id', 'level_id', 'scope_type', 'track_id', 'status', 'starts_at', 'expires_at', 'source', 'note', 'cancelled_reason'];
 
     protected function casts(): array
     {
@@ -31,6 +31,17 @@ class Subscription extends Model
     public function level(): BelongsTo
     {
         return $this->belongsTo(Level::class);
+    }
+
+    public function track(): BelongsTo
+    {
+        return $this->belongsTo(Track::class);
+    }
+
+    /** Levels scope (scope_type='levels'): exactly these levels. */
+    public function levels(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Level::class, 'subscription_levels', 'subscription_id', 'level_id')->withTimestamps();
     }
 
     public function scopeActive(Builder $query): Builder

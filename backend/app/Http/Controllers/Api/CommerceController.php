@@ -349,6 +349,10 @@ class CommerceController extends Controller
             'discount_value' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'plan_id' => ['nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
             'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
+            'scope_type' => ['nullable', Rule::in(['all', 'track', 'levels'])],
+            'track_id' => ['nullable', 'integer', 'min:1', 'exists:tracks,id'],
+            'level_ids' => ['nullable', 'array', 'max:500'],
+            'level_ids.*' => ['integer', 'min:1', 'exists:levels,id'],
             'max_redemptions' => ['nullable', 'integer', 'min:1', 'max:1000000'],
             'per_user_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
             'starts_at' => ['nullable', 'date'],
@@ -390,16 +394,17 @@ class CommerceController extends Controller
         $code = ! empty($validated['code'])
             ? strtoupper(trim($validated['code']))
             : VoucherService::generateCode();
+        $scope = \App\Support\PlanScope::resolveVoucherScope($validated,
+            ! empty($validated['plan_id']) ? SubscriptionPlan::query()->find((int) $validated['plan_id']) : null);
 
         try {
-            $voucher = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, $code) {
-                $voucher = Voucher::create([
+            $voucher = \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, $code, $scope) {
+                $voucher = Voucher::create(array_merge(\App\Support\PlanScope::columns($scope), [
                 'code_hash' => VoucherService::hashCode($code),
                 'type' => $validated['type'],
                 'discount_type' => $validated['type'] === 'discount' ? $validated['discount_type'] : null,
                 'discount_value' => $validated['type'] === 'discount' ? $validated['discount_value'] : null,
                 'plan_id' => $validated['plan_id'] ?? null,
-                'level_id' => $validated['level_id'] ?? null,
                 'max_redemptions' => $validated['max_redemptions'] ?? null,
                 'per_user_limit' => $validated['per_user_limit'] ?? 1,
                 'redeemed_count' => 0,
@@ -414,7 +419,8 @@ class CommerceController extends Controller
                 // Y-1 sticky provenance for redemption horizon guards.
                 'minted_by_root' => $request->user()->role === 'root',
                 'non_root_touched' => $request->user()->role !== 'root',
-                ]);
+                ]));
+                \App\Support\PlanScope::syncPivot($voucher, $scope);
                 // X-1: full-economics audit, fail-closed with the mint.
                 AuditLogger::logStrict($request, 'voucher.created', Voucher::class, $voucher->id,
                     array_merge($this->voucherEconomics($voucher), ['count' => 1]));
@@ -478,6 +484,10 @@ class CommerceController extends Controller
             'discount_value' => ['nullable', 'numeric', 'min:0', 'max:10000000'],
             'plan_id' => ['nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
             'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
+            'scope_type' => ['nullable', Rule::in(['all', 'track', 'levels'])],
+            'track_id' => ['nullable', 'integer', 'min:1', 'exists:tracks,id'],
+            'level_ids' => ['nullable', 'array', 'max:500'],
+            'level_ids.*' => ['integer', 'min:1', 'exists:levels,id'],
             'max_redemptions' => ['nullable', 'integer', 'min:1', 'max:1000000'],
             'per_user_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
             'starts_at' => ['nullable', 'date'],
@@ -503,19 +513,20 @@ class CommerceController extends Controller
         }
         VoucherService::assertMintAllowed($request->user(), $validated, batch: true);
 
+        $scope = \App\Support\PlanScope::resolveVoucherScope($validated,
+            ! empty($validated['plan_id']) ? SubscriptionPlan::query()->find((int) $validated['plan_id']) : null);
         $codes = [];
         $ids = [];
-        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, &$codes, &$ids): void {
+        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $validated, $scope, &$codes, &$ids): void {
             $first = null;
             for ($i = 0; $i < $validated['count']; $i++) {
                 $code = VoucherService::generateCode();
-                $voucher = Voucher::create([
+                $voucher = Voucher::create(array_merge(\App\Support\PlanScope::columns($scope), [
                     'code_hash' => VoucherService::hashCode($code),
                     'type' => $validated['type'],
                     'discount_type' => $validated['type'] === 'discount' ? $validated['discount_type'] : null,
                     'discount_value' => $validated['type'] === 'discount' ? $validated['discount_value'] : null,
                     'plan_id' => $validated['plan_id'] ?? null,
-                    'level_id' => $validated['level_id'] ?? null,
                     'max_redemptions' => $validated['max_redemptions'] ?? 1,
                     'per_user_limit' => $validated['per_user_limit'] ?? 1,
                     'redeemed_count' => 0,
@@ -529,7 +540,8 @@ class CommerceController extends Controller
                     'updated_by' => $request->user()->id,
                     'minted_by_root' => $request->user()->role === 'root',
                     'non_root_touched' => $request->user()->role !== 'root',
-                ]);
+                ]));
+                \App\Support\PlanScope::syncPivot($voucher, $scope);
                 $first ??= $voucher;
                 $codes[] = $code;
                 $ids[] = (int) $voucher->id;
@@ -597,14 +609,16 @@ class CommerceController extends Controller
             'id' => (int) $order->id,
             'public_code' => $order->public_code,
             'plan_id' => (int) $order->plan_id,
-            'plan' => $plan === null ? null : [
+            'plan' => $plan === null ? null : array_merge([
                 'id' => (int) $plan->id,
                 'name_en' => $plan->name_en,
                 'name_bn' => $plan->name_bn,
                 'price' => (float) $plan->price,
                 'duration_days' => (int) $plan->duration_days,
                 'level_id' => $plan->level_id !== null ? (int) $plan->level_id : null,
-            ],
+            ], \App\Support\PlanScopeSerializer::scopeFieldsFromScope(
+                \App\Support\PlanScope::fromSnapshot(
+                    is_array($order->plan_snapshot) ? $order->plan_snapshot : [], $plan))),
             'amount' => (float) $order->amount,
             'discount_amount' => (float) $order->discount_amount,
             'total_amount' => (float) $order->total_amount,
@@ -676,7 +690,7 @@ class CommerceController extends Controller
     /** @return array<string, mixed> */
     private function serializeVoucher(Voucher $voucher): array
     {
-        return [
+        return array_merge([
             'id' => (int) $voucher->id,
             'type' => $voucher->type,
             'discount_type' => $voucher->discount_type,
@@ -697,13 +711,13 @@ class CommerceController extends Controller
             'minted_by_root' => (bool) $voucher->minted_by_root,
             'non_root_touched' => (bool) $voucher->non_root_touched,
             'created_at' => $voucher->created_at?->toIso8601String(),
-        ];
+        ], \App\Support\PlanScopeSerializer::scopeFields($voucher));
     }
 
     /** @return array<string, mixed> */
     private function serializeSubscription(Subscription $subscription): array
     {
-        return [
+        return array_merge([
             'id' => (int) $subscription->id,
             'plan_id' => $subscription->plan_id !== null ? (int) $subscription->plan_id : null,
             'level_id' => $subscription->level_id !== null ? (int) $subscription->level_id : null,
@@ -711,7 +725,7 @@ class CommerceController extends Controller
             'starts_at' => $subscription->starts_at?->toIso8601String(),
             'expires_at' => $subscription->expires_at?->toIso8601String(),
             'source' => $subscription->source,
-        ];
+        ], \App\Support\PlanScopeSerializer::scopeFields($subscription));
     }
 
     /**

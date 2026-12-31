@@ -80,6 +80,8 @@ const CODE_KEYS: Record<string, MessageKey> = {
   font_limit_reached: 'adm.app.fontLimit',
   review_not_available: 'scheduled.reviewLocked',
   review_participant_only: 'scheduled.participantOnly',
+  device_limit_reached: 'auth.deviceLimit.title',
+  pending_login_expired: 'auth.deviceLimit.expired',
 };
 
 /** Global signals the shell listens for: a 503 maintenance_mode anywhere

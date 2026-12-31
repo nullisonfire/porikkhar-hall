@@ -146,11 +146,16 @@ class SessionBinding
             if (! is_string($uaHash) || $uaHash === '' || ! Schema::hasColumn('sessions', 'ua_hash')) {
                 return;
             }
-            DB::table('sessions')->where('id', $request->session()->getId())->update([
+            $update = [
                 'ua_hash' => $uaHash,
                 'bound_ip' => $request->session()->get('auth_bound_ip'),
                 'device_label' => $request->session()->get('auth_device_label'),
-            ]);
+            ];
+            if (Schema::hasColumn('sessions', 'device_hash')) {
+                // Mirror for distinct-device counting (max-device gate).
+                $update['device_hash'] = $request->session()->get('auth_device_hash');
+            }
+            DB::table('sessions')->where('id', $request->session()->getId())->update($update);
         } catch (Throwable) {
         }
     }

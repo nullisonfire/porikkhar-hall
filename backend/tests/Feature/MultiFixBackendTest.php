@@ -187,7 +187,13 @@ class MultiFixBackendTest extends TestCase
         // appearance.* (snowfall) is root-only: admins are rejected for
         // those keys, root saves them; both still round-trip.
         $appearance = array_filter($values,
-            fn ($k) => str_starts_with($k, 'appearance.'), ARRAY_FILTER_USE_KEY);
+            fn ($k) => str_starts_with($k, 'appearance.')
+                || str_starts_with($k, 'security.max_devices'), ARRAY_FILTER_USE_KEY);
+        // Root-only max-devices count must stay within 1-20.
+        if (isset($appearance['security.max_devices'])) {
+            $appearance['security.max_devices'] = 7;
+            $values['security.max_devices'] = 7;
+        }
         $adminValues = array_diff_key($values, $appearance);
         $this->actingAs($admin)->putJson('/api/admin/site-settings', ['settings' => $appearance])
             ->assertStatus(403);

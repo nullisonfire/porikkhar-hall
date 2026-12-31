@@ -15,29 +15,23 @@ import {
 } from '../components/ui';
 import {
   BoolBadge, DateCell, DetailModal, FormModal, MoneyCell, NumCell, PersonCell, ScrollRegion,
-  Subline, TableSection, Unavailable, isUnavailable, statusOptions, useAction, useConsole, useCrud,
-  useDeleteWithToast, useOptions,
+  Subline, TableSection, Unavailable, isUnavailable, scopeErrorKey, statusOptions, useAction,
+  useConsole, useCrud, useDeleteWithToast, useOptions,
 } from './AdminShared';
 import type { FieldDef } from './AdminShared';
 import { BulkImportButton } from '../components/bulk-import';
 import { ReceiptPreview } from '../components/receipt-preview';
 import { resolveReceipt } from '../lib/receipt';
-import { planPricing } from '../lib/plans';
+import { planNameWithScope, planPricing, planScopeLabel } from '../lib/plans';
 
 // --- Plans ----------------------------------------------------------------------
 export function PlansSection() {
   const { t, locale } = useApp();
   const { variant, can } = useConsole();
   const crud = useCrud('plans');
-  const levels = useOptions('levels');
   const [editing, setEditing] = useState<Rec | null>(null);
   const [creating, setCreating] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const levelName = (id: unknown) => {
-    if (!id) return t('adm.plan.allLevels');
-    const row = levels.find((r) => str(r.id) === str(id));
-    return row ? localized(row, 'name', locale) : str(id);
-  };
   const fields: FieldDef[] = [
     { name: 'name_bn', labelKey: 'common.nameBn', required: true },
     { name: 'name_en', labelKey: 'common.nameEn', required: true },
@@ -45,16 +39,23 @@ export function PlansSection() {
     { name: 'price', labelKey: 'common.price', kind: 'number', required: true },
     { name: 'promo_price', labelKey: 'adm.plan.promoPrice', kind: 'number' },
     { name: 'duration_days', labelKey: 'admin.durationDays', kind: 'number', required: true },
-    { name: 'level_id', labelKey: 'adm.level', kind: 'select', hintKey: 'common.optional',
-      options: levels.map((l) => ({ value: str(l.id), label: localized(l, 'name', locale) })) },
+    { name: 'scope', labelKey: 'adm.scope.label', kind: 'scope' },
     { name: 'description_bn', labelKey: 'common.descriptionBn', kind: 'textarea' },
     { name: 'description_en', labelKey: 'common.descriptionEn', kind: 'textarea' },
     { name: 'sort_order', labelKey: 'common.sortOrder', kind: 'number' },
     { name: 'is_active', labelKey: 'common.active', kind: 'switch' },
   ];
+  const validatePlan = (payload: Rec): MessageKey | null => {
+    if (!str(payload.name_bn).trim() || !str(payload.name_en).trim()
+      || payload.price === '' || payload.price === null
+      || payload.duration_days === '' || payload.duration_days === null) {
+      return 'common.required';
+    }
+    return scopeErrorKey(payload);
+  };
   const save = async (payload: Rec) => {
-    const body = { ...payload, level_id: payload.level_id ? Number(payload.level_id) : null };
-    const ok = editing ? await crud.update(editing.id, body) : await crud.create(body);
+    // payload already carries scope_type/track_id/level_ids (scope field).
+    const ok = editing ? await crud.update(editing.id, payload) : await crud.create(payload);
     if (ok) { setEditing(null); setCreating(false); setReloadKey((v) => v + 1); }
     return ok;
   };
@@ -94,7 +95,8 @@ export function PlansSection() {
             );
           } },
           { key: 'duration_days', labelKey: 'admin.durationDays', render: (r) => <NumCell value={r.duration_days} /> },
-          { key: 'level_id', labelKey: 'adm.level', render: (r) => levelName(r.level_id) },
+          { key: 'scope', labelKey: 'adm.scope.label', render: (r) =>
+            planScopeLabel(r, locale, t('adm.plan.allLevels'), t('adm.scope.levels')) },
           { key: 'sort_order', labelKey: 'common.sortOrder', render: (r) => <NumCell value={r.sort_order} /> },
           { key: 'is_active', labelKey: 'common.status', render: (r) => <BoolBadge value={r.is_active} /> },
         ]}
@@ -114,8 +116,10 @@ export function PlansSection() {
         )} />
       <FormModal open={creating} titleKey="admin.newItem" fields={fields}
         initial={{ is_active: true, duration_days: 30 }}
+        validate={validatePlan}
         onClose={() => setCreating(false)} onSubmit={save} />
       <FormModal open={!!editing} titleKey="admin.editItem" fields={fields} initial={editing}
+        validate={validatePlan}
         onClose={() => setEditing(null)} onSubmit={save} />
     </div>
   );
@@ -619,7 +623,6 @@ export function VouchersSection() {
   const crud = useCrud('vouchers');
   const { deleteMany } = useDeleteWithToast();
   const plans = useOptions('plans');
-  const levels = useOptions('levels');
   const [creating, setCreating] = useState(false);
   const [batching, setBatching] = useState(false);
   const [editing, setEditing] = useState<Rec | null>(null);
@@ -652,9 +655,9 @@ export function VouchersSection() {
           max: isRoot || mode === 'edit' ? 100 : VOUCHER_MINT_LIMITS.maxPercent },
         hintKey: isRoot ? undefined : 'adm.voucher.percentCapHint' },
       { name: 'plan_id', labelKey: 'admin.plan', kind: 'select',
-        options: plans.map((p) => ({ value: str(p.id), label: localized(p, 'name', locale) })) },
-      { name: 'level_id', labelKey: 'adm.level', kind: 'select',
-        options: levels.map((l) => ({ value: str(l.id), label: localized(l, 'name', locale) })) },
+        options: plans.map((p) => ({ value: str(p.id),
+          label: planNameWithScope(p, locale, t('adm.plan.allLevels'), t('adm.scope.levels')) })) },
+      { name: 'scope', labelKey: 'adm.scope.label', kind: 'scope' },
       { name: 'max_redemptions', labelKey: 'admin.maxRedemptions', kind: 'number',
         required: capsRequired, min: 1, step: 1,
         max: isRoot ? undefined : VOUCHER_MINT_LIMITS.maxRedemptions,
@@ -674,7 +677,7 @@ export function VouchersSection() {
   const normalize = (payload: Rec): Rec => ({
     ...payload,
     plan_id: payload.plan_id ? Number(payload.plan_id) : null,
-    level_id: payload.level_id ? Number(payload.level_id) : null,
+    // scope_type/track_id/level_ids ride through from the scope field.
     max_redemptions: payload.max_redemptions === null || payload.max_redemptions === undefined
       || payload.max_redemptions === '' ? null : Number(payload.max_redemptions),
     per_user_limit: payload.per_user_limit === null || payload.per_user_limit === undefined
@@ -758,6 +761,8 @@ export function VouchersSection() {
         )}
         columns={[
           { key: 'type', labelKey: 'admin.voucherType', render: (r) => <StatusBadge value={r.type} /> },
+          { key: 'scope', labelKey: 'adm.scope.label', render: (r) =>
+            planScopeLabel(r, locale, t('adm.plan.allLevels'), t('adm.scope.levels')) },
           { key: 'discount', labelKey: 'admin.discountValue', render: (r) => r.type === 'discount'
             ? <span className="num">{str(r.discount_value)}{r.discount_type === 'percent' ? '%' : ''}</span>
             : <span className="u-text-2">{'—'}</span> },
@@ -798,7 +803,7 @@ export function VouchersSection() {
           ...makeFields('create')]}
         initial={{ type: 'access', is_active: true, per_user_limit: 1,
           ...(isRoot ? {} : { max_redemptions: 1 }) }}
-        validate={(payload) => validateVoucherMint(payload, { isRoot, batch: false })}
+        validate={(payload) => scopeErrorKey(payload) ?? validateVoucherMint(payload, { isRoot, batch: false })}
         onClose={() => { if (!stepUpMint) setCreating(false); }} onSubmit={create}>
         {capsHint}
       </FormModal>
@@ -812,7 +817,7 @@ export function VouchersSection() {
         ]}
         initial={{ type: 'access', is_active: true, per_user_limit: 1, count: 20,
           ...(isRoot ? {} : { max_redemptions: 1 }) }}
-        validate={(payload) => validateVoucherMint(payload, { isRoot, batch: true })}
+        validate={(payload) => scopeErrorKey(payload) ?? validateVoucherMint(payload, { isRoot, batch: true })}
         onClose={() => { if (!stepUpMint) setBatching(false); }} onSubmit={createBatch}>
         {capsHint}
       </FormModal>
@@ -821,6 +826,7 @@ export function VouchersSection() {
           onConfirm={(password) => submitMint(stepUpMint.kind, stepUpMint.body, password)} />
       )}
       <FormModal open={!!editing} titleKey="admin.editItem" fields={makeFields('edit')} initial={editing}
+        validate={(payload) => scopeErrorKey(payload)}
         onClose={() => setEditing(null)}
         onSubmit={async (payload) => {
           const ok = await crud.update(editing?.id, normalize(payload));

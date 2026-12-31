@@ -179,7 +179,8 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     }] };
     case 'plans': return { items: [{
       name_bn: 'প্ল্যানের নাম', name_en: 'Plan name', slug: 'example-plan',
-      price: 500, promo_price: null, duration_days: 30, level_id: null,
+      price: 500, promo_price: null, duration_days: 30,
+      scope_type: 'levels', track_id: null, level_ids: [1, 2],
       description_bn: 'বিবরণ', description_en: 'Description',
       sort_order: 1, is_active: true,
     }] };
@@ -192,7 +193,8 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     }] };
     case 'vouchers': return { items: [{
       code: 'EXAMPLE-CODE', type: 'discount', discount_type: 'percent',
-      discount_value: 10, plan_id: null, level_id: null,
+      discount_value: 10, plan_id: null,
+      scope_type: 'all', track_id: null, level_ids: [],
       max_redemptions: 100, per_user_limit: 1,
       min_order_amount: null, max_discount_amount: null,
       allowed_email: null, starts_at: null, expires_at: null, is_active: true,

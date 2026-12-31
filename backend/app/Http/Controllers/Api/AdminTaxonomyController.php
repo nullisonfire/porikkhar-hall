@@ -142,26 +142,92 @@ class AdminTaxonomyController extends Controller
         return response()->json(['data' => $this->present($resource, $model)]);
     }
 
-    /** POST /admin/{resource}/reorder {ids:[...]} */
-    public function reorder(Request $request): JsonResponse
+    // Reorder (explicit per-resource entry points: parsing the resource
+    // out of the URL path picked the wrong segment — "admin" — and
+    // every reorder 404'd itself).
+    public function tracksReorder(Request $r): JsonResponse { return $this->reorder($r, 'tracks'); }
+    public function levelsReorder(Request $r): JsonResponse { return $this->reorder($r, 'levels'); }
+    public function subjectsReorder(Request $r): JsonResponse { return $this->reorder($r, 'subjects'); }
+    public function chaptersReorder(Request $r): JsonResponse { return $this->reorder($r, 'chapters'); }
+
+    /**
+     * POST|PUT /admin/{resource}/reorder
+     * Accepts {ids:[...]} (array order = new order) or
+     * {items:[{id, sort_order}]}. All rows must exist and share one
+     * parent (levels in one track, subjects in one level, chapters in
+     * one subject); an explicit parent id (track_id/level_id/
+     * subject_id) must match. Atomic; audit-logged.
+     */
+    private function reorder(Request $request, string $resource): JsonResponse
     {
-        $resource = basename($request->path());
-        // path is admin/{resource}/reorder
-        $parts = explode('/', trim($request->path(), '/'));
-        $resource = $parts[1] ?? '';
-        if (! isset($this->resources[$resource])) {
-            throw new \App\Exceptions\ApiException('not_found', 404, 'Not found.', 'পাওয়া যায়নি।');
+        $config = $this->resources[$resource];
+        $modelClass = $config['model'];
+        $parent = $config['parent'];
+
+        $v = $request->validate([
+            'ids' => ['sometimes', 'array', 'min:1', 'max:500'],
+            'ids.*' => ['integer', 'min:1'],
+            'items' => ['sometimes', 'array', 'min:1', 'max:500'],
+            'items.*.id' => ['required_with:items', 'integer', 'min:1'],
+            'items.*.sort_order' => ['sometimes', 'integer', 'min:0', 'max:100000'],
+            ...($parent !== null ? [$parent => ['sometimes', 'nullable', 'integer', 'min:1']] : []),
+        ]);
+        if (empty($v['ids']) && empty($v['items'])) {
+            throw ValidationException::withMessages([
+                'ids' => ['Send ids or items to reorder.'],
+            ]);
         }
-        $v = $request->validate(['ids' => ['required', 'array', 'min:1', 'max:500'], 'ids.*' => ['integer', 'min:1']]);
-        $modelClass = $this->resources[$resource]['model'];
-        \Illuminate\Support\Facades\DB::transaction(function () use ($modelClass, $v): void {
+        // Normalize to [id => sort_order], preserving sent order.
+        $order = [];
+        if (! empty($v['items'])) {
+            foreach (array_values($v['items']) as $i => $item) {
+                $order[(int) $item['id']] = isset($item['sort_order']) ? (int) $item['sort_order'] : $i + 1;
+            }
+        } else {
             foreach (array_values($v['ids']) as $i => $id) {
-                $modelClass::query()->whereKey($id)->update(['sort_order' => $i + 1]);
+                $order[(int) $id] = $i + 1;
+            }
+        }
+        $ids = array_keys($order);
+        $sentCount = ! empty($v['items']) ? count($v['items']) : count($v['ids']);
+        if ($sentCount !== count($ids)) {
+            throw ValidationException::withMessages(['ids' => ['Duplicate ids.']]);
+        }
+
+        $rows = $modelClass::query()->whereIn('id', $ids)->get()->keyBy('id');
+        if ($rows->count() !== count($ids)) {
+            throw ValidationException::withMessages([
+                'ids' => ['Some ids do not exist.'],
+            ]);
+        }
+        if ($parent !== null) {
+            $parents = $rows->map(fn ($m) => $m->{$parent} !== null ? (int) $m->{$parent} : null)
+                ->unique()->values();
+            $expected = isset($v[$parent]) && $v[$parent] !== null ? (int) $v[$parent] : null;
+            if ($parents->count() > 1 || ($expected !== null && $parents->first() !== $expected)) {
+                throw ValidationException::withMessages([
+                    $parent => ['All rows must belong to the same parent.'],
+                ]);
+            }
+        }
+
+        DB::transaction(function () use ($modelClass, $order): void {
+            foreach ($order as $id => $sortOrder) {
+                $modelClass::query()->whereKey($id)->update(['sort_order' => $sortOrder]);
             }
         });
-        AuditLogger::log($request, "{$resource}.reordered", $modelClass, null, ['count' => count($v['ids'])]);
+        AuditLogger::log($request, "{$resource}.reordered", $modelClass, null,
+            ['count' => count($ids), 'ids' => $ids]);
 
-        return response()->json(['status' => 'ok', 'message_en' => 'Order saved.', 'message_bn' => 'ক্রম সংরক্ষিত হয়েছে।']);
+        $fresh = $modelClass::query()->whereIn('id', $ids)
+            ->orderBy('sort_order')->orderBy('id')->get();
+
+        return response()->json([
+            'status' => 'ok',
+            'message_en' => 'Order saved.',
+            'message_bn' => 'ক্রম সংরক্ষিত হয়েছে।',
+            'data' => $fresh->map(fn (Model $m) => $this->present($resource, $m))->all(),
+        ]);
     }
 
     /**
@@ -204,6 +270,10 @@ class AdminTaxonomyController extends Controller
                     ->where('levels.track_id', $id)->count(),
                 'questions' => $this->questionQuery($resource, $id)->count(),
                 'exams' => DB::table('exams')->where('track_id', $id)->count(),
+                // Track-scope billing rows reference the track directly.
+                'subscription_plans' => DB::table('subscription_plans')->where('track_id', $id)->count(),
+                'subscriptions' => DB::table('subscriptions')->where('track_id', $id)->count(),
+                'vouchers' => DB::table('vouchers')->where('track_id', $id)->count(),
                 'attempted_questions' => $this->attemptedCount($resource, $id),
             ],
             'levels' => [
@@ -213,8 +283,15 @@ class AdminTaxonomyController extends Controller
                     ->where('subjects.level_id', $id)->count(),
                 'questions' => $this->questionQuery($resource, $id)->count(),
                 'exams' => DB::table('exams')->where('level_id', $id)->count(),
-                'subscription_plans' => DB::table('subscription_plans')->where('level_id', $id)->count(),
-                'subscriptions' => DB::table('subscriptions')->where('level_id', $id)->count(),
+                // Legacy level_id or levels-scope pivot membership.
+                'subscription_plans' => DB::table('subscription_plans')
+                    ->where(fn ($q) => $q->where('level_id', $id)
+                        ->orWhereIn('id', DB::table('plan_levels')->where('level_id', $id)->select('plan_id')))
+                    ->count(),
+                'subscriptions' => DB::table('subscriptions')
+                    ->where(fn ($q) => $q->where('level_id', $id)
+                        ->orWhereIn('id', DB::table('subscription_levels')->where('level_id', $id)->select('subscription_id')))
+                    ->count(),
                 'attempted_questions' => $this->attemptedCount($resource, $id),
             ],
             'subjects' => [

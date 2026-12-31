@@ -67,6 +67,11 @@ class AdminControlController extends Controller
                         'Only root can change platform appearance.',
                         'শুধু রুট প্ল্যাটফর্মের চেহারা বদলাতে পারে।');
                 }
+                if (str_starts_with((string) $key, 'security.max_devices')) {
+                    throw new ApiException('forbidden', 403,
+                        'Only root can change the max-device limit.',
+                        'শুধু রুট সর্বোচ্চ ডিভাইস সীমা বদলাতে পারে।');
+                }
             }
         }
         $updates = $this->validateSettings($v['settings']);

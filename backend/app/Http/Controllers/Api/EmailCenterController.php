@@ -243,7 +243,21 @@ class EmailCenterController extends Controller
             'admins' => $query->whereIn('role', ['admin', 'root']),
             'subscribers' => $query->where('role', 'student')->whereIn('id',
                 Subscription::query()->active()
-                    ->when(isset($v['level_id']), fn ($q) => $q->where(fn ($w) => $w->whereNull('level_id')->orWhere('level_id', (int) $v['level_id'])))
+                    // Scope-aware level targeting: all-scope, track
+                    // scope containing the level, levels pivot, or
+                    // legacy level_id (null scope + null level = all).
+                    ->when(isset($v['level_id']), function ($q) use ($v) {
+                        $levelId = (int) $v['level_id'];
+                        $trackId = \App\Models\Level::query()->whereKey($levelId)->value('track_id');
+                        $q->where(fn ($w) => $w
+                            ->where('scope_type', 'all')
+                            ->orWhere(fn ($w2) => $w2->whereNull('scope_type')->whereNull('level_id'))
+                            ->orWhere('level_id', $levelId)
+                            ->when($trackId !== null, fn ($w2) => $w2->orWhere(
+                                fn ($w3) => $w3->where('scope_type', 'track')->where('track_id', (int) $trackId)))
+                            ->orWhereIn('id', \Illuminate\Support\Facades\DB::table('subscription_levels')
+                                ->where('level_id', $levelId)->select('subscription_id')));
+                    })
                     ->select('user_id')),
         };
         $recipients = $query->orderBy('id')->limit((int) ($v['limit'] ?? 500))->get();

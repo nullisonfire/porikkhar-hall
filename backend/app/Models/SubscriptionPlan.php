@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 class SubscriptionPlan extends Model
 {
-    protected $fillable = ['name_en', 'name_bn', 'slug', 'price', 'duration_days', 'level_id', 'is_active', 'sort_order', 'promo_price', 'description_en', 'description_bn', 'created_by', 'updated_by'];
+    protected $fillable = ['name_en', 'name_bn', 'slug', 'price', 'duration_days', 'level_id', 'scope_type', 'track_id', 'is_active', 'sort_order', 'promo_price', 'description_en', 'description_bn', 'created_by', 'updated_by'];
 
     protected function casts(): array
     {
@@ -24,6 +24,18 @@ class SubscriptionPlan extends Model
     public function level(): BelongsTo
     {
         return $this->belongsTo(Level::class);
+    }
+
+    /** Track scope (scope_type='track'): all of the track's levels, dynamically. */
+    public function track(): BelongsTo
+    {
+        return $this->belongsTo(Track::class);
+    }
+
+    /** Levels scope (scope_type='levels'): exactly these levels. */
+    public function levels(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Level::class, 'plan_levels', 'plan_id', 'level_id')->withTimestamps();
     }
 
     /** Last editor (W-2); economics editors live in plan_economics_editors. */

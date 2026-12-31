@@ -6,13 +6,16 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { api, ApiError, apiBase } from '../lib/api';
-import { Button } from '../components/ui';
+import { Badge, Button, Modal } from '../components/ui';
 import { Turnstile, turnstileBlocksSubmit } from '../components/turnstile';
 import type { TurnstileState } from '../components/turnstile';
 import { Icon } from '../components/icons';
 import type { MessageKey } from '../i18n/messages';
 import { PolicyModal } from '../components/surfaces';
 import { siteText } from '../lib/site-config';
+import { mergeDeviceLimit, parseDeviceLimit } from '../lib/device-limit';
+import type { DeviceLimitPayload } from '../lib/device-limit';
+import { formatDate } from '../lib/adapters';
 
 /** Monochrome Google "G" mark (one-accent system; no brand hexes). */
 function GoogleMark() {
@@ -171,6 +174,94 @@ function ResendVerification({ email }: { email: string }) {
   );
 }
 
+/** Max-device modal: shown after correct email/password or Google
+ *  verification when the account is at its device limit. Continue is
+ *  enabled only when the server reports a free seat — and the server
+ *  re-counts on continue, so removing `disabled` cannot force entry. */
+function DeviceLimitModal({ payload, onChange, onClose, onDone }: {
+  payload: DeviceLimitPayload | null;
+  onChange: (p: DeviceLimitPayload) => void;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { t, locale } = useApp();
+  const [busyFp, setBusyFp] = useState<string | null>(null);
+  const [continuing, setContinuing] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  if (!payload) return null;
+
+  const logoutDevice = async (fingerprint: string) => {
+    setBusyFp(fingerprint); setError(null);
+    try {
+      const data = await api<unknown>('/auth/device-limit/logout-device', {
+        method: 'POST',
+        body: { pending_token: payload.pending_token, fingerprint },
+      });
+      onChange(mergeDeviceLimit(payload, parseDeviceLimit(data, payload.pending_token)));
+    } catch (err) {
+      setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
+    } finally { setBusyFp(null); }
+  };
+
+  const continueLogin = async () => {
+    setContinuing(true); setError(null);
+    try {
+      await api('/auth/device-limit/continue', {
+        method: 'POST', body: { pending_token: payload.pending_token },
+      });
+      onDone();
+    } catch (err) {
+      // Still full (race / tampered disabled): server returns the
+      // refreshed device list with the same pending token.
+      if (err instanceof ApiError && err.code === 'device_limit_reached') {
+        onChange(mergeDeviceLimit(payload, parseDeviceLimit(err.data, payload.pending_token)));
+      } else {
+        setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
+      }
+    } finally { setContinuing(false); }
+  };
+
+  return (
+    <Modal open onClose={onClose} titleKey="auth.deviceLimit.title">
+      <p className="u-text-2">{t('auth.deviceLimit.body', { max: payload.max_devices })}</p>
+      <ErrorAlert error={error} />
+      {payload.seat_available && (
+        <p className="alert ok u-mt-3" role="status">
+          <Icon name="checkCircle" size={18} /><span>{t('auth.deviceLimit.seatFree')}</span>
+        </p>
+      )}
+      <ul className="u-stack-3 u-mt-4" style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+        {payload.sessions.map((session) => (
+          <li key={session.fingerprint} className="ds-panel u-row" style={{ alignItems: 'center' }}>
+            <span className="u-grow">
+              <strong>{session.device_label || session.user_agent}</strong>
+              {session.is_current && (
+                <Badge tone="accent">{t('auth.deviceLimit.current')}</Badge>
+              )}
+              <span className="u-meta u-block">
+                {session.ip_address}
+                {' · '}
+                {t('auth.deviceLimit.lastActive', { time: formatDate(locale, session.last_activity) })}
+              </span>
+            </span>
+            <Button variant="danger" size="sm" icon="logout"
+              loading={busyFp === session.fingerprint}
+              disabled={busyFp !== null || continuing}
+              onClick={() => void logoutDevice(session.fingerprint)}>
+              {t('auth.deviceLimit.logoutDevice')}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <Button size="lg" icon="login" className="u-full u-mt-4"
+        loading={continuing} disabled={!payload.seat_available}
+        onClick={() => void continueLogin()}>
+        {t('auth.deviceLimit.continue')}
+      </Button>
+    </Modal>
+  );
+}
+
 export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const { t, navigate, refreshMe } = useApp();
   const [name, setName] = useState('');
@@ -186,6 +277,26 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
   const [accepted, setAccepted] = useState(false);
   const [acceptError, setAcceptError] = useState(false);
   const [policyTab, setPolicyTab] = useState<string | null>(null);
+  const [deviceLimit, setDeviceLimit] = useState<DeviceLimitPayload | null>(null);
+
+  // Google path: pending token arrives in the URL fragment after
+  // successful verification; scrub it from history, then load the
+  // device list for the modal.
+  useEffect(() => {
+    if (mode !== 'login') return;
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = hash.get('pending_login') ?? '';
+    if (!token) return;
+    try { window.history.replaceState(null, '', '/login'); } catch { /* ignore */ }
+    api<unknown>('/auth/device-limit/status', {
+      method: 'POST', body: { pending_token: token },
+    }).then((data) => {
+      const parsed = parseDeviceLimit(data, token);
+      if (parsed) setDeviceLimit(parsed);
+    }).catch((err: unknown) => {
+      setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
+    });
+  }, [mode]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -208,6 +319,12 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
       await refreshMe();
       navigate('/dashboard');
     } catch (err) {
+      // Correct credentials but device limit full: open the modal
+      // instead of an error banner (no session was created).
+      if (err instanceof ApiError && err.code === 'device_limit_reached') {
+        const parsed = parseDeviceLimit(err.data);
+        if (parsed) { setDeviceLimit(parsed); setBusy(false); return; }
+      }
       setError(err instanceof ApiError ? err : new ApiError('unknown', 'error.unknown', 0));
       setShake(true);
       setCaptchaReset((n) => n + 1); // token is single-use
@@ -310,6 +427,13 @@ export function AuthPage({ mode }: { mode: 'login' | 'register' }) {
         </p>
         <PolicyModal open={policyTab !== null} mode="view"
           initialKind={policyTab ?? 'terms'} onClose={() => setPolicyTab(null)} />
+        <DeviceLimitModal payload={deviceLimit} onChange={setDeviceLimit}
+          onClose={() => setDeviceLimit(null)}
+          onDone={async () => {
+            setDeviceLimit(null);
+            await refreshMe();
+            navigate('/dashboard');
+          }} />
       </div>
     </AuthLayout>
   );

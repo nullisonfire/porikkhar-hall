@@ -63,9 +63,9 @@ class LearningController extends Controller
     /** Entitled, active questions query for a user. */
     public static function entitledQuestions(int $userId): Builder
     {
-        $levels = Subscription::query()->where('user_id', $userId)->active()->pluck('level_id');
-        $hasAll = $levels->contains(null) || self::isStaff($userId);
-        $covered = $levels->filter(fn ($id) => $id !== null)->map(fn ($id) => (int) $id)->all();
+        $entitlement = \App\Support\Entitlement::covered($userId);
+        $hasAll = $entitlement['all'] || self::isStaff($userId);
+        $covered = $entitlement['level_ids'];
 
         return self::liveQuestions()
             ->where(function ($q) use ($hasAll, $covered): void {
@@ -191,8 +191,10 @@ class LearningController extends Controller
         // Same audience + dismissal rules as GET /announcements, so the
         // dashboard surface and the list never disagree (a modal/role/
         // level announcement must not vanish here or leak to others).
-        $levelIds = Subscription::query()->where('user_id', $uid)->active()
-            ->whereNotNull('level_id')->pluck('level_id')->all();
+        $entitlement = \App\Support\Entitlement::covered($uid);
+        $levelIds = $entitlement['all']
+            ? \App\Models\Level::query()->pluck('id')->map(fn ($id) => (int) $id)->all()
+            : $entitlement['level_ids'];
         $dismissed = DB::table('announcement_dismissals')->where('user_id', $uid)
             ->pluck('announcement_id');
         $announcement = Announcement::query()->published()
@@ -217,13 +219,13 @@ class LearningController extends Controller
             ],
             'focus_subjects' => $focusSubjects,
             'recent_attempts' => $recent,
-            'subscription' => $subscription === null ? null : [
+            'subscription' => $subscription === null ? null : array_merge([
                 'id' => (int) $subscription->id,
                 'plan_id' => $subscription->plan_id !== null ? (int) $subscription->plan_id : null,
                 'level_id' => $subscription->level_id !== null ? (int) $subscription->level_id : null,
                 'expires_at' => $subscription->expires_at?->toIso8601String(),
                 'days_left' => max(0, (int) now()->diffInDays($subscription->expires_at, false)),
-            ],
+            ], \App\Support\PlanScopeSerializer::scopeFields($subscription)),
             'announcement' => $announcement === null ? null : [
                 'id' => (int) $announcement->id, 'title_en' => $announcement->title_en,
                 'title_bn' => $announcement->title_bn, 'body_en' => $announcement->body_en,
@@ -533,10 +535,9 @@ class LearningController extends Controller
         // content exists behind a plan. Staff are never locked.
         $locked = 0;
         if (! self::isStaff($uid)) {
-            $levels = Subscription::query()->where('user_id', $uid)->active()->pluck('level_id');
-            if (! $levels->contains(null)) {
-                $covered = $levels->filter(fn ($id) => $id !== null)
-                    ->map(fn ($id) => (int) $id)->all();
+            $entitlement = \App\Support\Entitlement::covered($uid);
+            if (! $entitlement['all']) {
+                $covered = $entitlement['level_ids'];
                 $locked = $applyFilters(self::liveQuestions())
                     ->whereIn('questions.access_scope', ['subscription', 'premium', 'paid'])
                     ->when($covered !== [], fn ($q) => $q->whereNotIn('subjects.level_id', $covered))

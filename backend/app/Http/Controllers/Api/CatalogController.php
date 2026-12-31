@@ -47,11 +47,9 @@ class CatalogController extends Controller
             if (in_array($user->role, ['admin', 'root'], true)) {
                 $coveredAll = true;
             } else {
-                $levelIds = \App\Models\Subscription::query()
-                    ->where('user_id', $user->id)->active()->pluck('level_id');
-                $coveredAll = $levelIds->contains(null);
-                $coveredLevels = $levelIds->filter(fn ($id) => $id !== null)
-                    ->map(fn ($id) => (int) $id)->all();
+                $entitlement = \App\Support\Entitlement::covered((int) $user->id);
+                $coveredAll = $entitlement['all'];
+                $coveredLevels = $entitlement['level_ids'];
             }
         }
         $tracks = Track::query()->where('is_active', true)->orderBy('sort_order')->orderBy('id')
@@ -155,7 +153,10 @@ class CatalogController extends Controller
 
     public function plans(Request $request): JsonResponse
     {
-        return $this->listing($request, SubscriptionPlan::query());
+        // Eager-load scope so level-specific plans name their level
+        // (and track) instead of rendering as a generic "One level".
+        return $this->listing($request,
+            SubscriptionPlan::query()->with('level.track:id,name_en,name_bn,slug'));
     }
 
     public function announcements(Request $request): JsonResponse
@@ -333,6 +334,15 @@ class CatalogController extends Controller
             'body_en', 'body_bn', 'published_at', 'ends_at', 'display_type', 'is_important',
             'description_en', 'description_bn', 'icon', 'color'];
         $attributes = array_intersect_key($model->attributesToArray(), array_flip($allowed));
+        if ($model instanceof SubscriptionPlan) {
+            $scope = \App\Support\PlanScopeSerializer::scopeFields($model);
+            $attributes = array_merge($attributes, $scope);
+            $level = $scope['level'];
+            $attributes['level_name_en'] = $level['name_en'] ?? null;
+            $attributes['level_name_bn'] = $level['name_bn'] ?? null;
+            $attributes['track_name_en'] = $scope['track']['name_en'] ?? $level['track']['name_en'] ?? null;
+            $attributes['track_name_bn'] = $scope['track']['name_bn'] ?? $level['track']['name_bn'] ?? null;
+        }
         if ($model instanceof Announcement) {
             // `type` mirrors display_type (banner|modal|ticker).
             $attributes['display_type'] = $attributes['display_type'] ?? 'banner';

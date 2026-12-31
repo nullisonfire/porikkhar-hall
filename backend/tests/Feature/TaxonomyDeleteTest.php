@@ -99,7 +99,8 @@ class TaxonomyDeleteTest extends TestCase
 
         $trackUsage = [
             'levels' => 1, 'subjects' => 1, 'chapters' => 1, 'questions' => 2,
-            'exams' => 1, 'attempted_questions' => 1,
+            'exams' => 1, 'subscription_plans' => 0, 'subscriptions' => 0, 'vouchers' => 0,
+            'attempted_questions' => 1,
         ];
         $this->actingAs($admin)->getJson("/api/admin/tracks/{$track->id}")
             ->assertOk()
@@ -202,7 +203,8 @@ class TaxonomyDeleteTest extends TestCase
             ->assertJsonPath('archived', false)
             ->assertJsonPath('usage', [
                 'levels' => 0, 'subjects' => 0, 'chapters' => 0, 'questions' => 0,
-                'exams' => 0, 'attempted_questions' => 0,
+                'exams' => 0, 'subscription_plans' => 0, 'subscriptions' => 0, 'vouchers' => 0,
+                'attempted_questions' => 0,
             ]);
         $this->assertDatabaseMissing('tracks', ['id' => $emptyTrack->id]);
 
@@ -294,7 +296,8 @@ class TaxonomyDeleteTest extends TestCase
 
         $usage = [
             'levels' => 1, 'subjects' => 1, 'chapters' => 1, 'questions' => 1,
-            'exams' => 1, 'attempted_questions' => 0,
+            'exams' => 1, 'subscription_plans' => 0, 'subscriptions' => 0, 'vouchers' => 0,
+            'attempted_questions' => 0,
         ];
         $this->withSession(['auth_confirmed_at' => time() - 1000])
             ->actingAs($root)->deleteJson("/api/admin/tracks/{$track->id}", [

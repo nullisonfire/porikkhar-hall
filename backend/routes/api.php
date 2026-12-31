@@ -38,6 +38,13 @@ Route::prefix('auth')->name('auth.')->group(function () {
     Route::post('/login', [AuthController::class, 'login'])
         ->middleware('throttle:auth-login')->name('login');
     Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+    // Max-device pending login (token-bound, throttled).
+    Route::post('/device-limit/status', [AuthController::class, 'deviceLimitStatus'])
+        ->middleware('throttle:30,1')->name('device-limit.status');
+    Route::post('/device-limit/logout-device', [AuthController::class, 'deviceLimitLogoutDevice'])
+        ->middleware('throttle:30,1')->name('device-limit.logout-device');
+    Route::post('/device-limit/continue', [AuthController::class, 'deviceLimitContinue'])
+        ->middleware('throttle:30,1')->name('device-limit.continue');
     Route::get('/me', [AuthController::class, 'me'])
         ->middleware('auth')->name('me');
 
@@ -72,6 +79,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     Route::middleware('permission:manage_tracks')->group(function () {
         Route::get('/tracks', [AdminTaxonomyController::class, 'tracksIndex'])->name('tracks.index');
         Route::post('/tracks', [AdminTaxonomyController::class, 'tracksStore'])->name('tracks.store');
+        Route::match(['post', 'put'], '/tracks/reorder', [AdminTaxonomyController::class, 'tracksReorder'])->name('tracks.reorder');
         Route::get('/tracks/{id}', [AdminTaxonomyController::class, 'tracksShow'])->whereNumber('id')->name('tracks.show');
         Route::put('/tracks/{id}', [AdminTaxonomyController::class, 'tracksUpdate'])->whereNumber('id')->name('tracks.update');
         Route::patch('/tracks/{id}', [AdminTaxonomyController::class, 'tracksUpdate'])->whereNumber('id');
@@ -81,6 +89,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     Route::middleware('permission:manage_levels')->group(function () {
         Route::get('/levels', [AdminTaxonomyController::class, 'levelsIndex'])->name('levels.index');
         Route::post('/levels', [AdminTaxonomyController::class, 'levelsStore'])->name('levels.store');
+        Route::match(['post', 'put'], '/levels/reorder', [AdminTaxonomyController::class, 'levelsReorder'])->name('levels.reorder');
         Route::get('/levels/{id}', [AdminTaxonomyController::class, 'levelsShow'])->whereNumber('id')->name('levels.show');
         Route::put('/levels/{id}', [AdminTaxonomyController::class, 'levelsUpdate'])->whereNumber('id')->name('levels.update');
         Route::patch('/levels/{id}', [AdminTaxonomyController::class, 'levelsUpdate'])->whereNumber('id');
@@ -90,6 +99,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     Route::middleware('permission:manage_subjects')->group(function () {
         Route::get('/subjects', [AdminTaxonomyController::class, 'subjectsIndex'])->name('subjects.index');
         Route::post('/subjects', [AdminTaxonomyController::class, 'subjectsStore'])->name('subjects.store');
+        Route::match(['post', 'put'], '/subjects/reorder', [AdminTaxonomyController::class, 'subjectsReorder'])->name('subjects.reorder');
         Route::get('/subjects/{id}', [AdminTaxonomyController::class, 'subjectsShow'])->whereNumber('id')->name('subjects.show');
         Route::put('/subjects/{id}', [AdminTaxonomyController::class, 'subjectsUpdate'])->whereNumber('id')->name('subjects.update');
         Route::patch('/subjects/{id}', [AdminTaxonomyController::class, 'subjectsUpdate'])->whereNumber('id');
@@ -99,6 +109,7 @@ Route::prefix('admin')->name('admin.')->middleware(['auth', 'active.account'])->
     Route::middleware('permission:manage_chapters')->group(function () {
         Route::get('/chapters', [AdminTaxonomyController::class, 'chaptersIndex'])->name('chapters.index');
         Route::post('/chapters', [AdminTaxonomyController::class, 'chaptersStore'])->name('chapters.store');
+        Route::match(['post', 'put'], '/chapters/reorder', [AdminTaxonomyController::class, 'chaptersReorder'])->name('chapters.reorder');
         Route::get('/chapters/{id}', [AdminTaxonomyController::class, 'chaptersShow'])->whereNumber('id')->name('chapters.show');
         Route::put('/chapters/{id}', [AdminTaxonomyController::class, 'chaptersUpdate'])->whereNumber('id')->name('chapters.update');
         Route::patch('/chapters/{id}', [AdminTaxonomyController::class, 'chaptersUpdate'])->whereNumber('id');
@@ -550,11 +561,7 @@ Route::middleware(['auth', 'active.account'])->group(function () {
             Route::delete('/support/canned-replies/{id}', [AdminOpsController::class, 'cannedRepliesDestroy'])->whereNumber('id')->name('support.canned-replies.destroy');
             Route::put('/support/conversations/{id}/internal-note', [AdminOpsController::class, 'supportInternalNote'])->whereNumber('id')->name('support.conversations.internal-note');
         });
-        // Taxonomy reorder + question bulk
-        Route::post('/tracks/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_tracks')->name('tracks.reorder');
-        Route::post('/levels/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_levels')->name('levels.reorder');
-        Route::post('/subjects/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_subjects')->name('subjects.reorder');
-        Route::post('/chapters/reorder', [AdminTaxonomyController::class, 'reorder'])->middleware('permission:manage_chapters')->name('chapters.reorder');
+        // Question bulk
         Route::post('/questions/bulk-status', [AdminQuestionController::class, 'bulkStatus'])
             ->middleware('permission:manage_questions')->name('questions.bulk-status');
     });

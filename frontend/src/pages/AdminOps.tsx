@@ -248,7 +248,8 @@ function SecuritySessions() {
 // --- Session-binding settings (security.* registry keys) ---------------------
 function SessionBindingSettings() {
   const { t, refreshSite } = useApp();
-  const { variant } = useConsole();
+  const { variant, isRoot } = useConsole();
+  const [maxDevicesError, setMaxDevicesError] = useState(false);
   const { run, busy } = useAction();
   const [values, setValues] = useState<Record<string, string | boolean> | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -282,6 +283,16 @@ function SessionBindingSettings() {
     const settings: Rec = {};
     for (const { key } of toggles) settings[key] = values[key] === true;
     settings['security.ip_tolerance'] = str(values['security.ip_tolerance']) || 'strict';
+    if (isRoot) {
+      const amount = Number(str(values['security.max_devices']) || '2');
+      if (!Number.isInteger(amount) || amount < 1 || amount > 20) {
+        setMaxDevicesError(true);
+        return;
+      }
+      setMaxDevicesError(false);
+      settings['security.max_devices_enabled'] = values['security.max_devices_enabled'] === true;
+      settings['security.max_devices'] = amount;
+    }
     if (await run(() => api('/admin/site-settings',
       { method: 'PUT', body: { settings } }), 'common.savedOk')) {
       await refreshSite();
@@ -311,6 +322,41 @@ function SessionBindingSettings() {
           </select>
         </Field>
       </div>
+      <h3 className="ds-panel-title u-mt-6">{t('adm.sec2.maxDevicesTitle')}</h3>
+      <p className="u-text-2 u-small u-mt-2 u-mb-4">{t('adm.sec2.maxDevicesHint')}</p>
+      {isRoot ? (
+        <div className="u-stack-4">
+          <div className="u-row">
+            <Switch checked={values['security.max_devices_enabled'] === true}
+              label={t('adm.sec2.maxDevicesEnabled')}
+              onChange={(on) => setValues((c) => ({
+                ...(c ?? {}), 'security.max_devices_enabled': on,
+              }))} />
+            <strong>{t('adm.sec2.maxDevicesEnabled')}</strong>
+            <span className="u-text-2 mono u-small">security.max_devices_enabled</span>
+          </div>
+          <Field labelKey="adm.sec2.maxDevicesAmount">
+            <input type="number" min={1} max={20} step={1} inputMode="numeric"
+              value={str(values['security.max_devices']) || '2'}
+              aria-invalid={maxDevicesError || undefined}
+              onChange={(e) => {
+                setMaxDevicesError(false);
+                setValues((c) => ({ ...(c ?? {}), 'security.max_devices': e.target.value }));
+              }} />
+          </Field>
+          {maxDevicesError && (
+            <p role="alert" className="field-error">{t('adm.sec2.maxDevicesInvalid')}</p>
+          )}
+        </div>
+      ) : (
+        <p className="u-text-2 u-small">
+          {t('adm.sec2.maxDevicesRootOnly')}
+          {' '}
+          {values['security.max_devices_enabled'] === true
+            ? `${t('adm.sec2.maxDevicesEnabled')}: ${str(values['security.max_devices']) || '2'}`
+            : ''}
+        </p>
+      )}
       <Button variant={variant} icon="check" loading={busy} className="u-mt-4"
         onClick={() => void save()}>
         {t('common.save')}

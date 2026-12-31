@@ -45,7 +45,19 @@ class AdminCommerceControlController extends Controller
             ->when($request->filled('status'), fn ($q) => $q->where('status', $request->query('status')))
             ->when($request->filled('user_id'), fn ($q) => $q->where('user_id', (int) $request->query('user_id')))
             ->when($request->filled('plan_id'), fn ($q) => $q->where('plan_id', (int) $request->query('plan_id')))
-            ->when($request->filled('level_id'), fn ($q) => $q->where('level_id', (int) $request->query('level_id')))
+            ->when($request->filled('level_id'), function ($q) use ($request) {
+                // Subscriptions covering this level: all/track/levels
+                // scope or legacy level_id.
+                $levelId = (int) $request->query('level_id');
+                $trackId = \App\Models\Level::query()->whereKey($levelId)->value('track_id');
+                $q->where(fn ($w) => $w->where('scope_type', 'all')
+                    ->orWhere(fn ($w2) => $w2->whereNull('scope_type')->whereNull('level_id'))
+                    ->orWhere('level_id', $levelId)
+                    ->when($trackId !== null, fn ($w2) => $w2->orWhere(
+                        fn ($w3) => $w3->where('scope_type', 'track')->where('track_id', (int) $trackId)))
+                    ->orWhereIn('id', DB::table('subscription_levels')
+                        ->where('level_id', $levelId)->select('subscription_id')));
+            })
             ->when($request->filled('expiring_days'), fn ($q) => $q->where('status', 'active')
                 ->whereBetween('expires_at', [now(), now()->addDays((int) $request->query('expiring_days'))]))
             ->when($request->filled('q') || $request->filled('search'), fn ($q) => $q->whereHas('user', fn ($w) => $w
@@ -107,18 +119,39 @@ class AdminCommerceControlController extends Controller
             'user_id' => ['required', 'integer', 'min:1', 'exists:users,id'],
             'plan_id' => ['nullable', 'integer', 'min:1', 'exists:subscription_plans,id'],
             'level_id' => ['nullable', 'integer', 'min:1', 'exists:levels,id'],
+            'scope_type' => ['nullable', Rule::in(['all', 'track', 'levels'])],
+            'track_id' => ['nullable', 'integer', 'min:1', 'exists:tracks,id'],
+            'level_ids' => ['nullable', 'array', 'max:500'],
+            'level_ids.*' => ['integer', 'min:1', 'exists:levels,id'],
             'duration_days' => ['nullable', 'integer', 'min:1', 'max:3650'],
             'starts_at' => ['nullable', 'date'],
+            'expires_at' => ['nullable', 'date'],
             'note' => ['nullable', 'string', 'max:2000'],
             'current_password' => ['sometimes', 'nullable', 'string', 'max:255'],
         ]);
         $this->assertNotSelfGrant($request, (int) $v['user_id']);
         \App\Support\ConfirmPassword::assert($request);
-        $plan = isset($v['plan_id']) ? DB::table('subscription_plans')->find((int) $v['plan_id']) : null;
-        $duration = (int) ($v['duration_days'] ?? $plan?->duration_days ?? 30);
-        $this->assertDurationCap($request, $duration);
-        $levelId = $v['level_id'] ?? ($plan?->level_id !== null ? (int) $plan->level_id : null);
+        $plan = ! empty($v['plan_id'])
+            ? \App\Models\SubscriptionPlan::query()->find((int) $v['plan_id']) : null;
         $startsAt = isset($v['starts_at']) ? now()->parse($v['starts_at']) : now();
+        // Custom scope wins; otherwise the plan's scope; else all.
+        // Legacy level_id still selects a single level.
+        $scope = \App\Support\PlanScope::normalize($v, null,
+            $plan !== null ? \App\Support\PlanScope::fromModel($plan) : \App\Support\PlanScope::all(),
+            legacyNullMeansAll: false);
+        $levelId = $scope['level_id'];
+        if (! empty($v['expires_at'])) {
+            $expiresAt = now()->parse($v['expires_at']);
+            $base = $startsAt->greaterThan(now()) ? $startsAt : now();
+            if ($expiresAt->lessThanOrEqualTo($base)) {
+                throw new ApiException('validation_failed', 422, 'Expiry must be in the future.', 'মেয়াদ ভবিষ্যতে হতে হবে।',
+                    ['errors' => ['expires_at' => ['Expiry must be in the future.']]]);
+            }
+            $duration = max(1, (int) ceil($base->diffInSeconds($expiresAt) / 86400));
+        } else {
+            $duration = (int) ($v['duration_days'] ?? $plan?->duration_days ?? 30);
+        }
+        $this->assertDurationCap($request, $duration);
         if ($startsAt->greaterThan(now()->addDay()) && ! $request->user()->isRoot()) {
             throw new ApiException('forbidden', 403, 'Only root can schedule a future subscription start.', 'শুধু রুট ভবিষ্যতে শুরু হওয়া সাবস্ক্রিপশন দিতে পারে।');
         }
@@ -126,28 +159,27 @@ class AdminCommerceControlController extends Controller
         if ($startsAt->greaterThan(now())) {
             $this->assertNonRootHorizon($request, $startsAt->copy()->addDays($duration));
         } else {
-            $existingExpiry = Subscription::query()
-                ->where('user_id', (int) $v['user_id'])->where('status', 'active')
-                ->where('expires_at', '>', now())
-                ->when($levelId === null, fn ($q) => $q->whereNull('level_id'),
-                    fn ($q) => $q->where('level_id', $levelId))
-                ->orderByDesc('expires_at')->value('expires_at');
-            $base = $existingExpiry !== null && now()->parse($existingExpiry)->greaterThan(now())
-                ? now()->parse($existingExpiry) : now();
+            $existingExpiry = \App\Support\Entitlement::overlappingExpiry((int) $v['user_id'], $scope);
+            $base = $existingExpiry !== null && $existingExpiry->greaterThan(now())
+                ? $existingExpiry : now();
             $this->assertNonRootHorizon($request, $base->copy()->addDays($duration));
         }
         if ($startsAt->greaterThan(now())) {
             // Future-dated grant: explicit row, horizon-capped (5y).
-            $sub = Subscription::create([
-                'user_id' => (int) $v['user_id'],
-                'plan_id' => $v['plan_id'] ?? null,
-                'level_id' => $levelId,
-                'status' => 'active',
-                'starts_at' => $startsAt,
-                'expires_at' => $startsAt->copy()->addDays($duration)->min(now()->addYears(5)),
-                'source' => 'admin',
-                'note' => $v['note'] ?? null,
-            ]);
+            $sub = DB::transaction(function () use ($v, $scope, $startsAt, $duration) {
+                $sub = Subscription::create(array_merge(\App\Support\PlanScope::columns($scope), [
+                    'user_id' => (int) $v['user_id'],
+                    'plan_id' => $v['plan_id'] ?? null,
+                    'status' => 'active',
+                    'starts_at' => $startsAt,
+                    'expires_at' => $startsAt->copy()->addDays($duration)->min(now()->addYears(5)),
+                    'source' => 'admin',
+                    'note' => $v['note'] ?? null,
+                ]));
+                \App\Support\PlanScope::syncPivot($sub, $scope);
+
+                return $sub;
+            });
         } else {
             // Route through grantSubscription (V-8/S-36): user-row lock,
             // same-scope extension instead of stacking, 5y horizon.
@@ -157,6 +189,7 @@ class AdminCommerceControlController extends Controller
                 $levelId !== null ? (int) $levelId : null,
                 $duration,
                 'admin',
+                $scope,
             ));
             if (! empty($v['note'])) {
                 $sub->forceFill(['note' => $v['note']])->save();
@@ -164,6 +197,7 @@ class AdminCommerceControlController extends Controller
         }
         AuditLogger::log($request, 'subscription.granted', Subscription::class, $sub->id, [
             'user_id' => $sub->user_id, 'plan_id' => $sub->plan_id, 'duration_days' => $duration,
+            'scope' => \App\Support\PlanScope::snapshot($scope),
             'expires_at' => $sub->refresh()->expires_at?->toIso8601String(),
         ]);
 
@@ -230,7 +264,7 @@ class AdminCommerceControlController extends Controller
 
     private function serializeSubscription(Subscription $s): array
     {
-        return [
+        return array_merge([
             'id' => (int) $s->id, 'user_id' => (int) $s->user_id,
             'user' => $s->relationLoaded('user') && $s->user
                 ? ['id' => (int) $s->user->id, 'name' => $s->user->name, 'email' => $s->user->email] : null,
@@ -246,7 +280,7 @@ class AdminCommerceControlController extends Controller
             'is_active' => $s->isActive(),
             'note' => $s->note, 'cancelled_reason' => $s->cancelled_reason,
             'created_at' => $s->created_at?->toIso8601String(),
-        ];
+        ], \App\Support\PlanScopeSerializer::scopeFields($s));
     }
 
     // ---- Results admin (view_results) -------------------------------------------
@@ -534,10 +568,10 @@ class AdminCommerceControlController extends Controller
                     ->when($status, fn ($x) => $x->where('subscriptions.status', $status))
                     ->when($q, fn ($x) => $x->whereRaw("users.email LIKE ? ESCAPE '!'", [$this->likeTerm($q)]));
                 $rows = $range($query, 'subscriptions.created_at')->orderByDesc('subscriptions.id')->limit($limit)
-                    ->get(['subscriptions.id', 'users.email', 'subscriptions.plan_id', 'subscriptions.level_id', 'subscriptions.status', 'subscriptions.source', 'subscriptions.starts_at', 'subscriptions.expires_at'])
-                    ->map(fn ($r) => [$r->id, $r->email, $r->plan_id, $r->level_id, $r->status, $r->source, $r->starts_at, $r->expires_at])->all();
+                    ->get(['subscriptions.id', 'users.email', 'subscriptions.plan_id', 'subscriptions.level_id', 'subscriptions.scope_type', 'subscriptions.track_id', 'subscriptions.status', 'subscriptions.source', 'subscriptions.starts_at', 'subscriptions.expires_at'])
+                    ->map(fn ($r) => [$r->id, $r->email, $r->plan_id, $r->level_id, $r->scope_type, $r->track_id, $r->status, $r->source, $r->starts_at, $r->expires_at])->all();
 
-                return [['id', 'email', 'plan_id', 'level_id', 'status', 'source', 'starts_at', 'expires_at'], $rows];
+                return [['id', 'email', 'plan_id', 'level_id', 'scope_type', 'track_id', 'status', 'source', 'starts_at', 'expires_at'], $rows];
             case 'contact-messages':
                 $query = DB::table('contact_messages')
                     ->when($status, fn ($x) => $x->where('status', $status))
