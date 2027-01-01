@@ -345,7 +345,7 @@ function ImportDefaultsLine({ cascade }: { cascade: CascadeValue }) {
     `${t('adm.track')}: ${nameOf(tracks, cascade.track_id)}`,
     `${t('adm.level')}: ${nameOf(levels, cascade.level_id)}`,
     `${t('adm.subject')}: ${nameOf(subjects, cascade.subject_id)}`,
-    `${t('adm.chapter')}: ${nameOf(chapters, cascade.chapter_id)}`,
+    `${t('adm.chapter')}: ${cascade.chapter_id ? nameOf(chapters, cascade.chapter_id) : t('adm.q.importPerQuestion')}`,
   ];
   return (
     <p className="u-text-2 u-small" role="status">
@@ -503,7 +503,7 @@ function JsonImport() {
   const [text, setText] = useState('');
   interface Preview {
     fingerprint: string; total: number; valid: number; invalid: number;
-    options: number; types: string; first: string; errors: string[];
+    options: number; types: string; first: string; errors: string[]; chapters?: string;
   }
   const [preview, setPreview] = useState<Preview | null>(null);
   const [committed, setCommitted] = useState<number | null>(null);
@@ -580,8 +580,13 @@ function JsonImport() {
       });
       const errors = formatErrors(res);
       const invalid = Number(res.invalid ?? NaN);
+      const chapterRows = Array.isArray(res.chapters) ? res.chapters as Rec[] : [];
       setPreview({
         fingerprint,
+        chapters: chapterRows.map((c) => `${
+          localized(c, 'chapter_name', locale)
+          || (c.chapter_id ? `#${str(c.chapter_id)}` : t('adm.q.importPerQuestion'))
+        }: ${formatNumber(locale, Number(c.count) || 0)}`).join(', '),
         total: Number(res.total ?? parsed.items.length) || 0,
         valid: Number(res.valid ?? parsed.items.length) || 0,
         invalid: Number.isFinite(invalid) ? invalid : errors.length,
@@ -673,6 +678,7 @@ function JsonImport() {
             })}</strong>
             <ImportDefaultsLine cascade={cascade} />
             {preview.types && <p className="u-mt-2">{t('adm.q.importPreviewTypes', { types: preview.types })}</p>}
+            {preview.chapters && <p className="u-mt-2">{t('adm.q.importPreviewChapters', { chapters: preview.chapters })}</p>}
             {preview.first && (
               <p className="u-mt-2">
                 {t('adm.q.importPreviewFirst', { body: '' })}

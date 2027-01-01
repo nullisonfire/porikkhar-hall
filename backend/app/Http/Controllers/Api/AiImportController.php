@@ -1075,10 +1075,9 @@ class AiImportController extends Controller
             && $subjectId !== $defaults['subject_id']) {
             $itemErrors['subject_id'] ??= 'Subject does not match the selected subject.';
         }
-        if ($chapterId !== null && $defaults['chapter_id'] !== null
-            && $chapterId !== $defaults['chapter_id']) {
-            $itemErrors['chapter_id'] ??= 'Chapter does not match the selected chapter.';
-        }
+        // Chapter default is fallback-only (multi-chapter proposals):
+        // a per-item chapter just has to belong to the subject, which
+        // the cascade check below enforces.
         foreach (QuestionCascade::check($defaults['track_id'], $defaults['level_id'], $subjectId, $chapterId) as $field => $message) {
             if ($field === 'level_id' && $subjectId === null && $chapterId === null) {
                 continue;
@@ -1902,10 +1901,9 @@ class AiImportController extends Controller
             if ($expected['subject_id'] !== null && $subjectId !== $expected['subject_id']) {
                 $ancestryErrors["questions.{$i}.subject_id"] = ['Subject does not match the selected subject.'];
             }
-            if ($expected['chapter_id'] !== null && $chapterId !== null
-                && $chapterId !== $expected['chapter_id']) {
-                $ancestryErrors["questions.{$i}.chapter_id"] = ['Chapter does not match the selected chapter.'];
-            }
+            // Per-draft chapter may differ from the batch default
+            // chapter (multi-chapter); cascade check below requires
+            // it to belong to the expected subject.
             $draftTrack = QuestionCascade::positiveInt($draft['track_id'] ?? null) ?? $expected['track_id'];
             $draftLevel = QuestionCascade::positiveInt($draft['level_id'] ?? null) ?? $expected['level_id'];
             foreach (QuestionCascade::check($draftTrack, $draftLevel, $subjectId, $chapterId) as $field => $message) {

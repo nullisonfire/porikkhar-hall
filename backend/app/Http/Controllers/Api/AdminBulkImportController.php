@@ -185,7 +185,7 @@ class AdminBulkImportController extends Controller
         ],
         'questions' => [
             'template' => [
-                'defaults' => ['track_id' => 1, 'level_id' => 1, 'subject_id' => 1, 'chapter_id' => 1],
+                'defaults' => ['track_id' => 1, 'level_id' => 1, 'subject_id' => 1, 'chapter_id' => null],
                 'questions' => [
                     [
                         'subject_id' => 1, 'chapter_id' => 1,
@@ -204,7 +204,7 @@ class AdminBulkImportController extends Controller
                         ],
                     ],
                     [
-'subject_id' => 1, 'chapter_id' => 1,
+'subject_id' => 1, 'chapter_id' => 2,
                         'subject_slug' => null, 'chapter_slug' => null,
                         'track_id' => 1, 'level_id' => 1,
                         'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
@@ -239,7 +239,7 @@ class AdminBulkImportController extends Controller
                         ],
                     ],
                     [
-'subject_id' => 1, 'chapter_id' => 1,
+'subject_id' => 1, 'chapter_id' => 2,
                         'subject_slug' => null, 'chapter_slug' => null,
                         'track_id' => 1, 'level_id' => 1,
                         'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
@@ -310,8 +310,8 @@ class AdminBulkImportController extends Controller
                     ],
                 ],
             ],
-            'notes_en' => 'One language is enough: fill body_bn only (body_en "" or omitted) or body_en only; the blank side stays blank and students see the filled language. Same for options, explanations and passage text. Optional per question: subject_id/chapter_id (or subject_slug/chapter_slug), track_id/level_id cascade picks, source, tags[], image_url, image_attachment_id, sort_order; options accept sort_order. Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Canonical types: single_choice (exactly one correct option), multiple_choice (one or more correct, exact set scored), true_false (exactly two options), numeric (numeric_answer, optional numeric_tolerance and numeric_unit), passage (passage_en/passage_bn text, optional passage_title_en/bn, body_en/body_bn intro, and nested questions[] children of the other four types, each with its own options/marks/explanation; children inherit subject/chapter/access_scope/status and, unless overridden, difficulty/marks/negative_marks from the parent). Passage children are never served standalone: selecting a passage in an exam includes all its children, and question/eligible counts count children, not the passage parent. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing; child errors point at questions.{index}.questions.{child}.{field}. "items" is accepted as an alias of "questions".',
-            'notes_bn' => 'একটি ভাষাই যথেষ্ট: শুধু body_bn (body_en "" বা বাদ) অথবা শুধু body_en ভরুন; খালি দিক খালি থাকবে এবং শিক্ষার্থী ভরা ভাষাটাই দেখবে। অপশন, ব্যাখ্যা ও উদ্দীপকের ক্ষেত্রেও একই। প্রতি প্রশ্নে ঐচ্ছিক: subject_id/chapter_id (বা subject_slug/chapter_slug), track_id/level_id, source, tags[], image_url, image_attachment_id, sort_order; অপশনে sort_order দেওয়া যায়। defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। প্রকার: single_choice (ঠিক একটি সঠিক অপশন), multiple_choice (এক বা একাধিক সঠিক, পুরো সেট মিলতে হবে), true_false (ঠিক দুটি অপশন), numeric (numeric_answer, ঐচ্ছিক numeric_tolerance ও numeric_unit), passage (passage_en/passage_bn লেখা, ঐচ্ছিক passage_title_en/bn, body_en/body_bn ভূমিকা, এবং questions[]-এ অন্য চার প্রকারের শিশু প্রশ্ন, প্রতিটির নিজস্ব অপশন/নম্বর/ব্যাখ্যা; শিশুরা বিষয়/অধ্যায়/access_scope/status এবং না বদলালে difficulty/marks/negative_marks প্যারেন্ট থেকে পায়)। উদ্দীপকের শিশু প্রশ্ন আলাদাভাবে কখনো আসে না: পরীক্ষায় উদ্দীপক নির্বাচিত হলে সব শিশু প্রশ্ন আসে, এবং প্রশ্ন/যোগ্য গণনায় প্যারেন্ট নয়, শিশুদের গণনা হয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন; শিশু প্রশ্নের ত্রুটি questions.{index}.questions.{child}.{field} আকারে আসে। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
+            'notes_en' => 'One language is enough: fill body_bn only (body_en "" or omitted) or body_en only; the blank side stays blank and students see the filled language. Same for options, explanations and passage text. Optional per question: subject_id/chapter_id (or subject_slug/chapter_slug), track_id/level_id cascade picks, source, tags[], image_url, image_attachment_id, sort_order; options accept sort_order. Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults track_id/level_id/subject_id constrain items; chapter_id in defaults is optional fallback only — set chapter_id (or chapter_slug) on each question to import many chapters of the default subject in one file (template shows chapter 1 and 2; replace with real chapter ids). An item chapter must belong to the default subject, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Canonical types: single_choice (exactly one correct option), multiple_choice (one or more correct, exact set scored), true_false (exactly two options), numeric (numeric_answer, optional numeric_tolerance and numeric_unit), passage (passage_en/passage_bn text, optional passage_title_en/bn, body_en/body_bn intro, and nested questions[] children of the other four types, each with its own options/marks/explanation; children inherit subject/chapter/access_scope/status and, unless overridden, difficulty/marks/negative_marks from the parent). Passage children are never served standalone: selecting a passage in an exam includes all its children, and question/eligible counts count children, not the passage parent. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing; child errors point at questions.{index}.questions.{child}.{field}. "items" is accepted as an alias of "questions".',
+            'notes_bn' => 'একটি ভাষাই যথেষ্ট: শুধু body_bn (body_en "" বা বাদ) অথবা শুধু body_en ভরুন; খালি দিক খালি থাকবে এবং শিক্ষার্থী ভরা ভাষাটাই দেখবে। অপশন, ব্যাখ্যা ও উদ্দীপকের ক্ষেত্রেও একই। প্রতি প্রশ্নে ঐচ্ছিক: subject_id/chapter_id (বা subject_slug/chapter_slug), track_id/level_id, source, tags[], image_url, image_attachment_id, sort_order; অপশনে sort_order দেওয়া যায়। defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর track_id/level_id/subject_id আইটেমকে সীমাবদ্ধ করে; defaults-এ chapter_id ঐচ্ছিক ফলব্যাক মাত্র — প্রতিটি প্রশ্নে chapter_id (বা chapter_slug) দিলে এক ফাইলে ডিফল্ট বিষয়ের অনেক অধ্যায় আমদানি করা যায় (টেমপ্লেটে অধ্যায় ১ ও ২ দেখানো হয়েছে; আসল অধ্যায়ের আইডি বসান)। আইটেমের অধ্যায় ডিফল্ট বিষয়ের মধ্যে হতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। প্রকার: single_choice (ঠিক একটি সঠিক অপশন), multiple_choice (এক বা একাধিক সঠিক, পুরো সেট মিলতে হবে), true_false (ঠিক দুটি অপশন), numeric (numeric_answer, ঐচ্ছিক numeric_tolerance ও numeric_unit), passage (passage_en/passage_bn লেখা, ঐচ্ছিক passage_title_en/bn, body_en/body_bn ভূমিকা, এবং questions[]-এ অন্য চার প্রকারের শিশু প্রশ্ন, প্রতিটির নিজস্ব অপশন/নম্বর/ব্যাখ্যা; শিশুরা বিষয়/অধ্যায়/access_scope/status এবং না বদলালে difficulty/marks/negative_marks প্যারেন্ট থেকে পায়)। উদ্দীপকের শিশু প্রশ্ন আলাদাভাবে কখনো আসে না: পরীক্ষায় উদ্দীপক নির্বাচিত হলে সব শিশু প্রশ্ন আসে, এবং প্রশ্ন/যোগ্য গণনায় প্যারেন্ট নয়, শিশুদের গণনা হয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন; শিশু প্রশ্নের ত্রুটি questions.{index}.questions.{child}.{field} আকারে আসে। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
         ],
         'exams' => [
             'template' => ['items' => [[
@@ -551,6 +551,7 @@ class AdminBulkImportController extends Controller
                 'invalid' => (int) ($data['invalid'] ?? 0),
                 'defaults' => $data['defaults'] ?? null,
                 'resolved' => $data['resolved'] ?? [],
+                'chapters' => $data['chapters'] ?? [],
             ]);
         }
 
@@ -602,6 +603,7 @@ class AdminBulkImportController extends Controller
             'invalid' => (int) ($data['invalid'] ?? 0),
             'defaults' => $data['defaults'] ?? null,
             'resolved' => $data['resolved'] ?? [],
+                'chapters' => $data['chapters'] ?? [],
         ]);
     }
 

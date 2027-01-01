@@ -39,11 +39,23 @@ Step-up password: payment-accounts and vouchers always; plans with promo and
 users with admin items when applicable. Permissions match each section's
 manage permission (taxonomy needs all four manage_tracks/levels/subjects/chapters).
 
-Question import cascade: the track/level/subject/chapter picked in the import
-UI travel as `defaults:{track_id,level_id,subject_id,chapter_id}` in both
-preview and commit. Defaults fill `subject_id`/`chapter_id` only where an item
-omits them; an item whose own subject/chapter does not belong to the selected
-track/level is rejected with a per-index error (never silently re-homed).
+Question import cascade: the track/level/subject picked in the import
+UI travel as `defaults:{track_id,level_id,subject_id}` in both preview
+and commit (`defaults.chapter_id` optional). Track/level/subject
+defaults constrain items; the chapter default is fallback-only — set
+`chapter_id` (or `chapter_slug`) on each question to import many
+chapters of the default subject in one file:
+
+```json
+{"defaults":{"track_id":1,"level_id":1,"subject_id":1,"chapter_id":null},
+ "questions":[{"chapter_id":11,"body_en":"...","type":"single_choice","options":[...]},
+              {"chapter_id":12,"body_en":"...","type":"single_choice","options":[...]}]}
+```
+
+A question chapter that does not belong to the default subject is
+rejected with a per-index error (never silently re-homed). Preview
+returns `resolved[]` (chapter per question, with names) and
+`chapters[]` counts per chapter. AI import follows the same rule.
 `subject_slug`/`chapter_slug` resolve within the selected ancestry. Question
 rows derive `track_id`/`level_id` (+ bn/en names) from subject ancestry, so
 the editor and bank filters always show the real track/level. Statuses

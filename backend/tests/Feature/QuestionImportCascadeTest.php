@@ -195,7 +195,7 @@ class QuestionImportCascadeTest extends TestCase
         $this->assertSame(0, Question::count(), 'all-or-nothing: even the valid item is not imported');
     }
 
-    public function test_item_disagreeing_with_default_subject_or_chapter_is_blocked(): void
+    public function test_item_disagreeing_with_default_subject_is_blocked_but_chapter_overrides(): void
     {
         $otherSubject = Subject::create([
             'level_id' => $this->a['level']->id, 'name_en' => 'Other', 'name_bn' => 'অন্য',
@@ -217,6 +217,8 @@ class QuestionImportCascadeTest extends TestCase
         $this->assertTrue(collect($preview->json('errors'))->contains(
             fn ($e) => $e['index'] === 0 && $e['field'] === 'subject_id'));
 
+        // Chapter default is fallback-only: a per-question chapter of
+        // the same subject overrides the picked default chapter.
         $preview = $this->postImport([
             'questions' => [$this->item([
                 'subject_id' => $this->a['subject']->id,
@@ -224,9 +226,60 @@ class QuestionImportCascadeTest extends TestCase
             ])],
             'defaults' => $defaults,
         ], preview: true);
+        $preview->assertOk()->assertJsonPath('valid', 1)
+            ->assertJsonPath('resolved.0.chapter_id', $otherChapter->id);
+        $this->assertSame(0, Question::count());
+    }
+
+    public function test_multi_chapter_one_file_with_subject_defaults(): void
+    {
+        // Exact user shape: track/level/subject defaults, no chapter
+        // default, chapter_id on each question spanning chapters.
+        $ch2 = Chapter::create([
+            'subject_id' => $this->a['subject']->id, 'name_en' => 'Chapter Two',
+            'name_bn' => 'অধ্যায় দুই', 'slug' => 'ch-two-'.uniqid(),
+            'sort_order' => 2, 'is_active' => true,
+        ]);
+        $body = [
+            'defaults' => [
+                'track_id' => $this->a['track']->id,
+                'level_id' => $this->a['level']->id,
+                'subject_id' => $this->a['subject']->id,
+                'chapter_id' => null,
+            ],
+            'questions' => [
+                $this->item(['chapter_id' => $this->a['chapter']->id]),
+                $this->item(['chapter_id' => $ch2->id]),
+                $this->item(['chapter_slug' => $ch2->slug]),
+                // No chapter anywhere: fallback absent, still imports
+                // chapterless under the default subject.
+                $this->item(),
+            ],
+        ];
+        $preview = $this->postImport($body, preview: true);
+        $preview->assertOk()->assertJsonPath('valid', 4)->assertJsonPath('invalid', 0)
+            ->assertJsonPath('resolved.0.chapter_id', $this->a['chapter']->id)
+            ->assertJsonPath('resolved.1.chapter_id', $ch2->id)
+            ->assertJsonPath('resolved.1.chapter_name_en', 'Chapter Two')
+            ->assertJsonPath('resolved.2.chapter_id', $ch2->id)
+            ->assertJsonPath('resolved.3.chapter_id', null);
+        $counts = collect($preview->json('chapters'))->keyBy('chapter_id');
+        $this->assertSame(1, $counts[$this->a['chapter']->id]['count']);
+        $this->assertSame(2, $counts[$ch2->id]['count']);
+
+        $import = $this->postImport($body);
+        $import->assertCreated()->assertJsonPath('imported', 4);
+        $this->assertSame(2, Question::where('chapter_id', $ch2->id)->count());
+        $this->assertSame(1, Question::where('chapter_id', $this->a['chapter']->id)->count());
+
+        // Chapter of another subject: per-index mismatch error.
+        $bad = $body;
+        $bad['questions'] = [$this->item(['chapter_id' => $this->b['chapter']->id])];
+        $preview = $this->postImport($bad, preview: true);
+        $preview->assertOk()->assertJsonPath('invalid', 1);
         $this->assertTrue(collect($preview->json('errors'))->contains(
             fn ($e) => $e['index'] === 0 && $e['field'] === 'chapter_id'));
-        $this->assertSame(0, Question::count());
+        $this->postImport($bad)->assertStatus(422);
     }
 
     public function test_incoherent_or_unknown_defaults_are_rejected(): void

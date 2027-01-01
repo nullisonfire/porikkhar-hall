@@ -220,10 +220,26 @@ class PassageQuestionTest extends TestCase
         $this->assertSame(
             ['single_choice', 'multiple_choice', 'true_false', 'numeric'], $childTypes);
 
+        // Multi-chapter template: defaults carry track/level/subject
+        // (chapter null), each question carries chapter 1 or 2 — map
+        // both onto real chapters of the catalog subject.
+        $chapter2 = \App\Models\Chapter::create([
+            'subject_id' => $this->cat['subject']->id, 'name_en' => 'Template Ch 2',
+            'name_bn' => 'টেমপ্লেট অধ্যায় ২', 'slug' => 'template-ch-2-'.uniqid(),
+            'sort_order' => 2, 'is_active' => true,
+        ]);
         $template['defaults'] = [
             'track_id' => $this->cat['track']->id, 'level_id' => $this->cat['level']->id,
-            'subject_id' => $this->cat['subject']->id, 'chapter_id' => $this->cat['chapter']->id,
+            'subject_id' => $this->cat['subject']->id, 'chapter_id' => null,
         ];
+        foreach ($template['questions'] as &$q) {
+            $q['subject_id'] = $this->cat['subject']->id;
+            $q['track_id'] = $this->cat['track']->id;
+            $q['level_id'] = $this->cat['level']->id;
+            $q['chapter_id'] = ($q['chapter_id'] ?? 1) === 2
+                ? $chapter2->id : $this->cat['chapter']->id;
+        }
+        unset($q);
         $this->actingAs($this->makeUser('root'))->postJson(
             '/api/admin/questions/import/preview', $template)
             ->assertOk()->assertJsonPath('valid', 5)->assertJsonPath('invalid', 0)

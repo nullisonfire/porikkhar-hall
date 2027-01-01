@@ -72,7 +72,7 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     // Mirrors the server template: one example per canonical type,
     // including a passage with mixed-type sub-questions.
     case 'questions': return {
-      defaults: { track_id: 1, level_id: 1, subject_id: 1, chapter_id: 1 },
+      defaults: { track_id: 1, level_id: 1, subject_id: 1, chapter_id: null },
       questions: [
         {
 subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
@@ -90,7 +90,7 @@ subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
           ],
         },
         {
-subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+subject_id: 1, chapter_id: 2, subject_slug: null, chapter_slug: null,
           track_id: 1, level_id: 1,
           source: 'Example source (optional)', tags: ['example', 'chapter-1'],
           image_url: null, image_attachment_id: null, sort_order: 1,
@@ -124,7 +124,7 @@ subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
           ],
         },
         {
-subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+subject_id: 1, chapter_id: 2, subject_slug: null, chapter_slug: null,
           track_id: 1, level_id: 1,
           source: 'Example source (optional)', tags: ['example', 'chapter-1'],
           image_url: null, image_attachment_id: null, sort_order: 1,

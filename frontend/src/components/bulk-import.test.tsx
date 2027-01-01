@@ -90,6 +90,10 @@ describe('kinds + AI gating', () => {
     };
     expect(Object.keys(full.defaults)).toEqual(
       ['track_id', 'level_id', 'subject_id', 'chapter_id']);
+    // Multi-chapter shape: no chapter default, chapter_id per
+    // question spanning more than one chapter.
+    expect(full.defaults.chapter_id).toBeNull();
+    expect(new Set(full.questions.map((q) => q.chapter_id)).size).toBeGreaterThan(1);
     for (const q of full.questions) {
       for (const key of ['subject_id', 'chapter_id', 'subject_slug', 'chapter_slug',
         'track_id', 'level_id', 'source', 'tags', 'image_url',

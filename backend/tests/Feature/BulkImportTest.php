@@ -123,18 +123,29 @@ class BulkImportTest extends TestCase
         $this->actingAs($granted)->getJson('/api/admin/bulk-import/templates/tracks')->assertOk();
         $this->actingAs($granted)->getJson('/api/admin/bulk-import/templates/users')->assertStatus(403);
 
+        // Questions template spans chapter 1 + 2 (defaults chapter
+        // null, per-question chapter_id): map both to real chapters
+        // of the catalog subject.
+        $chapter2 = Chapter::create([
+            'subject_id' => $this->catalog['subject']->id,
+            'name_en' => 'Template Chapter Two', 'name_bn' => 'টেমপ্লেট অধ্যায় দুই',
+            'slug' => 'template-chapter-two', 'sort_order' => 2, 'is_active' => true,
+        ]);
         $idMap = [
             'track_id' => $this->catalog['track']->id,
             'level_id' => $this->catalog['level']->id,
             'subject_id' => $this->catalog['subject']->id,
             'target_level_id' => $this->catalog['level']->id,
         ];
-        $replace = function ($value) use (&$replace, $idMap) {
+        $chapterMap = [1 => $this->catalog['chapter']->id, 2 => $chapter2->id];
+        $replace = function ($value) use (&$replace, $idMap, $chapterMap) {
             if (! is_array($value)) {
                 return $value;
             }
             foreach ($value as $k => $v) {
-                $value[$k] = isset($idMap[$k]) && $v === 1 ? $idMap[$k] : $replace($v);
+                $value[$k] = $k === 'chapter_id' && isset($chapterMap[$v])
+                    ? $chapterMap[$v]
+                    : (isset($idMap[$k]) && $v === 1 ? $idMap[$k] : $replace($v));
             }
 
             return $value;

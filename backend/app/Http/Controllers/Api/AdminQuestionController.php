@@ -332,10 +332,12 @@ class AdminQuestionController extends Controller
      * { "items": [...], "defaults": {...} } or a bare JSON array.
      * `defaults` carries the cascade picked in the UI
      * (track_id/level_id/subject_id/chapter_id, each nullable): subject
-     * and chapter defaults fill items that omit them, and every item's
-     * explicit subject/chapter must belong to the selected track/level
-     * (and to a selected default subject/chapter) or that item fails
-     * with a per-index error. All-or-nothing.
+     * and chapter defaults fill items that omit them. Track/level/
+     * subject defaults constrain items; the chapter default is only a
+     * fallback — each item may carry its own chapter_id/chapter_slug
+     * (multi-chapter files), provided it belongs to the default
+     * subject, or that item fails with a per-index error.
+     * All-or-nothing.
      */
     public function import(Request $request): JsonResponse
     {
@@ -386,6 +388,7 @@ class AdminQuestionController extends Controller
             'invalid' => $plan['invalid'],
             'defaults' => $plan['defaults'],
             'resolved' => $plan['resolved'],
+            'chapters' => $plan['chapters'],
             'reactivated' => $reactivated,
         ], 201);
     }
@@ -408,6 +411,7 @@ class AdminQuestionController extends Controller
             'errors' => $plan['errors'],
             'defaults' => $plan['defaults'],
             'resolved' => $plan['resolved'],
+            'chapters' => $plan['chapters'],
         ]);
     }
 
@@ -433,7 +437,7 @@ class AdminQuestionController extends Controller
         $plan = [
             'total' => 0, 'valid' => 0, 'invalid' => 0,
             'errors' => $errors, 'defaults' => $defaults,
-            'resolved' => [], 'validated' => [],
+            'resolved' => [], 'validated' => [], 'chapters' => [],
         ];
 
         if (! is_array($items) || $items === [] || ! array_is_list($items)) {
@@ -496,6 +500,27 @@ class AdminQuestionController extends Controller
             $plan['validated'][$index] = $validated;
             $plan['valid']++;
         }
+
+        // Resolved chapter per question + counts per chapter for the
+        // preview UI (multi-chapter files show their spread).
+        $chapterIds = collect($plan['resolved'])->pluck('chapter_id')->filter()->unique()->all();
+        $chapterNames = $chapterIds === [] ? collect()
+            : DB::table('chapters')->whereIn('id', $chapterIds)
+                ->get(['id', 'name_en', 'name_bn'])->keyBy('id');
+        foreach ($plan['resolved'] as &$row) {
+            $ch = $row['chapter_id'] !== null ? $chapterNames->get($row['chapter_id']) : null;
+            $row['chapter_name_en'] = $ch?->name_en;
+            $row['chapter_name_bn'] = $ch?->name_bn;
+        }
+        unset($row);
+        $plan['chapters'] = collect($plan['resolved'])
+            ->groupBy(fn ($row) => $row['chapter_id'] ?? '')
+            ->map(fn ($rows) => [
+                'chapter_id' => $rows->first()['chapter_id'],
+                'chapter_name_en' => $rows->first()['chapter_name_en'],
+                'chapter_name_bn' => $rows->first()['chapter_name_bn'],
+                'count' => $rows->count(),
+            ])->values()->all();
 
         // Incoherent defaults invalidate the whole payload even if an
         // item somehow slipped past the per-item checks.
@@ -606,10 +631,11 @@ class AdminQuestionController extends Controller
             && $subjectId !== $defaults['subject_id'] && ! isset($errors['subject_id'])) {
             $errors['subject_id'] = 'Subject does not match the selected subject.';
         }
-        if ($chapterId !== null && $defaults['chapter_id'] !== null
-            && $chapterId !== $defaults['chapter_id'] && ! isset($errors['chapter_id'])) {
-            $errors['chapter_id'] = 'Chapter does not match the selected chapter.';
-        }
+        // Chapter default is a fallback only, never a constraint: each
+        // question may carry its own chapter_id/chapter_slug so one
+        // file can span many chapters of the default subject. The
+        // cascade check below still requires that chapter to belong
+        // to the resolved (default) subject.
         foreach (QuestionCascade::check($trackId, $levelId, $subjectId, $chapterId) as $field => $message) {
             // Attribute ancestry failures to the item field that broke
             // the cascade; defaults-level incoherence is already
