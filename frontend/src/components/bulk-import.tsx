@@ -66,27 +66,35 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
       ...taxItem({ is_free: false }), subjects: [{ ...taxItem(), chapters: [taxItem()] }],
     }] }] };
     case 'tracks': return { items: [taxItem()] };
-    case 'levels': return { items: [taxItem({ track_id: 1, is_free: false })] };
-    case 'subjects': return { items: [taxItem({ level_id: 1 })] };
-    case 'chapters': return { items: [taxItem({ subject_id: 1 })] };
+    case 'levels': return { items: [taxItem({ track_id: 1, track_slug: null, is_free: false })] };
+    case 'subjects': return { items: [taxItem({ level_id: 1, level_slug: null })] };
+    case 'chapters': return { items: [taxItem({ subject_id: 1, subject_slug: null })] };
     // Mirrors the server template: one example per canonical type,
     // including a passage with mixed-type sub-questions.
     case 'questions': return {
       defaults: { track_id: 1, level_id: 1, subject_id: 1, chapter_id: 1 },
       questions: [
         {
-          body_bn: 'উদাহরণ একক-পছন্দ প্রশ্ন?', body_en: 'Example single-choice question?',
+subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+          track_id: 1, level_id: 1,
+          source: 'Example source (optional)', tags: ['example', 'chapter-1'],
+          image_url: null, image_attachment_id: null, sort_order: 1,
+                    body_bn: 'উদাহরণ একক-পছন্দ প্রশ্ন?', body_en: 'Example single-choice question?',
           type: 'single_choice', difficulty: 'medium',
           access_scope: 'subscription', status: 'published',
           explanation_bn: 'উদাহরণ ব্যাখ্যা।', explanation_en: 'Example explanation.',
           marks: 1, negative_marks: 0,
           options: [
-            { body_bn: 'সঠিক অপশন', body_en: 'Correct option', is_correct: true },
-            { body_bn: 'ভুল অপশন', body_en: 'Wrong option', is_correct: false },
+            { body_bn: 'সঠিক অপশন', body_en: 'Correct option', is_correct: true, sort_order: 1 },
+            { body_bn: 'ভুল অপশন', body_en: 'Wrong option', is_correct: false, sort_order: 2 },
           ],
         },
         {
-          body_bn: 'উদাহরণ বহু-পছন্দ প্রশ্ন (প্রযোজ্য সবগুলো বাছুন)?',
+subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+          track_id: 1, level_id: 1,
+          source: 'Example source (optional)', tags: ['example', 'chapter-1'],
+          image_url: null, image_attachment_id: null, sort_order: 1,
+                    body_bn: 'উদাহরণ বহু-পছন্দ প্রশ্ন (প্রযোজ্য সবগুলো বাছুন)?',
           body_en: 'Example multiple-choice question (select all that apply)?',
           type: 'multiple_choice', difficulty: 'medium',
           access_scope: 'subscription', status: 'published',
@@ -100,7 +108,11 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
           ],
         },
         {
-          body_bn: 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
+subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+          track_id: 1, level_id: 1,
+          source: 'Example source (optional)', tags: ['example', 'chapter-1'],
+          image_url: null, image_attachment_id: null, sort_order: 1,
+                    body_bn: 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
           body_en: 'Example true/false statement.',
           type: 'true_false', difficulty: 'easy',
           access_scope: 'free', status: 'published',
@@ -112,7 +124,11 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
           ],
         },
         {
-          body_bn: 'উদাহরণ সংখ্যাগত প্রশ্ন: ১২.৫ + ১২.৫ = কত?',
+subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+          track_id: 1, level_id: 1,
+          source: 'Example source (optional)', tags: ['example', 'chapter-1'],
+          image_url: null, image_attachment_id: null, sort_order: 1,
+                    body_bn: 'উদাহরণ সংখ্যাগত প্রশ্ন: ১২.৫ + ১২.৫ = কত?',
           body_en: 'Example numeric question: what is 12.5 + 12.5?',
           type: 'numeric', difficulty: 'easy',
           access_scope: 'free', status: 'published',
@@ -121,6 +137,10 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
           numeric_answer: 25, numeric_tolerance: 0.5, numeric_unit: 'units',
         },
         {
+          subject_id: 1, chapter_id: 1, subject_slug: null, chapter_slug: null,
+          track_id: 1, level_id: 1,
+          source: 'Example source (optional)', tags: ['example', 'chapter-1'],
+          image_url: null, image_attachment_id: null, sort_order: 1,
           type: 'passage', difficulty: 'medium',
           access_scope: 'subscription', status: 'published',
           passage_title_bn: 'উদাহরণ উদ্দীপকের শিরোনাম',
@@ -131,6 +151,9 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
           body_en: 'Read the passage and answer the questions.',
           questions: [
             {
+              difficulty: 'medium', access_scope: 'subscription', status: 'published',
+              source: 'Example source (optional)', tags: ['example'],
+              image_url: null, sort_order: 1,
               body_bn: 'নদীর পানি কতটুকু বেড়েছিল?',
               body_en: 'By how much did the river rise?',
               type: 'single_choice', marks: 1, negative_marks: 0,
@@ -172,29 +195,29 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
     };
     case 'exams': return { items: [{
       title_bn: 'পরীক্ষার নাম', title_en: 'Exam title', mode: 'scheduled',
-      track_id: 1, level_id: 1,
+      track_id: 1, track_slug: null, level_id: 1, level_slug: null,
       starts_at: '2027-01-01T10:00:00Z', ends_at: '2027-01-01T12:00:00Z',
       duration_minutes: 60, question_count: 25, attempt_limit: 1,
-      negative_marking: false, leaderboard_enabled: true, status: 'draft',
+      negative_marking: false, leaderboard_enabled: true, status: 'draft', question_ids: [],
     }] };
     case 'plans': return { items: [{
       name_bn: 'প্ল্যানের নাম', name_en: 'Plan name', slug: 'example-plan',
       price: 500, promo_price: null, duration_days: 30,
-      scope_type: 'levels', track_id: null, level_ids: [1, 2],
+      scope_type: 'levels', track_id: null, track_slug: null, level_ids: [1, 2], level_slugs: [], level_id: null, level_slug: null,
       description_bn: 'বিবরণ', description_en: 'Description',
       sort_order: 1, is_active: true,
     }] };
     case 'payment-accounts': return { items: [{
       method: 'bkash', name_bn: 'বিকাশ', name_en: 'bKash',
       account_number: '01XXXXXXXXX', account_name: 'Account holder',
-      bank_name: null, branch_name: null, routing_number: null,
+      bank_name: null, branch_name: null, branch: null, routing_number: null,
       instructions_bn: 'নির্দেশনা', instructions_en: 'Instructions',
       sort_order: 1, is_active: true,
     }] };
     case 'vouchers': return { items: [{
       code: 'EXAMPLE-CODE', type: 'discount', discount_type: 'percent',
       discount_value: 10, plan_id: null,
-      scope_type: 'all', track_id: null, level_ids: [],
+      scope_type: 'all', track_id: null, track_slug: null, level_ids: [], level_slugs: [], level_id: null, level_slug: null,
       max_redemptions: 100, per_user_limit: 1,
       min_order_amount: null, max_discount_amount: null,
       allowed_email: null, starts_at: null, expires_at: null, is_active: true,
@@ -216,7 +239,7 @@ export function fallbackTemplate(kind: BulkImportKind): unknown {
       body_bn: 'ইমেইলের বিবরণ', body_en: 'Email body', is_active: true,
     }] };
     case 'policies': return { items: [{
-      kind: 'terms', title_bn: 'নীতিমালার শিরোনাম', title_en: 'Policy title',
+      kind: 'terms', version: null, title_bn: 'নীতিমালার শিরোনাম', title_en: 'Policy title',
       body_bn: 'নীতিমালার বিবরণ', body_en: 'Policy body',
       status: 'draft', requires_acceptance: false,
     }] };

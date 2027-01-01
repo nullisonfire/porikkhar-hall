@@ -82,6 +82,21 @@ describe('kinds + AI gating', () => {
     expect(questions[4].questions?.map((c) => c.type)).toEqual([
       'single_choice', 'multiple_choice', 'true_false', 'numeric',
     ]);
+    // Complete keys: every supported question key is in the sample
+    // (source/tags/image/sort/cascade), not just the body fields.
+    const full = fallbackTemplate('questions') as {
+      defaults: Record<string, unknown>;
+      questions: Record<string, unknown>[];
+    };
+    expect(Object.keys(full.defaults)).toEqual(
+      ['track_id', 'level_id', 'subject_id', 'chapter_id']);
+    for (const q of full.questions) {
+      for (const key of ['subject_id', 'chapter_id', 'subject_slug', 'chapter_slug',
+        'track_id', 'level_id', 'source', 'tags', 'image_url',
+        'image_attachment_id', 'sort_order']) {
+        expect(q).toHaveProperty(key);
+      }
+    }
     const tax = fallbackTemplate('taxonomy') as {
       tracks: { levels: { subjects: { chapters: unknown[] }[] }[] }[];
     };

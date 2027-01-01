@@ -102,7 +102,7 @@ class AiImportController extends Controller
         'levels' => '{"items":[{"name_en":"string","name_bn":"string","track_slug":"optional-string","slug":"optional-string","is_free":false,"sort_order":0,"is_active":true}]}',
         'subjects' => '{"items":[{"name_en":"string","name_bn":"string","level_slug":"optional-string","slug":"optional-string","sort_order":0,"is_active":true}]}',
         'chapters' => '{"items":[{"name_en":"string","name_bn":"string","subject_slug":"optional-string","slug":"optional-string","sort_order":0,"is_active":true}]}',
-        'questions' => '{"items":[{"subject_slug":"optional-string","chapter_slug":"optional-string","type":"single_choice|multiple_choice|true_false|numeric|passage","difficulty":"easy|medium|hard","access_scope":"free|subscription","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric type only","numeric_tolerance":"optional-number, numeric only","numeric_unit":"optional-string, numeric only","passage_title_en":"optional-string, passage only","passage_title_bn":"optional-string, passage only","passage_en":"string, passage only","passage_bn":"string, passage only","questions":[{"type":"single_choice|multiple_choice|true_false|numeric","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric child only","numeric_tolerance":"optional-number","numeric_unit":"optional-string","explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0}],"explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0}]}',
+        'questions' => '{"items":[{"subject_slug":"optional-string","chapter_slug":"optional-string","type":"single_choice|multiple_choice|true_false|numeric|passage","difficulty":"easy|medium|hard","access_scope":"free|subscription","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric type only","numeric_tolerance":"optional-number, numeric only","numeric_unit":"optional-string, numeric only","passage_title_en":"optional-string, passage only","passage_title_bn":"optional-string, passage only","passage_en":"string, passage only","passage_bn":"string, passage only","questions":[{"type":"single_choice|multiple_choice|true_false|numeric","body_en":"string","body_bn":"string","options":[{"body_en":"string","body_bn":"string","is_correct":true}],"numeric_answer":"number, numeric child only","numeric_tolerance":"optional-number","numeric_unit":"optional-string","explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0}],"explanation_en":"optional-string","explanation_bn":"optional-string","marks":1,"negative_marks":0,"source":"optional-string","tags":["optional-string"],"image_url":"optional-string","sort_order":1}]}',
         'exams' => '{"items":[{"title_en":"string","title_bn":"string","mode":"practice|adhoc|scheduled|model_test","track_slug":"optional-string","level_slug":"optional-string","starts_at":"optional-ISO8601","ends_at":"optional-ISO8601","duration_minutes":60,"question_count":20,"negative_marking":false,"leaderboard_enabled":true,"attempt_limit":0,"status":"draft"}]}',
         'plans' => '{"items":[{"name_en":"string","name_bn":"string","slug":"optional-string","price":0,"promo_price":null,"duration_days":30,"scope_type":"all|track|levels","track_slug":"optional-string, track scope only","level_slugs":["optional-string, levels scope: one or more level slugs"],"description_en":"optional-string","description_bn":"optional-string","sort_order":0,"is_active":true}]}',
         'announcements' => '{"items":[{"title_en":"string","title_bn":"string","body_en":"string","body_bn":"string","is_active":false,"published_at":"optional-ISO8601","ends_at":"optional-ISO8601","target_type":"all","display_type":"banner","is_important":false}]}',
@@ -1121,7 +1121,7 @@ class AiImportController extends Controller
      */
     private function itemSpec(string $kind): array
     {
-        $named = ['name_en' => ['string', true, 255], 'name_bn' => ['string', true, 255],
+        $named = ['name_en' => ['string', false, 255], 'name_bn' => ['string', false, 255],
             'slug' => ['string', false, 255], 'sort_order' => ['int', false], 'is_active' => ['bool', false]];
 
         return match ($kind) {
@@ -1146,9 +1146,11 @@ class AiImportController extends Controller
                 'numeric_unit' => ['string', false, 64],
                 'passage_title_en' => ['string', false, 255], 'passage_title_bn' => ['string', false, 255],
                 'passage_en' => ['string', false, 50000], 'passage_bn' => ['string', false, 50000],
+                'source' => ['string', false, 255], 'tags' => ['string_list', false],
+                'image_url' => ['string', false, 2048], 'sort_order' => ['int', false],
             ],
             'exams' => [
-                'title_en' => ['string', true, 255], 'title_bn' => ['string', true, 255],
+                'title_en' => ['string', false, 255], 'title_bn' => ['string', false, 255],
                 'mode' => ['enum', true, ['practice', 'adhoc', 'scheduled', 'model_test']],
                 'track_id' => ['int', false], 'track_slug' => ['string', false, 255],
                 'level_id' => ['int', false], 'level_slug' => ['string', false, 255],
@@ -1157,6 +1159,7 @@ class AiImportController extends Controller
                 'negative_marking' => ['bool', false], 'leaderboard_enabled' => ['bool', false],
                 'attempt_limit' => ['int', false],
                 'status' => ['enum', false, ['draft', 'active', 'archived']],
+                'question_ids' => ['int_list', false],
             ],
             'plans' => $named + [
                 'price' => ['number', true], 'promo_price' => ['number', false],
@@ -1168,8 +1171,8 @@ class AiImportController extends Controller
                 'description_en' => ['string', false, 5000], 'description_bn' => ['string', false, 5000],
             ],
             'announcements' => [
-                'title_en' => ['string', true, 255], 'title_bn' => ['string', true, 255],
-                'body_en' => ['string', true, 10000], 'body_bn' => ['string', true, 10000],
+                'title_en' => ['string', false, 255], 'title_bn' => ['string', false, 255],
+                'body_en' => ['string', false, 10000], 'body_bn' => ['string', false, 10000],
                 'is_active' => ['bool', false], 'published_at' => ['date', false], 'ends_at' => ['date', false],
                 'target_type' => ['enum', false, ['all', 'role', 'level']],
                 'target_role' => ['enum', false, ['student', 'admin', 'root']], 'target_level_id' => ['int', false],
@@ -1177,19 +1180,19 @@ class AiImportController extends Controller
                 'is_important' => ['bool', false],
             ],
             'canned-replies' => [
-                'title' => ['string', true, 120], 'body_en' => ['string', true, 5000],
-                'body_bn' => ['string', true, 5000], 'is_active' => ['bool', false],
+                'title' => ['string', true, 120], 'body_en' => ['string', false, 5000],
+                'body_bn' => ['string', false, 5000], 'is_active' => ['bool', false],
             ],
             'email-templates' => [
-                'key' => ['string', true, 64], 'name_en' => ['string', true, 120],
-                'name_bn' => ['string', true, 120], 'subject_en' => ['string', true, 255],
-                'subject_bn' => ['string', true, 255], 'body_en' => ['string', true, 50000],
-                'body_bn' => ['string', true, 50000], 'is_active' => ['bool', false],
+                'key' => ['string', true, 64], 'name_en' => ['string', false, 120],
+                'name_bn' => ['string', false, 120], 'subject_en' => ['string', false, 255],
+                'subject_bn' => ['string', false, 255], 'body_en' => ['string', false, 50000],
+                'body_bn' => ['string', false, 50000], 'is_active' => ['bool', false],
             ],
             'policies' => [
-                'kind' => ['string', true, 64], 'title_en' => ['string', true, 255],
-                'title_bn' => ['string', true, 255], 'body_en' => ['string', true, 100000],
-                'body_bn' => ['string', true, 100000],
+                'kind' => ['string', true, 64], 'version' => ['int', false], 'title_en' => ['string', false, 255],
+                'title_bn' => ['string', false, 255], 'body_en' => ['string', false, 100000],
+                'body_bn' => ['string', false, 100000],
                 'status' => ['enum', false, ['draft', 'published', 'archived']],
                 'requires_acceptance' => ['bool', false],
             ],
@@ -1264,6 +1267,31 @@ class AiImportController extends Controller
         if (! $valid) {
             return null;
         }
+        // Single-language proposals are valid: one side of each
+        // bilingual pair is enough (bulk import applies the same
+        // rule). Blank English is filled from Bangla for non-question
+        // kinds, matching bulk import's natural-key handling.
+        $pairs = match ($kind) {
+            'tracks', 'levels', 'subjects', 'chapters', 'plans', 'taxonomy' => ['name'],
+            'exams' => ['title'],
+            'announcements', 'policies' => ['title', 'body'],
+            'canned-replies' => ['body'],
+            'email-templates' => ['name', 'subject', 'body'],
+            default => [],
+        };
+        foreach ($pairs as $base) {
+            $en = trim((string) ($clean[$base.'_en'] ?? ''));
+            $bn = trim((string) ($clean[$base.'_bn'] ?? ''));
+            if ($en === '' && $bn === '') {
+                $errors[] = ['index' => $index, 'field' => $base.'_en',
+                    'message' => "{$base}_en or {$base}_bn is required (one language is enough)."];
+
+                return null;
+            }
+            if ($en === '') {
+                $clean[$base.'_en'] = $clean[$base.'_bn'];
+            }
+        }
         if ($kind === 'questions') {
             $clean += ['type' => 'single_choice', 'difficulty' => 'medium', 'access_scope' => 'subscription',
                 'marks' => 1, 'negative_marks' => 0];
@@ -1280,8 +1308,13 @@ class AiImportController extends Controller
                 if ($children === null) {
                     return null;
                 }
-                $clean['body_en'] ??= $clean['passage_title_en'] ?? 'Read the passage and answer the questions.';
-                $clean['body_bn'] ??= $clean['passage_title_bn'] ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
+                if (trim((string) ($clean['body_en'] ?? '')) === ''
+                    && trim((string) ($clean['body_bn'] ?? '')) === '') {
+                    $clean['body_en'] = $clean['passage_title_en'] ?? 'Read the passage and answer the questions.';
+                    $clean['body_bn'] = $clean['passage_title_bn'] ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
+                }
+                $clean['body_en'] ??= '';
+                $clean['body_bn'] ??= '';
                 $clean['questions'] = $children;
                 unset($clean['numeric_answer'], $clean['numeric_tolerance'], $clean['numeric_unit']);
             } elseif ($type === 'numeric') {
@@ -1294,22 +1327,26 @@ class AiImportController extends Controller
                 if (trim((string) ($clean['body_en'] ?? '')) === ''
                     && trim((string) ($clean['body_bn'] ?? '')) === '') {
                     $errors[] = ['index' => $index, 'field' => 'body_en',
-                        'message' => 'body_en is required.'];
+                        'message' => 'body_en or body_bn is required (one language is enough).'];
 
                     return null;
                 }
-                $clean['body_en'] ??= $clean['body_bn'];
-                $clean['body_bn'] ??= $clean['body_en'];
+                // Keep the blank language blank (single-language
+                // question); display falls back to the filled side.
+                $clean['body_en'] ??= '';
+                $clean['body_bn'] ??= '';
             } else {
                 if (trim((string) ($clean['body_en'] ?? '')) === ''
                     && trim((string) ($clean['body_bn'] ?? '')) === '') {
                     $errors[] = ['index' => $index, 'field' => 'body_en',
-                        'message' => 'body_en is required.'];
+                        'message' => 'body_en or body_bn is required (one language is enough).'];
 
                     return null;
                 }
-                $clean['body_en'] ??= $clean['body_bn'];
-                $clean['body_bn'] ??= $clean['body_en'];
+                // Keep the blank language blank (single-language
+                // question); display falls back to the filled side.
+                $clean['body_en'] ??= '';
+                $clean['body_bn'] ??= '';
                 $options = $this->validateOptions($item['options'] ?? null, $index, $errors, $type);
                 if ($options === null) {
                     return null;
@@ -1349,7 +1386,7 @@ class AiImportController extends Controller
             }
             $isCorrect = filter_var($option['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN);
             $correct += $isCorrect ? 1 : 0;
-            $clean[] = ['body_en' => $en ?: $bn, 'body_bn' => $bn ?: $en, 'is_correct' => $isCorrect];
+            $clean[] = ['body_en' => $en, 'body_bn' => $bn, 'is_correct' => $isCorrect];
         }
         $valid = count($clean) >= 2 && match ($type) {
             'multiple_choice' => $correct >= 1,
@@ -1410,8 +1447,16 @@ class AiImportController extends Controller
             }
             $row = [
                 'type' => $type,
-                'body_en' => $bodyEn ?: $bodyBn,
-                'body_bn' => $bodyBn ?: $bodyEn,
+                'body_en' => $bodyEn,
+                'body_bn' => $bodyBn,
+                'source' => isset($child['source']) && is_string($child['source'])
+                    ? mb_substr(trim($child['source']), 0, 255) : null,
+                'tags' => is_array($child['tags'] ?? null)
+                    ? array_values(array_filter(array_map(
+                        fn ($v) => is_string($v) ? mb_substr(trim($v), 0, 64) : '', $child['tags']))) : null,
+                'image_url' => isset($child['image_url']) && is_string($child['image_url'])
+                    ? mb_substr(trim($child['image_url']), 0, 2048) : null,
+                'sort_order' => is_numeric($child['sort_order'] ?? null) ? (int) $child['sort_order'] : $i,
                 'explanation_en' => isset($child['explanation_en']) ? (string) $child['explanation_en'] : null,
                 'explanation_bn' => isset($child['explanation_bn']) ? (string) $child['explanation_bn'] : null,
                 'marks' => is_numeric($child['marks'] ?? null) ? $child['marks'] + 0 : 1,
@@ -1419,6 +1464,12 @@ class AiImportController extends Controller
             ];
             if (in_array($child['difficulty'] ?? null, ['easy', 'medium', 'hard'], true)) {
                 $row['difficulty'] = $child['difficulty'];
+            }
+            if (in_array($child['access_scope'] ?? null, ['free', 'subscription'], true)) {
+                $row['access_scope'] = $child['access_scope'];
+            }
+            if (in_array($child['status'] ?? null, ['draft', 'published', 'active'], true)) {
+                $row['status'] = $child['status'];
             }
             if ($type === 'numeric') {
                 if (! is_numeric($child['numeric_answer'] ?? null)) {
@@ -1458,7 +1509,7 @@ class AiImportController extends Controller
     private function validateTaxonomyNode(mixed $node, string $level, int $index, array &$counts, array &$errors): ?array
     {
         $children = ['track' => 'levels', 'level' => 'subjects', 'subject' => 'chapters', 'chapter' => null][$level];
-        $spec = ['name_en' => ['string', true, 255], 'name_bn' => ['string', true, 255],
+        $spec = ['name_en' => ['string', false, 255], 'name_bn' => ['string', false, 255],
             'slug' => ['string', false, 255], 'sort_order' => ['int', false], 'is_active' => ['bool', false]]
             + ($level === 'level' ? ['is_free' => ['bool', false]] : []);
         if (! is_array($node)) {
@@ -1601,6 +1652,11 @@ class AiImportController extends Controller
             'explanation_bn' => isset($item['explanation_bn']) ? (string) $item['explanation_bn'] : null,
             'marks' => is_numeric($item['marks'] ?? null) ? $item['marks'] + 0 : 1,
             'negative_marks' => is_numeric($item['negative_marks'] ?? null) ? $item['negative_marks'] + 0 : 0,
+            'tags' => is_array($item['tags'] ?? null)
+                ? array_values(array_filter(array_map(
+                    fn ($v) => is_string($v) ? mb_substr(trim($v), 0, 64) : '', $item['tags']))) : null,
+            'image_url' => isset($item['image_url']) && is_string($item['image_url'])
+                ? mb_substr(trim($item['image_url']), 0, 2048) : null,
         ];
         if (! $isChild) {
             $draft = array_merge([
@@ -1634,10 +1690,15 @@ class AiImportController extends Controller
             }
             $draft['passage_title_en'] = isset($item['passage_title_en']) ? (string) $item['passage_title_en'] : null;
             $draft['passage_title_bn'] = isset($item['passage_title_bn']) ? (string) $item['passage_title_bn'] : null;
-            $draft['passage_en'] = $passageEn ?: $passageBn;
-            $draft['passage_bn'] = $passageBn ?: $passageEn;
-            $draft['body_en'] = $bodyEn ?: ($draft['passage_title_en'] ?? 'Read the passage and answer the questions.');
-            $draft['body_bn'] = $bodyBn ?: ($draft['passage_title_bn'] ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।');
+            $draft['passage_en'] = $passageEn;
+            $draft['passage_bn'] = $passageBn;
+            if ($bodyEn === '' && $bodyBn === '') {
+                $draft['body_en'] = $draft['passage_title_en'] ?? 'Read the passage and answer the questions.';
+                $draft['body_bn'] = $draft['passage_title_bn'] ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
+            } else {
+                $draft['body_en'] = $bodyEn;
+                $draft['body_bn'] = $bodyBn;
+            }
             $draft['marks'] = 0;
             $draft['questions'] = $children;
 
@@ -1647,8 +1708,8 @@ class AiImportController extends Controller
         if ($bodyEn === '' && $bodyBn === '') {
             return null;
         }
-        $draft['body_en'] = $bodyEn ?: $bodyBn;
-        $draft['body_bn'] = $bodyBn ?: $bodyEn;
+        $draft['body_en'] = $bodyEn;
+        $draft['body_bn'] = $bodyBn;
 
         if ($type === 'numeric') {
             if (! is_numeric($item['numeric_answer'] ?? null)) {
@@ -1691,7 +1752,7 @@ class AiImportController extends Controller
             }
             $isCorrect = filter_var($option['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN);
             $correct += $isCorrect ? 1 : 0;
-            $clean[] = ['body_en' => $oEn ?: $oBn, 'body_bn' => $oBn ?: $oEn, 'is_correct' => $isCorrect];
+            $clean[] = ['body_en' => $oEn, 'body_bn' => $oBn, 'is_correct' => $isCorrect];
         }
         $valid = count($clean) >= 2 && match ($type) {
             'multiple_choice' => $correct >= 1,
@@ -1905,8 +1966,9 @@ class AiImportController extends Controller
             'access_scope' => $parent !== null ? $parent->access_scope
                 : ($draft['access_scope'] ?? 'subscription'),
             'status' => $status,
-            'body_en' => $draft['body_en'],
-            'body_bn' => $draft['body_bn'] ?? null,
+            // Single-language draft: blank side stays '' (never null).
+            'body_en' => (string) ($draft['body_en'] ?? ''),
+            'body_bn' => (string) ($draft['body_bn'] ?? ''),
             'passage_title_en' => $draft['passage_title_en'] ?? null,
             'passage_title_bn' => $draft['passage_title_bn'] ?? null,
             'passage_en' => $draft['passage_en'] ?? null,
@@ -1919,13 +1981,15 @@ class AiImportController extends Controller
             'numeric_tolerance' => $draft['numeric_tolerance'] ?? null,
             'numeric_unit' => $draft['numeric_unit'] ?? null,
             'source' => $draft['source'] ?? 'ai_import',
+            'tags' => $draft['tags'] ?? null,
+            'image_url' => $draft['image_url'] ?? null,
             'created_by' => $userId,
         ]);
         foreach (array_values($draft['options'] ?? []) as $i => $option) {
             QuestionOption::create([
                 'question_id' => $question->id,
-                'body_en' => $option['body_en'],
-                'body_bn' => $option['body_bn'] ?? null,
+                'body_en' => (string) ($option['body_en'] ?? ''),
+                'body_bn' => (string) ($option['body_bn'] ?? ''),
                 'is_correct' => (bool) ($option['is_correct'] ?? false),
                 'sort_order' => $i,
             ]);

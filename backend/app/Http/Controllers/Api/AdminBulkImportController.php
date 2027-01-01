@@ -169,17 +169,17 @@ class AdminBulkImportController extends Controller
             'notes_bn' => 'slug দিয়ে আপসার্ট (না দিলে name_en থেকে তৈরি), নইলে name_en দিয়ে।',
         ],
         'levels' => [
-            'template' => ['items' => [['track_id' => 1, 'name_en' => 'Example Level', 'name_bn' => 'উদাহরণ লেভেল', 'slug' => 'example-level', 'is_free' => false, 'sort_order' => 1, 'is_active' => true]]],
+            'template' => ['items' => [['track_id' => 1, 'track_slug' => null, 'name_en' => 'Example Level', 'name_bn' => 'উদাহরণ লেভেল', 'slug' => 'example-level', 'is_free' => false, 'sort_order' => 1, 'is_active' => true]]],
             'notes_en' => 'Replace track_id with a real track id, or use "track_slug" instead. Upsert by slug within the track.',
             'notes_bn' => 'track_id-তে আসল ট্র্যাকের আইডি বসান, অথবা "track_slug" ব্যবহার করুন। ট্র্যাকের মধ্যে slug দিয়ে আপসার্ট।',
         ],
         'subjects' => [
-            'template' => ['items' => [['level_id' => 1, 'name_en' => 'Example Subject', 'name_bn' => 'উদাহরণ বিষয়', 'slug' => 'example-subject', 'sort_order' => 1, 'is_active' => true]]],
+            'template' => ['items' => [['level_id' => 1, 'level_slug' => null, 'name_en' => 'Example Subject', 'name_bn' => 'উদাহরণ বিষয়', 'slug' => 'example-subject', 'sort_order' => 1, 'is_active' => true]]],
             'notes_en' => 'Replace level_id with a real level id, or use "level_slug" (must match exactly one level). Upsert by slug within the level.',
             'notes_bn' => 'level_id-তে আসল লেভেলের আইডি বসান, অথবা "level_slug" ব্যবহার করুন (ঠিক একটি লেভেলের সঙ্গে মিলতে হবে)। লেভেলের মধ্যে slug দিয়ে আপসার্ট।',
         ],
         'chapters' => [
-            'template' => ['items' => [['subject_id' => 1, 'name_en' => 'Example Chapter 1', 'name_bn' => 'উদাহরণ অধ্যায় ১', 'slug' => 'example-chapter-1', 'sort_order' => 1, 'is_active' => true]]],
+            'template' => ['items' => [['subject_id' => 1, 'subject_slug' => null, 'name_en' => 'Example Chapter 1', 'name_bn' => 'উদাহরণ অধ্যায় ১', 'slug' => 'example-chapter-1', 'sort_order' => 1, 'is_active' => true]]],
             'notes_en' => 'Replace subject_id with a real subject id, or use "subject_slug" (must match exactly one subject). Upsert by slug within the subject.',
             'notes_bn' => 'subject_id-তে আসল বিষয়ের আইডি বসান, অথবা "subject_slug" ব্যবহার করুন (ঠিক একটি বিষয়ের সঙ্গে মিলতে হবে)। বিষয়ের মধ্যে slug দিয়ে আপসার্ট।',
         ],
@@ -188,18 +188,28 @@ class AdminBulkImportController extends Controller
                 'defaults' => ['track_id' => 1, 'level_id' => 1, 'subject_id' => 1, 'chapter_id' => 1],
                 'questions' => [
                     [
+                        'subject_id' => 1, 'chapter_id' => 1,
+                        'subject_slug' => null, 'chapter_slug' => null,
+                        'track_id' => 1, 'level_id' => 1,
+                        'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
+                        'image_url' => null, 'image_attachment_id' => null, 'sort_order' => 1,
                         'body_en' => 'Example single-choice question?', 'body_bn' => 'উদাহরণ একক-পছন্দ প্রশ্ন?',
                         'type' => 'single_choice', 'difficulty' => 'medium',
                         'access_scope' => 'subscription', 'status' => 'published',
                         'explanation_en' => 'Example explanation.', 'explanation_bn' => 'উদাহরণ ব্যাখ্যা।',
                         'marks' => 1, 'negative_marks' => 0,
                         'options' => [
-                            ['body_en' => 'Correct option', 'body_bn' => 'সঠিক অপশন', 'is_correct' => true],
-                            ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false],
+                            ['body_en' => 'Correct option', 'body_bn' => 'সঠিক অপশন', 'is_correct' => true, 'sort_order' => 1],
+                            ['body_en' => 'Wrong option', 'body_bn' => 'ভুল অপশন', 'is_correct' => false, 'sort_order' => 2],
                         ],
                     ],
                     [
-                        'body_en' => 'Example multiple-choice question (select all that apply)?',
+'subject_id' => 1, 'chapter_id' => 1,
+                        'subject_slug' => null, 'chapter_slug' => null,
+                        'track_id' => 1, 'level_id' => 1,
+                        'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
+                        'image_url' => null, 'image_attachment_id' => null, 'sort_order' => 1,
+                                                'body_en' => 'Example multiple-choice question (select all that apply)?',
                         'body_bn' => 'উদাহরণ বহু-পছন্দ প্রশ্ন (প্রযোজ্য সবগুলো বাছুন)?',
                         'type' => 'multiple_choice', 'difficulty' => 'medium',
                         'access_scope' => 'subscription', 'status' => 'published',
@@ -213,7 +223,12 @@ class AdminBulkImportController extends Controller
                         ],
                     ],
                     [
-                        'body_en' => 'Example true/false statement.', 'body_bn' => 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
+'subject_id' => 1, 'chapter_id' => 1,
+                        'subject_slug' => null, 'chapter_slug' => null,
+                        'track_id' => 1, 'level_id' => 1,
+                        'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
+                        'image_url' => null, 'image_attachment_id' => null, 'sort_order' => 1,
+                                                'body_en' => 'Example true/false statement.', 'body_bn' => 'উদাহরণ সত্য/মিথ্যা বক্তব্য।',
                         'type' => 'true_false', 'difficulty' => 'easy',
                         'access_scope' => 'free', 'status' => 'published',
                         'explanation_en' => 'The statement is true.', 'explanation_bn' => 'বক্তব্যটি সত্য।',
@@ -224,7 +239,12 @@ class AdminBulkImportController extends Controller
                         ],
                     ],
                     [
-                        'body_en' => 'Example numeric question: what is 12.5 + 12.5?',
+'subject_id' => 1, 'chapter_id' => 1,
+                        'subject_slug' => null, 'chapter_slug' => null,
+                        'track_id' => 1, 'level_id' => 1,
+                        'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
+                        'image_url' => null, 'image_attachment_id' => null, 'sort_order' => 1,
+                                                'body_en' => 'Example numeric question: what is 12.5 + 12.5?',
                         'body_bn' => 'উদাহরণ সংখ্যাগত প্রশ্ন: ১২.৫ + ১২.৫ = কত?',
                         'type' => 'numeric', 'difficulty' => 'easy',
                         'access_scope' => 'free', 'status' => 'published',
@@ -233,6 +253,11 @@ class AdminBulkImportController extends Controller
                         'numeric_answer' => 25, 'numeric_tolerance' => 0.5, 'numeric_unit' => 'units',
                     ],
                     [
+                        'subject_id' => 1, 'chapter_id' => 1,
+                        'subject_slug' => null, 'chapter_slug' => null,
+                        'track_id' => 1, 'level_id' => 1,
+                        'source' => 'Example source (optional)', 'tags' => ['example', 'chapter-1'],
+                        'image_url' => null, 'image_attachment_id' => null, 'sort_order' => 1,
                         'type' => 'passage', 'difficulty' => 'medium',
                         'access_scope' => 'subscription', 'status' => 'published',
                         'passage_title_en' => 'Example passage title',
@@ -243,14 +268,17 @@ class AdminBulkImportController extends Controller
                         'body_bn' => 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।',
                         'questions' => [
                             [
+                                'difficulty' => 'medium', 'access_scope' => 'subscription', 'status' => 'published',
+                                'source' => 'Example source (optional)', 'tags' => ['example'],
+                                'image_url' => null, 'sort_order' => 1,
                                 'body_en' => 'By how much did the river rise?',
                                 'body_bn' => 'নদীর পানি কতটুকু বেড়েছিল?',
                                 'type' => 'single_choice', 'marks' => 1, 'negative_marks' => 0,
                                 'explanation_en' => 'The passage says 3 metres.',
                                 'explanation_bn' => 'উদ্দীপকে ৩ মিটার বলা হয়েছে।',
                                 'options' => [
-                                    ['body_en' => '3 metres', 'body_bn' => '৩ মিটার', 'is_correct' => true],
-                                    ['body_en' => '2 metres', 'body_bn' => '২ মিটার', 'is_correct' => false],
+                                    ['body_en' => '3 metres', 'body_bn' => '৩ মিটার', 'is_correct' => true, 'sort_order' => 1],
+                                    ['body_en' => '2 metres', 'body_bn' => '২ মিটার', 'is_correct' => false, 'sort_order' => 2],
                                 ],
                             ],
                             [
@@ -282,13 +310,13 @@ class AdminBulkImportController extends Controller
                     ],
                 ],
             ],
-            'notes_en' => 'Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Canonical types: single_choice (exactly one correct option), multiple_choice (one or more correct, exact set scored), true_false (exactly two options), numeric (numeric_answer, optional numeric_tolerance and numeric_unit), passage (passage_en/passage_bn text, optional passage_title_en/bn, body_en/body_bn intro, and nested questions[] children of the other four types, each with its own options/marks/explanation; children inherit subject/chapter/access_scope/status and, unless overridden, difficulty/marks/negative_marks from the parent). Passage children are never served standalone: selecting a passage in an exam includes all its children, and question/eligible counts count children, not the passage parent. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing; child errors point at questions.{index}.questions.{child}.{field}. "items" is accepted as an alias of "questions".',
-            'notes_bn' => 'defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। প্রকার: single_choice (ঠিক একটি সঠিক অপশন), multiple_choice (এক বা একাধিক সঠিক, পুরো সেট মিলতে হবে), true_false (ঠিক দুটি অপশন), numeric (numeric_answer, ঐচ্ছিক numeric_tolerance ও numeric_unit), passage (passage_en/passage_bn লেখা, ঐচ্ছিক passage_title_en/bn, body_en/body_bn ভূমিকা, এবং questions[]-এ অন্য চার প্রকারের শিশু প্রশ্ন, প্রতিটির নিজস্ব অপশন/নম্বর/ব্যাখ্যা; শিশুরা বিষয়/অধ্যায়/access_scope/status এবং না বদলালে difficulty/marks/negative_marks প্যারেন্ট থেকে পায়)। উদ্দীপকের শিশু প্রশ্ন আলাদাভাবে কখনো আসে না: পরীক্ষায় উদ্দীপক নির্বাচিত হলে সব শিশু প্রশ্ন আসে, এবং প্রশ্ন/যোগ্য গণনায় প্যারেন্ট নয়, শিশুদের গণনা হয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন; শিশু প্রশ্নের ত্রুটি questions.{index}.questions.{child}.{field} আকারে আসে। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
+            'notes_en' => 'One language is enough: fill body_bn only (body_en "" or omitted) or body_en only; the blank side stays blank and students see the filled language. Same for options, explanations and passage text. Optional per question: subject_id/chapter_id (or subject_slug/chapter_slug), track_id/level_id cascade picks, source, tags[], image_url, image_attachment_id, sort_order; options accept sort_order. Replace the defaults ids with the real selected track/level/subject/chapter (any may be null). defaults subject_id/chapter_id fill items that omit them; an item explicit subject_id/chapter_id must belong to the selected track/level and match a selected default subject/chapter, otherwise that item fails with a per-index error. Items may use subject_slug/chapter_slug instead of ids: slugs resolve inside the selected cascade and an ambiguous slug is an error. status "published" and "active" are both live in exams and catalog counts; "draft" is not. Canonical types: single_choice (exactly one correct option), multiple_choice (one or more correct, exact set scored), true_false (exactly two options), numeric (numeric_answer, optional numeric_tolerance and numeric_unit), passage (passage_en/passage_bn text, optional passage_title_en/bn, body_en/body_bn intro, and nested questions[] children of the other four types, each with its own options/marks/explanation; children inherit subject/chapter/access_scope/status and, unless overridden, difficulty/marks/negative_marks from the parent). Passage children are never served standalone: selecting a passage in an exam includes all its children, and question/eligible counts count children, not the passage parent. Preview with POST /api/admin/questions/import/preview (or this bulk preview) before committing; child errors point at questions.{index}.questions.{child}.{field}. "items" is accepted as an alias of "questions".',
+            'notes_bn' => 'একটি ভাষাই যথেষ্ট: শুধু body_bn (body_en "" বা বাদ) অথবা শুধু body_en ভরুন; খালি দিক খালি থাকবে এবং শিক্ষার্থী ভরা ভাষাটাই দেখবে। অপশন, ব্যাখ্যা ও উদ্দীপকের ক্ষেত্রেও একই। প্রতি প্রশ্নে ঐচ্ছিক: subject_id/chapter_id (বা subject_slug/chapter_slug), track_id/level_id, source, tags[], image_url, image_attachment_id, sort_order; অপশনে sort_order দেওয়া যায়। defaults-এর আইডিগুলোতে নির্বাচিত আসল ট্র্যাক/লেভেল/বিষয়/অধ্যায় বসান (যেকোনোটি null হতে পারে)। defaults-এর subject_id/chapter_id আইটেমে না থাকলে বসে যায়; আইটেমের নিজের subject_id/chapter_id নির্বাচিত ট্র্যাক/লেভেলের মধ্যে হতে হবে এবং নির্বাচিত ডিফল্ট বিষয়/অধ্যায়ের সঙ্গে মিলতে হবে, নইলে ওই আইটেমে ইনডেক্সসহ ত্রুটি আসবে। আইডির বদলে subject_slug/chapter_slug ব্যবহার করা যায়: slug নির্বাচিত ক্যাসকেডের মধ্যে খোঁজা হয় এবং অস্পষ্ট slug ত্রুটি দেয়। status "published" ও "active" দুটোই পরীক্ষা ও ক্যাটালগ গণনায় লাইভ; "draft" নয়। প্রকার: single_choice (ঠিক একটি সঠিক অপশন), multiple_choice (এক বা একাধিক সঠিক, পুরো সেট মিলতে হবে), true_false (ঠিক দুটি অপশন), numeric (numeric_answer, ঐচ্ছিক numeric_tolerance ও numeric_unit), passage (passage_en/passage_bn লেখা, ঐচ্ছিক passage_title_en/bn, body_en/body_bn ভূমিকা, এবং questions[]-এ অন্য চার প্রকারের শিশু প্রশ্ন, প্রতিটির নিজস্ব অপশন/নম্বর/ব্যাখ্যা; শিশুরা বিষয়/অধ্যায়/access_scope/status এবং না বদলালে difficulty/marks/negative_marks প্যারেন্ট থেকে পায়)। উদ্দীপকের শিশু প্রশ্ন আলাদাভাবে কখনো আসে না: পরীক্ষায় উদ্দীপক নির্বাচিত হলে সব শিশু প্রশ্ন আসে, এবং প্রশ্ন/যোগ্য গণনায় প্যারেন্ট নয়, শিশুদের গণনা হয়। কমিটের আগে POST /api/admin/questions/import/preview (অথবা এই বাল্ক প্রিভিউ) দিয়ে যাচাই করুন; শিশু প্রশ্নের ত্রুটি questions.{index}.questions.{child}.{field} আকারে আসে। "questions"-এর বিকল্প হিসেবে "items"-ও চলবে।',
         ],
         'exams' => [
             'template' => ['items' => [[
                 'title_en' => 'Example Model Test', 'title_bn' => 'উদাহরণ মডেল টেস্ট', 'mode' => 'model_test',
-                'track_id' => 1, 'level_id' => 1,
+                'track_id' => 1, 'track_slug' => null, 'level_id' => 1, 'level_slug' => null,
                 'starts_at' => '2027-01-10T10:00:00+06:00', 'ends_at' => '2027-01-10T12:00:00+06:00',
                 'duration_minutes' => 60, 'question_count' => 20, 'negative_marking' => false,
                 'leaderboard_enabled' => true, 'attempt_limit' => 1, 'status' => 'draft',
@@ -302,14 +330,14 @@ class AdminBulkImportController extends Controller
                 [
                     'name_en' => 'Example Monthly Plan', 'name_bn' => 'উদাহরণ মাসিক প্ল্যান', 'slug' => 'example-monthly-plan',
                     'price' => 499, 'promo_price' => null, 'duration_days' => 30,
-                    'scope_type' => 'levels', 'level_ids' => [1],
+                    'scope_type' => 'levels', 'level_ids' => [1], 'level_slugs' => [], 'level_id' => null, 'level_slug' => null, 'track_id' => null, 'track_slug' => null,
                     'description_en' => 'Example plan description.', 'description_bn' => 'উদাহরণ প্ল্যানের বিবরণ।',
                     'sort_order' => 1, 'is_active' => true,
                 ],
                 [
                     'name_en' => 'Example Track Plan', 'name_bn' => 'উদাহরণ ট্র্যাক প্ল্যান', 'slug' => 'example-track-plan',
                     'price' => 999, 'promo_price' => null, 'duration_days' => 90,
-                    'scope_type' => 'track', 'track_id' => 1,
+                    'scope_type' => 'track', 'track_id' => 1, 'track_slug' => null, 'level_ids' => [], 'level_slugs' => [], 'level_id' => null, 'level_slug' => null,
                     'description_en' => 'Covers every level of the track, including future levels.',
                     'description_bn' => 'ট্র্যাকের সব লেভেল, ভবিষ্যতের লেভেলসহ।',
                     'sort_order' => 2, 'is_active' => true,
@@ -317,7 +345,8 @@ class AdminBulkImportController extends Controller
                 [
                     'name_en' => 'Example All Levels Plan', 'name_bn' => 'উদাহরণ সব লেভেল প্ল্যান', 'slug' => 'example-all-levels-plan',
                     'price' => 1499, 'promo_price' => null, 'duration_days' => 180,
-                    'scope_type' => 'all',
+                    'scope_type' => 'all', 'track_id' => null, 'track_slug' => null,
+                    'level_ids' => [], 'level_slugs' => [], 'level_id' => null, 'level_slug' => null,
                     'description_en' => 'Covers all levels.', 'description_bn' => 'সব লেভেল অন্তর্ভুক্ত।',
                     'sort_order' => 3, 'is_active' => true,
                 ],
@@ -331,7 +360,7 @@ class AdminBulkImportController extends Controller
                 'account_number' => '01XXXXXXXXX', 'account_name' => 'Example Name',
                 'instructions_en' => 'Send money, then submit the transaction id.', 'instructions_bn' => 'টাকা পাঠিয়ে ট্রানজ্যাকশন আইডি জমা দিন।',
                 'is_active' => true, 'sort_order' => 1,
-                'bank_name' => null, 'branch_name' => null, 'routing_number' => null,
+                'bank_name' => null, 'branch_name' => null, 'branch' => null, 'routing_number' => null,
             ]]],
             'notes_en' => 'Upsert by method + account_number. Commit needs password confirmation (current_password or a recently confirmed session).',
             'notes_bn' => 'method + account_number দিয়ে আপসার্ট। কমিটে পাসওয়ার্ড নিশ্চিতকরণ লাগবে (current_password অথবা সম্প্রতি নিশ্চিত সেশন)।',
@@ -339,7 +368,7 @@ class AdminBulkImportController extends Controller
         'vouchers' => [
             'template' => ['items' => [[
                 'code' => 'EXAMPLE-CODE-2026', 'type' => 'discount', 'discount_type' => 'percent', 'discount_value' => 10,
-                'plan_id' => null, 'scope_type' => 'levels', 'level_ids' => [1],
+                'plan_id' => null, 'scope_type' => 'levels', 'level_ids' => [1], 'level_slugs' => [], 'level_id' => null, 'level_slug' => null, 'track_id' => null, 'track_slug' => null,
                 'max_redemptions' => 100, 'per_user_limit' => 1,
                 'starts_at' => null, 'expires_at' => null, 'is_active' => true,
                 'min_order_amount' => null, 'max_discount_amount' => null, 'allowed_email' => null,
@@ -375,7 +404,7 @@ class AdminBulkImportController extends Controller
         ],
         'policies' => [
             'template' => ['items' => [[
-                'kind' => 'refund', 'title_en' => 'Refund Policy (example)', 'title_bn' => 'রিফান্ড নীতিমালা (উদাহরণ)',
+                'kind' => 'refund', 'version' => null, 'title_en' => 'Refund Policy (example)', 'title_bn' => 'রিফান্ড নীতিমালা (উদাহরণ)',
                 'body_en' => 'Example policy body.', 'body_bn' => 'উদাহরণ নীতিমালার বিবরণ।',
                 'status' => 'draft', 'requires_acceptance' => false,
             ]]],
@@ -689,6 +718,35 @@ class AdminBulkImportController extends Controller
         return $data;
     }
 
+    /**
+     * Single-language items are first-class in every kind: for a
+     * bilingual pair ({base}_en/{base}_bn) one filled side is enough.
+     * Both blank is a per-index validation error, never a DB 500.
+     * A blank English side is filled from Bangla (the *_en column is
+     * the natural key / legacy NOT NULL column for these kinds); a
+     * blank Bangla side stays null and the UI falls back to English.
+     * Questions are the exception: they keep the blank side blank.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<array{index: int, field: string, message: string}>  $errors
+     */
+    private function bilingualPair(array &$data, int $index, string $base, array &$errors): bool
+    {
+        $en = trim((string) ($data[$base.'_en'] ?? ''));
+        $bn = trim((string) ($data[$base.'_bn'] ?? ''));
+        if ($en === '' && $bn === '') {
+            $errors[] = ['index' => $index, 'field' => $base.'_en',
+                'message' => "Provide {$base}_en or {$base}_bn (one language is enough)."];
+
+            return false;
+        }
+        if ($en === '') {
+            $data[$base.'_en'] = $data[$base.'_bn'];
+        }
+
+        return true;
+    }
+
     /** True when applying $data would change the model (for skip counting). */
     private function differs(Model $model, array $data): bool
     {
@@ -995,20 +1053,20 @@ class AdminBulkImportController extends Controller
             'announcements' => $this->planAnnouncements($items, $errors),
             'canned-replies' => $this->planSimple($items, $errors, CannedReply::class, 'title', [
                 'title' => ['required', 'string', 'max:120'],
-                'body_en' => ['required', 'string', 'max:5000'],
-                'body_bn' => ['required', 'string', 'max:5000'],
+                'body_en' => ['sometimes', 'nullable', 'string', 'max:5000'],
+                'body_bn' => ['sometimes', 'nullable', 'string', 'max:5000'],
                 'is_active' => ['sometimes', 'boolean'],
-            ]),
+            ], ['body']),
             'email-templates' => $this->planSimple($items, $errors, EmailTemplate::class, 'key', [
                 'key' => ['required', 'string', 'max:64', 'regex:/^[a-z][a-z0-9_]*$/'],
-                'name_en' => ['required', 'string', 'max:120'],
+                'name_en' => ['sometimes', 'nullable', 'string', 'max:120'],
                 'name_bn' => ['sometimes', 'nullable', 'string', 'max:120'],
-                'subject_en' => ['required', 'string', 'max:255'],
+                'subject_en' => ['sometimes', 'nullable', 'string', 'max:255'],
                 'subject_bn' => ['sometimes', 'nullable', 'string', 'max:255'],
-                'body_en' => ['required', 'string', 'max:50000'],
+                'body_en' => ['sometimes', 'nullable', 'string', 'max:50000'],
                 'body_bn' => ['sometimes', 'nullable', 'string', 'max:50000'],
                 'is_active' => ['sometimes', 'boolean'],
-            ]),
+            ], ['name', 'subject', 'body']),
             'policies' => $this->planPolicies($items, $errors),
             'users' => $this->planUsers($request, $items, $errors),
             default => [],
@@ -1016,13 +1074,21 @@ class AdminBulkImportController extends Controller
     }
 
     /** Generic upsert-by-unique-field kinds (canned replies, email templates). */
-    private function planSimple(array $items, array &$errors, string $modelClass, string $keyField, array $rules): array
+    /** @param  list<string>  $bilingualPairs  bases where one language is enough */
+    private function planSimple(array $items, array &$errors, string $modelClass, string $keyField, array $rules, array $bilingualPairs = []): array
     {
         $plan = [];
         $seen = [];
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
             if ($data === null) {
+                continue;
+            }
+            $pairsOk = true;
+            foreach ($bilingualPairs as $base) {
+                $pairsOk = $this->bilingualPair($data, $i, $base, $errors) && $pairsOk;
+            }
+            if (! $pairsOk) {
                 continue;
             }
             if (isset($data['is_active'])) {
@@ -1044,7 +1110,7 @@ class AdminBulkImportController extends Controller
     private function planExams(array $items, array &$errors): array
     {
         $rules = [
-            'title_en' => ['required', 'string', 'min:2', 'max:255'],
+            'title_en' => ['sometimes', 'nullable', 'string', 'max:255'],
             'title_bn' => ['sometimes', 'nullable', 'string', 'max:255'],
             'mode' => ['required', Rule::in(['practice', 'adhoc', 'scheduled', 'model_test'])],
             'track_id' => ['sometimes', 'nullable', 'integer', 'min:1'],
@@ -1066,7 +1132,7 @@ class AdminBulkImportController extends Controller
         $seen = [];
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
-            if ($data === null) {
+            if ($data === null || ! $this->bilingualPair($data, $i, 'title', $errors)) {
                 continue;
             }
             if (! $this->resolveParent($data, 'track', Track::class, $i, $errors)
@@ -1207,8 +1273,8 @@ class AdminBulkImportController extends Controller
     private function planPlans(Request $request, array $items, array &$errors): array
     {
         $rules = [
-            'name_en' => ['required', 'string', 'max:120'],
-            'name_bn' => ['required', 'string', 'max:120'],
+            'name_en' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'name_bn' => ['sometimes', 'nullable', 'string', 'max:120'],
             'slug' => ['sometimes', 'nullable', 'string', 'max:120', 'regex:/^[a-z0-9-]+$/'],
             'price' => ['required', 'numeric', 'min:0', 'max:1000000'],
             'duration_days' => ['required', 'integer', 'min:1', 'max:3650'],
@@ -1231,7 +1297,7 @@ class AdminBulkImportController extends Controller
         $seen = [];
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
-            if ($data === null) {
+            if ($data === null || ! $this->bilingualPair($data, $i, 'name', $errors)) {
                 continue;
             }
             if (empty($data['slug'])) {
@@ -1312,8 +1378,8 @@ class AdminBulkImportController extends Controller
     {
         $rules = [
             'method' => ['required', 'string', 'max:32', 'regex:/^[a-z0-9_-]+$/'],
-            'name_en' => ['required', 'string', 'max:120'],
-            'name_bn' => ['required', 'string', 'max:120'],
+            'name_en' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'name_bn' => ['sometimes', 'nullable', 'string', 'max:120'],
             'account_number' => ['required', 'string', 'max:64'],
             'account_name' => ['sometimes', 'nullable', 'string', 'max:120'],
             'instructions_en' => ['sometimes', 'nullable', 'string', 'max:2000'],
@@ -1329,11 +1395,11 @@ class AdminBulkImportController extends Controller
         $seen = [];
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
-            if ($data === null) {
+            if ($data === null || ! $this->bilingualPair($data, $i, 'name', $errors)) {
                 continue;
             }
-            if (isset($data['branch'])) {
-                $data['branch_name'] = $data['branch'];
+            if (array_key_exists('branch', $data)) {
+                $data['branch_name'] ??= $data['branch'];
                 unset($data['branch']);
             }
             if (isset($data['is_active'])) {
@@ -1443,10 +1509,10 @@ class AdminBulkImportController extends Controller
     private function planAnnouncements(array $items, array &$errors): array
     {
         $rules = [
-            'title_en' => ['required', 'string', 'max:255'],
-            'title_bn' => ['required', 'string', 'max:255'],
-            'body_en' => ['required', 'string', 'max:10000'],
-            'body_bn' => ['required', 'string', 'max:10000'],
+            'title_en' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'title_bn' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'body_en' => ['sometimes', 'nullable', 'string', 'max:10000'],
+            'body_bn' => ['sometimes', 'nullable', 'string', 'max:10000'],
             'is_active' => ['sometimes', 'boolean'],
             'published_at' => ['sometimes', 'nullable', 'date'],
             'ends_at' => ['sometimes', 'nullable', 'date'],
@@ -1460,7 +1526,9 @@ class AdminBulkImportController extends Controller
         $seen = [];
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
-            if ($data === null) {
+            if ($data === null
+                || ! $this->bilingualPair($data, $i, 'title', $errors)
+                || ! $this->bilingualPair($data, $i, 'body', $errors)) {
                 continue;
             }
             $type = $data['target_type'] ?? 'all';
@@ -1504,10 +1572,10 @@ class AdminBulkImportController extends Controller
         $rules = [
             'kind' => ['required', 'string', 'max:64', 'regex:/^[a-z][a-z0-9_-]*$/'],
             'version' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:100000'],
-            'title_en' => ['required', 'string', 'max:255'],
-            'title_bn' => ['required', 'string', 'max:255'],
-            'body_en' => ['required', 'string', 'max:100000'],
-            'body_bn' => ['required', 'string', 'max:100000'],
+            'title_en' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'title_bn' => ['sometimes', 'nullable', 'string', 'max:255'],
+            'body_en' => ['sometimes', 'nullable', 'string', 'max:100000'],
+            'body_bn' => ['sometimes', 'nullable', 'string', 'max:100000'],
             'status' => ['sometimes', Rule::in(['draft', 'published', 'archived'])],
             'requires_acceptance' => ['sometimes', 'boolean'],
         ];
@@ -1515,7 +1583,9 @@ class AdminBulkImportController extends Controller
         $seenVersions = []; // kind => highest version planned/seen in this file
         foreach ($items as $i => $raw) {
             $data = $this->validateItem($raw, $i, $rules, $errors);
-            if ($data === null) {
+            if ($data === null
+                || ! $this->bilingualPair($data, $i, 'title', $errors)
+                || ! $this->bilingualPair($data, $i, 'body', $errors)) {
                 continue;
             }
             if (isset($data['requires_acceptance'])) {
@@ -1540,8 +1610,8 @@ class AdminBulkImportController extends Controller
 
             $latest = Policy::query()->where('kind', $kind)->orderByDesc('version')->first();
             $identical = $latest !== null
-                && $latest->title_en === $data['title_en'] && $latest->title_bn === $data['title_bn']
-                && $latest->body_en === $data['body_en'] && $latest->body_bn === $data['body_bn']
+                && $latest->title_en === $data['title_en'] && $latest->title_bn === ($data['title_bn'] ?? null)
+                && $latest->body_en === $data['body_en'] && $latest->body_bn === ($data['body_bn'] ?? null)
                 && (($data['status'] ?? $latest->status) === $latest->status);
             if ($identical && ! isset($seenVersions[$kind])) {
                 $plan[] = $this->entry('skip', $latest, $data, ['version' => (int) $latest->version]);

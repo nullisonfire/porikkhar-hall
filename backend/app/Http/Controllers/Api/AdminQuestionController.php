@@ -977,13 +977,6 @@ class AdminQuestionController extends Controller
                 if (! empty($input['questions'])) {
                     $errors->add('questions', 'questions[] children are only allowed on type=passage.');
                 }
-                if ($creating) {
-                    $hasBody = collect(['body_en', 'body_bn'])
-                        ->contains(fn ($k) => isset($input[$k]) && trim((string) $input[$k]) !== '');
-                    if (! $hasBody) {
-                        $errors->add('body_en', 'A question body (English or Bangla) is required.');
-                    }
-                }
                 $this->validateAnswerableShape($validator, $input, '', $mergedType, $existing, topLevel: true, creating: $creating);
             }
 
@@ -1052,13 +1045,14 @@ class AdminQuestionController extends Controller
     {
         $errors = $validator->errors();
 
-        if ($prefix !== '' || $creating) {
-            $hasBody = collect(['body_en', 'body_bn'])
-                ->contains(fn ($k) => isset($item[$k]) && trim((string) $item[$k]) !== '')
-                || ($existing !== null && trim((string) $existing->body_en) !== '');
-            if (! $hasBody) {
-                $errors->add("{$prefix}body_en", 'A question body (English or Bangla) is required.');
-            }
+        // Single-language questions are first-class: body_bn OR
+        // body_en (merged with the stored row on update). Both empty
+        // is a typed validation error, never a DB constraint 500.
+        $mergedBody = fn (string $k): string => array_key_exists($k, $item)
+            ? trim((string) ($item[$k] ?? ''))
+            : trim((string) ($existing?->{$k} ?? ''));
+        if ($mergedBody('body_en') === '' && $mergedBody('body_bn') === '') {
+            $errors->add("{$prefix}body_en", 'A question body (English or Bangla) is required.');
         }
 
         $mergedNumeric = array_key_exists('numeric_answer', $item)
@@ -1118,6 +1112,7 @@ class AdminQuestionController extends Controller
         if (array_key_exists('type', $data) || $creating) {
             $data['type'] = $mergedType;
         }
+        $data = $this->normalizeBilingualText($data, $creating);
         if ($mergedType !== 'passage') {
             unset($data['questions']);
 
@@ -1132,10 +1127,10 @@ class AdminQuestionController extends Controller
         unset($data['options']);
         if ($creating && trim((string) ($data['body_en'] ?? '')) === ''
             && trim((string) ($data['body_bn'] ?? '')) === '') {
-            $data['body_en'] = $data['passage_title_en']
-                ?? 'Read the passage and answer the questions.';
-            $data['body_bn'] = $data['passage_title_bn']
-                ?? 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
+            $data['body_en'] = trim((string) ($data['passage_title_en'] ?? '')) !== ''
+                ? $data['passage_title_en'] : 'Read the passage and answer the questions.';
+            $data['body_bn'] = trim((string) ($data['passage_title_bn'] ?? '')) !== ''
+                ? $data['passage_title_bn'] : 'উদ্দীপকটি পড়ে প্রশ্নগুলোর উত্তর দিন।';
         }
 
         if (isset($data['questions']) && is_array($data['questions'])) {
@@ -1168,6 +1163,7 @@ class AdminQuestionController extends Controller
                 if ($child['type'] !== 'numeric') {
                     $child['numeric_answer'] = $child['numeric_answer'] ?? $existingChild?->numeric_answer;
                 }
+                $child = $this->normalizeBilingualText($child, $existingChild === null);
                 $children[] = $child;
             }
             $data['questions'] = $children;
@@ -1176,6 +1172,32 @@ class AdminQuestionController extends Controller
         // default; the parent row itself carries no marks.
         if (array_key_exists('marks', $data) || $creating) {
             $data['marks'] = 0;
+        }
+
+        return $data;
+    }
+
+    /**
+     * Empty bilingual text stays '' — never null. Laravel's
+     * ConvertEmptyStringsToNull turns a blank body_en (Bangla-only
+     * question) into null, which used to hit the NOT NULL column and
+     * 500 the whole import. On create both body keys are always
+     * present ('' for the unused language; the UI falls back to the
+     * filled one). On update a present-but-blank key clears to ''.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function normalizeBilingualText(array $data, bool $creating): array
+    {
+        foreach (['body_en', 'body_bn', 'explanation_en', 'explanation_bn',
+            'passage_title_en', 'passage_title_bn', 'passage_en', 'passage_bn',
+            'source', 'numeric_unit', 'image_url'] as $key) {
+            if (array_key_exists($key, $data)) {
+                $data[$key] = $data[$key] === null ? '' : (string) $data[$key];
+            } elseif ($creating && in_array($key, ['body_en', 'body_bn'], true)) {
+                $data[$key] = '';
+            }
         }
 
         return $data;
@@ -1368,7 +1390,16 @@ class AdminQuestionController extends Controller
                 'status' => 'draft',
                 'marks' => ($data['type'] ?? null) === 'passage' ? 0 : 1,
                 'negative_marks' => 0,
+                'body_en' => '',
+                'body_bn' => '',
             ];
+        }
+
+        foreach (['body_en', 'body_bn', 'explanation_en', 'explanation_bn',
+            'passage_title_en', 'passage_title_bn', 'passage_en', 'passage_bn'] as $key) {
+            if (array_key_exists($key, $data) && $data[$key] === null) {
+                $data[$key] = '';
+            }
         }
 
         $table = (new Question)->getTable();
@@ -1393,6 +1424,12 @@ class AdminQuestionController extends Controller
                 'is_correct' => filter_var($option['is_correct'] ?? false, FILTER_VALIDATE_BOOLEAN),
                 'sort_order' => $option['sort_order'] ?? $index,
             ];
+
+            // Single-language options: blank side is '', never null
+            // (question_options.body_en was NOT NULL; see migration).
+            foreach (['body_en', 'body_bn', 'text_en', 'text_bn', 'body', 'text'] as $key) {
+                $attributes[$key] = $attributes[$key] === null ? '' : (string) $attributes[$key];
+            }
 
             // Keep only existing columns, and at most one alias per concept
             // is unnecessary: writing both body_en and text_en is harmless
